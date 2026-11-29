@@ -30,6 +30,13 @@ pub fn router(state: Shared) -> Router {
         .route("/api/session", get(session))
         .route("/api/navigation", post(save_navigation))
         .route("/api/local-llm/chat", post(local_llm_chat))
+        .route("/api/github", post(github_query))
+        .route("/api/chatgpt/status", post(crate::browser_chatgpt::status))
+        .route("/api/chatgpt/start", post(crate::browser_chatgpt::start))
+        .route("/api/chatgpt/cancel-sign-in", post(crate::browser_chatgpt::cancel_sign_in))
+        .route("/api/chatgpt/disconnect", post(crate::browser_chatgpt::disconnect))
+        .route("/api/chatgpt/chat", post(crate::browser_chatgpt::chat))
+        .route("/api/chatgpt/stop", post(crate::browser_chatgpt::stop))
         .route("/api/hockey/inventory", post(hockey_inventory_query))
         .route(
             "/api/hockey/inventory/import",
@@ -114,8 +121,66 @@ pub(crate) fn authorize_write(
     }
     Ok(auth)
 }
+pub fn authenticate_admin(state: &Shared, headers: &HeaderMap) -> Result<String, ApiError> {
+    let (hash, session) = authenticate(state, headers)?;
+    require_admin(state, &session)?;
+    Ok(hash)
+}
+
+pub fn authorize_admin(state: &Shared, headers: &HeaderMap) -> Result<String, ApiError> {
+    let (hash, session) = authorize_write(state, headers)?;
+    require_admin(state, &session)?;
+    Ok(hash)
+}
+
+fn require_admin(state: &Shared, session: &BrowserSession) -> Result<(), ApiError> {
+    if state.config.is_browser_admin(&session.email) { Ok(()) } else { Err(ApiError::forbidden()) }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+enum GitHubQuery {
+    Status,
+    Repositories { page: u16 },
+    Details { repository: String },
+}
+
+async fn github_query(
+    State(state): State<Shared>,
+    request: Request,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize_admin(&state, request.headers())?;
+    let github = state.github.as_ref().ok_or_else(ApiError::forbidden)?;
+    let Json(input) = Json::<GitHubQuery>::from_request(request, &state)
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub request."))?;
+    let _slot = github.refresh_slot.acquire().await.map_err(|_| ApiError::unavailable())?;
+    let result = match input {
+        GitHubQuery::Status => github.account().await.map(|account| json!({
+            "state": "connected", "login": account.login,
+        })),
+        GitHubQuery::Repositories { page } => {
+            if !(1..=1_000).contains(&page) {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub page."));
+            }
+            github.repositories(page).await.map(|page| json!({
+                "state": "connected", "repositories": page.repositories, "hasMore": page.has_more,
+            }))
+        }
+        GitHubQuery::Details { repository } => {
+            let repository = crate::github::RepositoryName::parse(&repository)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub repository name."))?;
+            github.owned_snapshot(&repository).await.map(|snapshot| json!({
+                "state": "connected", "snapshot": snapshot,
+            }))
+        }
+    };
+    Ok(Json(result.unwrap_or_else(|error| json!({ "state": error }))))
+}
+
 fn is_local_llm_owner(state: &Shared, session: &BrowserSession) -> bool {
-    state.config.local_llm_owner_email.as_deref() == Some(session.email.as_str())
+    state.config.is_browser_admin(&session.email)
+        && state.config.local_llm_owner_email.as_deref() == Some(session.email.as_str())
 }
 
 pub(crate) fn hockey_inventory_allowed(state: &Shared, session: &BrowserSession) -> bool {
@@ -128,6 +193,8 @@ pub(crate) fn hockey_inventory_allowed(state: &Shared, session: &BrowserSession)
 struct SessionResponse {
     #[serde(flatten)]
     session: BrowserSession,
+    administrator: bool,
+    chatgpt_enabled: bool,
     local_llm_enabled: bool,
     hockey_inventory_enabled: bool,
     hockey_inventory_can_import: bool,
@@ -141,6 +208,8 @@ async fn session(
 ) -> Result<Json<SessionResponse>, ApiError> {
     let (_, session) = authenticate(&state, &headers)?;
     Ok(Json(SessionResponse {
+        administrator: state.config.is_browser_admin(&session.email),
+        chatgpt_enabled: state.chatgpt.is_some() && state.config.is_browser_admin(&session.email),
         local_llm_enabled: is_local_llm_owner(&state, &session),
         hockey_inventory_enabled: hockey_inventory_allowed(&state, &session),
         hockey_inventory_can_import: hockey_inventory_allowed(&state, &session)

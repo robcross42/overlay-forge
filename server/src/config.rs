@@ -14,6 +14,9 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub frontend_dir: PathBuf,
     pub media_database: Option<PathBuf>,
+    pub browser_admin_email: Option<String>,
+    #[serde(default)]
+    pub browser_chatgpt: bool,
     pub hockey_inventory_owner_email: Option<String>,
     pub hockey_inventory_database: Option<PathBuf>,
     pub hockey_sales_database: Option<PathBuf>,
@@ -66,10 +69,19 @@ impl Config {
         if !config.bind.ip().is_loopback() {
             return Err("Bind the server to loopback behind your HTTPS reverse proxy.".into());
         }
+        if config.browser_chatgpt
+            && (url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port() != Some(config.bind.port()))
+        {
+            return Err("Browser ChatGPT requires the exact HTTP 127.0.0.1 listener origin.".into());
+        }
         config.public_origin = url.origin().ascii_serialization();
         if let Some(email) = &mut config.local_llm_owner_email {
             *email = crate::repository::normalize_email(email)
                 .map_err(|_| "local_llm_owner_email must be a complete email address.")?;
+        }
+        if let Some(email) = &mut config.browser_admin_email {
+            *email = crate::repository::normalize_email(email)
+                .map_err(|_| "browser_admin_email must be a complete email address.")?;
         }
         if let Some(email) = &mut config.hockey_inventory_owner_email {
             *email = crate::repository::normalize_email(email)
@@ -94,6 +106,12 @@ impl Config {
             }
         }
         Ok(config)
+    }
+    pub fn is_browser_admin(&self, email: &str) -> bool {
+        self.browser_admin_email
+            .as_deref()
+            .or(self.local_llm_owner_email.as_deref())
+            == Some(email)
     }
     pub fn google_client(&self) -> Result<GoogleClient, String> {
         #[cfg(unix)]

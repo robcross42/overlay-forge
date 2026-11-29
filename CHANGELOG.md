@@ -20,6 +20,22 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.3.0 - 2026-11-28
+
+### 2026-11-28
+
+#### Added
+
+- Added a read-only browser Admin view for listing personal GitHub repositories and viewing default-branch commits and open pull request counts. Home displays the token’s live connection status. (#44)
+
+## 1.2.0 - 2026-11-28
+
+### 2026-11-28
+
+#### Added
+
+- 02:21:14 EST - Added browser-admin ChatGPT sign-in and plan-backed chat, Home integration status tiles with colored indicators, and browser Monitoring. End User view shows only Media. (#40)
+
 ## 1.1.0 - 2026-11-28
 
 ### 2026-11-28
@@ -27,6 +43,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 #### Added
 
 - 01:37:41 EST - Added owner-only Hockey Cards in the desktop and opt-in browser host. Combine card search, year, COMC sale status and USD price filters with sorting over saved inventory. The browser can import inventory and Recent Sales captures and look up saved sales by catalog ID. An optional Brave extension can read and save inventory from a signed-in COMC tab, with verified partial results and progress retained if its popup is closed. It can also save Recent Sales automatically when the user opens a COMC Hockey card, including catalog history displayed on a graded listing. It reads all verified Recent Sales pages in one deduplicated observation. The pane has top buttons for Inventory, Market, and Sales History. Refresh Market reads the latest Recently Added page in Brave and keeps the active filters. It uses a direct COMC tab handoff and reports whether the snapshot was saved. (#37)
+
+## 1.0.4 - 2026-11-28
+
+### 2026-11-28
+
+#### Added
+
+- 01:59:13 EST - Added a single browser administrator and an End User view switch for previewing the approved-user navigation. (#39)
 
 ## 0.7.0 - 2026-11-27
 

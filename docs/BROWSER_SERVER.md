@@ -60,6 +60,18 @@ Use the same server and frontend build. Put a local config outside Git with `pub
 
 HTTP cookies without Secure are supported only in this explicit localhost mode; production requires HTTPS. `localhost` and `127.0.0.1` are different origins: browse using the configured host. `http://localhost:1420` is the desktop Vite preview, not the browser server.
 
+## Browser administrator
+
+Set `browser_admin_email` to one approved Google email. The server uses the browser session's verified, pinned Google identity. Existing configurations that omit this field use `local_llm_owner_email` as their single administrator. Local LLM Chat still requires its own opt-in setting for that same account.
+
+Only the administrator can switch between **Admin** and **End User** views in the sidebar. End User view and regular approved accounts see only Media. Sign-out and the administrator’s view switch remain available. This is a preview of the other account's navigation. Endpoint authorization still uses the signed-in identity. A fresh page starts in Admin view for the administrator.
+
+## Connected ChatGPT on Ubuntu
+
+On a loopback-only installation, set `browser_chatgpt` to `true` and configure the sole browser administrator. The public origin must be the exact HTTP `127.0.0.1` listener and port. Brave must reach that origin through the existing SSH tunnel, if remote. Sign in to Overlay Forge as the administrator and choose **ChatGPT Chat → Continue with ChatGPT**. The consent flow returns to that same listener and is bound to the initiating approved Google session.
+
+The Ubuntu service owns a separate ChatGPT registration and keeps tokens in server memory. A service restart requires fresh sign-in. Browser transcripts are local to the tab. Models are available only when the verified ChatGPT registration grants plan access. **Home** shows the account and module integration tiles. A green dot indicates a signed-in account or available local module, yellow indicates a setup or sign-in state, and red indicates a reported problem. **Refresh status** rechecks the browser ChatGPT connection. **Monitoring** shows the latest observed browser ChatGPT connection or request state and its recorded time.
+
 ## Hockey Cards
 
 Use the top buttons to switch between **Inventory**, **Market**, and **Sales History**. **View sales** in the market opens the selected card’s history. A new Brave sales observation also opens **Sales History** while Hockey Cards is active.
@@ -151,6 +163,18 @@ Open a separate Edge profile from another PowerShell window. The address bar sta
 ```
 
 Sign in with the configured owner, select **Local LLM Chat**, and send `Remember cedar-74619. Reply READY.` Then ask for the exact string in the same chat. Expect Qwen to recall it. **New Chat** clears the transcript. If Ollama cannot be reached, the chat reports how to check it and keeps the draft available to retry.
+
+## GitHub repositories in Admin view
+
+Create an expiring [fine-grained GitHub personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with your personal account as the resource owner and **All repositories** selected. Set **Contents** and **Pull requests** to **Read-only**. GitHub supplies read access to repository metadata. The list includes private and archived personal repositories visible to the token.
+
+On Ubuntu, enter `OVERLAY_FORGE_GITHUB_TOKEN` in the existing private service environment file, `~/.config/overlay-forge/providers.env`. Keep the file readable only by your OS user. Restart the user service after changing the credential.
+
+```sh
+systemctl --user restart overlay-forge-browser.service
+```
+
+Open **Admin view → GitHub** to page through repositories. Select **Repository details** to view the latest default-branch commit and open pull request count, or open the repo on GitHub. **Home → Refresh status** verifies the GitHub sign-in and displays the GitHub login. The server keeps the token, makes read-only requests, and authorizes the route using the configured browser admin, exact Origin, and CSRF token.
 
 ## Access and validation boundaries
 
