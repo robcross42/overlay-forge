@@ -3,7 +3,7 @@ import { EmbeddedMedia } from "../app/EmbeddedMedia";
 import { BrowserClient, type BrowserSession, type ChatgptStatus } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
 import { LocalLlmChat } from "./LocalLlmChat";
-import { BrowserAdminHome, BrowserMonitoring, type Integration } from "./BrowserAdminPages";
+import { BrowserAdminHome, BrowserMonitoring, browserChatgptTile, browserUnconnectedAccounts, type Integration } from "./BrowserAdminPages";
 import { ChatgptBrowser } from "./ChatgptBrowser";
 
 const pageLabels = { home: "Home", media: "Media", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", account: "Account", localChat: "Local LLM Chat" };
@@ -28,7 +28,10 @@ export function BrowserApp() {
   const transport = useMemo(() => session ? client.mediaTransport(session.csrfToken) : undefined, [client, session?.csrfToken]);
   const csrf = chatgptVisible ? session?.csrfToken : undefined;
   const [statusRevision, setStatusRevision] = useState(0);
-  const refreshChatgpt = useCallback(() => setStatusRevision((value) => value + 1), []);
+  const refreshChatgpt = useCallback(() => {
+    setChatgptError("");
+    setStatusRevision((value) => value + 1);
+  }, []);
   useEffect(() => {
     let current = true;
     if (!csrf) {
@@ -89,10 +92,11 @@ export function BrowserApp() {
     {error && <p className="error" role="alert">{error}</p>}
   </section></main>;
   const integrations: Integration[] = [
-    { name: "Google", detail: "Signed in with an approved Google account.", open: () => setPage("account") },
-    { name: "Media", detail: "Shared media library available.", open: () => setPage("media") },
-    { name: "ChatGPT", detail: chatgpt?.detail ?? (chatgptVisible ? "Checking connection…" : "Browser ChatGPT is unavailable."), open: chatgptVisible ? () => setPage("chatgpt") : undefined },
-    { name: "Local LLM Chat", detail: localLlmVisible ? "Configured for the Ubuntu local model." : "Unavailable.", open: localLlmVisible ? () => setPage("localChat") : undefined },
+    { key: "google", name: "Google", symbol: "G", status: "Signed in", tone: "connected", detail: session.email, open: () => setPage("account") },
+    { ...browserChatgptTile(chatgptVisible, chatgpt, chatgptError), open: chatgptVisible ? () => setPage("chatgpt") : undefined },
+    ...browserUnconnectedAccounts,
+    { key: "media", name: "Media", symbol: "▸", status: "Available", tone: "connected", detail: "Shared media library", open: () => setPage("media") },
+    { key: "local-llm", name: "Local LLM Chat", symbol: "◇", status: localLlmVisible ? "Configured" : "Not connected", tone: "attention", detail: localLlmVisible ? "Ubuntu model. Availability is checked when you send a message." : undefined, open: localLlmVisible ? () => setPage("localChat") : undefined },
   ];
   return <main className={`hub-shell${session.navigationCollapsed ? " navigation-collapsed" : ""}`}>
     <aside id="browser-navigation" hidden={session.navigationCollapsed}>
@@ -118,7 +122,7 @@ export function BrowserApp() {
       {localLlmVisible && <div hidden={page !== "localChat"}>
         <LocalLlmChat key={session.csrfToken} client={client} csrf={session.csrfToken} />
       </div>}
-      {page === "home" && <BrowserAdminHome integrations={integrations} />}
+      {page === "home" && <BrowserAdminHome integrations={integrations} refresh={refreshChatgpt} />}
       {page === "monitoring" && <BrowserMonitoring chatgpt={chatgpt} error={chatgptError} refresh={refreshChatgpt} />}
       {csrf && <div hidden={page !== "chatgpt"}>
         <ChatgptBrowser key={csrf} client={client} csrf={csrf} status={chatgpt} refresh={refreshChatgpt} statusError={chatgptError} />

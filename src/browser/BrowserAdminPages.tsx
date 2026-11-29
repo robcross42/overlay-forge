@@ -1,16 +1,34 @@
 import type { ChatgptStatus } from "./client";
+import { ConnectionTiles, unconnectedAccountTiles, type ConnectionTile } from "../app/ConnectionTiles";
 
-export type Integration = { name: string; detail: string; open?: () => void };
+export type Integration = ConnectionTile;
 
-export function BrowserAdminHome({ integrations }: { integrations: Integration[] }) {
-  return <section className="panel">
-    <h1>Home</h1>
+export function browserChatgptTile(enabled: boolean, snapshot?: ChatgptStatus, error?: string): Integration {
+  const base = { key: "chatgpt", name: "ChatGPT", symbol: "✳" };
+  if (!enabled) return { ...base, status: "Not connected", tone: "attention", detail: "Browser ChatGPT is unavailable." };
+  if (error) return { ...base, status: "Problem", tone: "problem", detail: error };
+  if (!snapshot) return { ...base, status: "Checking connection…", tone: "attention" };
+  if (snapshot.state === "failed") return { ...base, status: "Problem", tone: "problem", detail: snapshot.detail };
+  if (["connected", "requesting", "completed", "stopped", "stopping"].includes(snapshot.state)) {
+    return { ...base, status: "Connected", tone: "connected", detail: snapshot.account || snapshot.detail };
+  }
+  const status = snapshot.state === "limited" ? "Limited access"
+    : ["awaitingConsent", "authorizing"].includes(snapshot.state) ? "Signing in…" : "Not connected";
+  return { ...base, status, tone: "attention", detail: snapshot.detail };
+}
+
+export const browserUnconnectedAccounts: Integration[] = unconnectedAccountTiles.map((tile) => ({
+  ...tile, status: "Not connected", tone: "attention",
+}));
+
+export function BrowserAdminHome({ integrations, refresh }: { integrations: Integration[]; refresh: () => void }) {
+  return <section className="panel browser-admin-home">
+    <header className="row">
+      <h1>Home</h1>
+      <button type="button" onClick={refresh}>Refresh status</button>
+    </header>
     <h2>Integrations</h2>
-    {integrations.map(({ name, detail, open }) => <article className="account" key={name}>
-      <strong>{name}</strong>
-      <p>{detail}</p>
-      {open && <button type="button" onClick={open}>Open {name}</button>}
-    </article>)}
+    <ConnectionTiles tiles={integrations} label="Integrations" />
   </section>;
 }
 

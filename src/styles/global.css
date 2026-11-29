@@ -61,6 +61,11 @@ nav button{text-align:left;background:transparent;border-color:transparent}nav b
 .connection-attention .status-dot { background:#f3c987; }
 .connection-attention .connection-symbol { background:#3c3324; color:#f3c987; }
 .connection-tile small { overflow-wrap:anywhere; }
+.connection-tile:not(button) { border:1px solid #354255; border-radius:8px; }
+.connection-problem .status-dot { background:#ff8f8f; }
+.connection-problem .connection-symbol { background:#48282e; color:#ff8f8f; }
+.browser-admin-home h2 { margin-top:20px; }
+.browser-admin-home .connection-tile { min-height:166px; }
 .workspace-media { max-width:none; height:100%; display:flex; flex-direction:column; }
 .workspace-media .workspace-tools { flex:none; }
 .embedded-media { flex:1; min-height:400px; }

@@ -26,7 +26,7 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 #### Added
 
-- 02:21:14 EST - Added browser-admin ChatGPT sign-in and plan-backed chat, Home integration status, and browser Monitoring. End User view shows only Media. (#40)
+- 02:21:14 EST - Added browser-admin ChatGPT sign-in and plan-backed chat, Home integration status tiles with colored indicators, and browser Monitoring. End User view shows only Media. (#40)
 
 ## 1.0.4 - 2026-11-28
 

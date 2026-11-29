@@ -70,7 +70,7 @@ Only the administrator can switch between **Admin** and **End User** views in th
 
 On a loopback-only installation, set `browser_chatgpt` to `true` and configure the sole browser administrator. The public origin must be the exact HTTP `127.0.0.1` listener and port. Brave must reach that origin through the existing SSH tunnel, if remote. Sign in to Overlay Forge as the administrator and choose **ChatGPT Chat → Continue with ChatGPT**. The consent flow returns to that same listener and is bound to the initiating approved Google session.
 
-The Ubuntu service owns a separate ChatGPT registration and keeps tokens in server memory. A service restart requires fresh sign-in. Browser transcripts are local to the tab. Models are available only when the verified ChatGPT registration grants plan access. **Home** lists browser integrations. **Monitoring** shows the latest observed browser ChatGPT connection or request state and its recorded time.
+The Ubuntu service owns a separate ChatGPT registration and keeps tokens in server memory. A service restart requires fresh sign-in. Browser transcripts are local to the tab. Models are available only when the verified ChatGPT registration grants plan access. **Home** shows the account and module integration tiles. A green dot indicates a signed-in account or available local module, yellow indicates a setup or sign-in state, and red indicates a reported problem. **Refresh status** rechecks the browser ChatGPT connection. **Monitoring** shows the latest observed browser ChatGPT connection or request state and its recorded time.
 
 ## Local LLM Chat on Ubuntu
 
