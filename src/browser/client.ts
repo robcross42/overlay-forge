@@ -1,6 +1,7 @@
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import type { SalesCaptureTransport, SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
 import type { InventoryCaptureTransport, InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
+import type { EbayAuctionSearch } from "../../modules/hockey-cards/src/EbayAuctions";
 import type { MediaTransport } from "../../modules/media/src/embedded";
 
 export interface BrowserSession {
@@ -13,6 +14,7 @@ export interface BrowserSession {
   hockeyInventoryCanImport: boolean;
   hockeySalesEnabled: boolean;
   hockeyMarketEnabled: boolean;
+  hockeyEbayEnabled: boolean;
 }
 
 export interface LocalChatMessage {
@@ -59,6 +61,10 @@ export class BrowserClient {
 
   hockeyMarketTransport(csrf: string): MarketTransport {
     return (sort, hideAt, hideAuctions, minAsking) => this.post("/api/hockey/market", csrf, { sort, hideAt, hideAuctions, minAsking });
+  }
+
+  hockeyEbaySearch(csrf: string): EbayAuctionSearch {
+    return (keywords) => this.post("/api/hockey/ebay/auctions", csrf, { keywords });
   }
 
   hockeySalesTransport(csrf: string): SalesTransport {

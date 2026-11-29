@@ -4,7 +4,7 @@
 
 Extend Hockey Card Companion to identify undervalued hockey cards across multiple marketplaces, with the goal of purchasing cards below market value and reselling them profitably through COMC.
 
-**Status: Deferred and unscheduled.** Implementation is tracked in [backlog issue #99](https://github.com/robcross42/hockey-card-companion/issues/99).
+**Status: Phase 1 in progress.** The first slice adds read-only eBay auction discovery to the browser workspace. Matching and COMC profitability are tracked in [issue #99](https://github.com/robcross42/hockey-card-companion/issues/99).
 
 Place acquisition discovery in Overlay Forge's **Hockey Cards** workspace, alongside the embedded Inventory, Market and Sales History views. Hockey Card Companion continues to own the card domain and its data. [Overlay Forge integration](https://github.com/robcross42/overlay-forge/pull/38)
 

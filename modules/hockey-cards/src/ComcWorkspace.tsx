@@ -14,9 +14,10 @@ import {
   type SalesCaptureTransport,
   type SalesTransport,
 } from "./ComcSalesHistory";
+import { EbayAuctions, type EbayAuctionSearch } from "./EbayAuctions";
 import "./comc-inventory.css";
 
-type Section = "inventory" | "market" | "history";
+type Section = "inventory" | "market" | "history" | "auctions";
 type CardRequest = { url: string };
 
 export function ComcWorkspace({
@@ -27,6 +28,7 @@ export function ComcWorkspace({
   importInventory,
   importSales,
   observedCard,
+  ebayAuctions,
 }: {
   inventory: InventoryTransport;
   market?: MarketTransport;
@@ -35,6 +37,7 @@ export function ComcWorkspace({
   importInventory?: InventoryCaptureTransport;
   importSales?: SalesCaptureTransport;
   observedCard?: CardRequest;
+  ebayAuctions?: { search?: EbayAuctionSearch };
 }) {
   const [section, setSection] = useState<Section>("inventory");
   const [requestedCard, setRequestedCard] = useState(observedCard);
@@ -45,6 +48,7 @@ export function ComcWorkspace({
   ];
   if (market || sales) sections.push({ id: "market", label: "Market" });
   if (sales) sections.push({ id: "history", label: "Sales History" });
+  if (ebayAuctions) sections.push({ id: "auctions", label: "eBay Auctions" });
   const active = sections.some(({ id }) => id === section)
     ? section
     : "inventory";
@@ -91,6 +95,11 @@ export function ComcWorkspace({
               refreshMarket={refreshMarket}
               onViewSales={sales ? openHistory : undefined}
             />
+          </div>
+        )}
+        {ebayAuctions && (
+          <div hidden={active !== "auctions"}>
+            <EbayAuctions search={ebayAuctions.search} />
           </div>
         )}
         {sales && (

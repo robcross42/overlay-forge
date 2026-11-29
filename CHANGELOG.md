@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.1.2 - 2026-11-29
+
+### 2026-11-29
+
+#### Added
+
+- 00:47:29 EST - Add owner-only eBay auction discovery to Hockey Cards in browser mode. Search US sports card singles by keyword and see current bids, closing times, and available shipping estimates. (robcross42/hockey-card-companion#99)
+
 ## 1.1.1 - 2026-11-28
 
 ### 2026-11-28
