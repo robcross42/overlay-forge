@@ -1,0 +1,33 @@
+- name: bug
+  color: d73a4a
+  description: Reproducible incorrect supported behavior
+- name: feature-request
+  color: a2eeef
+  description: Uncommitted feature proposal awaiting triage
+- name: backlog
+  color: 0e8a16
+  description: Accepted bounded work with acceptance criteria
+- name: epic
+  color: 5319e7
+  description: Outcome spanning multiple child issues
+- name: security
+  color: b60205
+  description: Security or privacy boundary work
+- name: database
+  color: 006b75
+  description: Local SQLite schema and persistence
+- name: ui
+  color: 1d76db
+  description: React interface and native desktop experience
+- name: core
+  color: 0052cc
+  description: Rust backend and application architecture
+- name: documentation
+  color: 0075ca
+  description: Documentation and development governance
+- name: deferred
+  color: cfd3d7
+  description: Deliberately deferred work
+- name: deferred
+  color: cfd3d7
+  description: Future work outside initial alpha

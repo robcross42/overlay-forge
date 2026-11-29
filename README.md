@@ -11,7 +11,7 @@ Projects is unavailable to family accounts and browser Media clients.
 Overlay Forge is the resident personal AI host and launcher for independently owned desktop products and the local Journal web product.
 
 ```text
-Current development version: 1.1.0
+Current development version: 1.1.1
 Source extraction baseline: develop@96aeb79778e148a66b8f88c2b9bcd27b8a415454
 ```
 
@@ -63,13 +63,15 @@ The host database is `%APPDATA%\com.overlayforge.desktop\overlay-forge-host.sqli
 ## Development
 
 ```powershell
-git submodule update --init --recursive
+git submodule update --init --recursive -- modules/media
 npm.cmd install
 npm.cmd run build
 npm.cmd run cargo:build
 ```
 
 Media source is pinned at `modules/media` as a Git submodule of its owning repository. Its React UI and Rust services compile into the host, so Media needs no second application executable or development server. Tauri/WebView may still use their normal helper processes. Media keeps its existing `com.overlayforge.media/overlay-forge-media.sqlite3` app-data location; no database or credentials are copied. Provider environment variables must be available to the host process. The standalone Media application remains available for isolated development. Other desktop products must be built or installed before they can be launched.
+
+Hockey Cards source is tracked in [`modules/hockey-cards`](modules/hockey-cards/README.md). It uses separate SQLite stores. See [repository boundaries](docs/REPOSITORY_BOUNDARIES.md#hockey-cards-source-and-data) for updating a checkout that still has the former submodule.
 
 Journal is a responsive web product in its own repository. Run `npm.cmd run dev` from
 `C:\Dev\Repos\overlay-forge-journal`, then select Journal (or use `--product=journal`).

@@ -19,7 +19,7 @@ The server binds only to loopback (`127.0.0.1:4280` by default). Terminate publi
 From the host repository root, with a Rust toolchain, C build tools and Node/npm installed:
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init --recursive -- modules/media
 npm ci
 npm run build
 cargo run --manifest-path server/Cargo.toml -- --config /etc/overlay-forge/server.json serve
@@ -82,7 +82,7 @@ Use the top buttons to switch between **Inventory**, **Market**, and **Sales His
 
 The active server configuration identifies the private data to keep when resuming: `data_dir/comc-browser-inventory.sqlite3` for imported inventory, `hockey_sales_database` for sales history, `hockey_market_snapshot` for the initial market snapshot, and `data_dir/comc-market-recently-added.json` for the latest successful refresh. Keep those files and the browser extension's unpacked folder outside source control.
 
-Development continues on the existing [Overlay Forge review](https://github.com/robcross42/overlay-forge/pull/38) and [Hockey Card Companion review](https://github.com/robcross42/hockey-card-companion/pull/96). The host branch pins the product source as a submodule.
+The Hockey Cards source is part of the Overlay Forge checkout under [`modules/hockey-cards`](../modules/hockey-cards/README.md).
 
 ### Configure Hockey Cards
 
@@ -94,7 +94,7 @@ From **Hockey Cards**, open COMC Inventory Manager and sign in on COMC. In Brave
 
 Sign in to Overlay Forge at `http://127.0.0.1:3000`, then sign in to COMC and switch to a `www.comc.com` tab. In the optional **Overlay Forge COMC Read-only Probe** extension, choose **Read COMC inventory**, then choose **Save to Overlay Forge**. The first save asks for local browser permission. Saving continues in the background if the permission prompt closes the extension popup. Refresh Hockey Cards to load the saved snapshot. The extension reads the Inventory Manager pager in your existing COMC session and sends only validated inventory fields to the local importer. It stops on a repeated card, unexpected page, or after 25 pages. The scan result stays in browser session memory if the popup closes. Verified pages can be saved as partial when the scan stops early.
 
-To prepare the unpacked extension from a checkout with the Hockey Cards submodule and Node dependencies installed, copy `manifest.json`, `popup.html`, `popup.js`, and `worker.js` from `scripts/comc-brave/` into a private directory. Run this from the host repository root, replacing `/path/to/extension` with that directory.
+To prepare the unpacked extension from an Overlay Forge checkout with Node dependencies installed, copy `manifest.json`, `popup.html`, `popup.js`, and `worker.js` from `scripts/comc-brave/` into a private directory. Run this from the host repository root, replacing `/path/to/extension` with that directory.
 
 ```sh
 npm exec --offline -- esbuild scripts/comc-brave/read.js scripts/comc-brave/sales.js scripts/comc-brave/market.js --bundle --format=iife --outdir=/path/to/extension

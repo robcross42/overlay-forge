@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.1.1 - 2026-11-28
+
+### 2026-11-28
+
+#### Changed
+
+- 22:22:31 EST - Track the Hockey Cards source directly under `modules/hockey-cards`. The integrated views use the existing separate Hockey Cards databases. (#46)
+
 ## 1.1.0 - 2026-11-28
 
 ### 2026-11-28

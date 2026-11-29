@@ -1,0 +1,10 @@
+{
+  "identifier": "comc",
+  "description": "COMC page extraction only; no credentials, filesystem or other app commands",
+  "windows": ["comc"],
+  "local": false,
+  "remote": {
+    "urls": ["https://www.comc.com/Cards/Hockey,sr*"]
+  },
+  "permissions": ["allow-comc-ingest"]
+}

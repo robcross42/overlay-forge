@@ -1,0 +1,44 @@
+{
+  "success": {
+    "ProductId": "fixture-product",
+    "Title": "Synthetic Hockey 2025-26",
+    "ReleaseDate": "2026-01-01T00:00:00Z",
+    "IsCurrentlyAvailable": true,
+    "Metadata": [
+      {
+        "Type": "Description",
+        "Content": "<p>Synthetic fixture, no live card data.</p>"
+      },
+      {
+        "Type": "Odds",
+        "Content": "<p>Base (1:1 per pack), Silver (1:4), Gold (#’d to 99); Mystery (Varied #’ing)</p>"
+      },
+      { "Type": "Image", "FullImageUrl": "~/Images/Packs/synthetic.png" }
+    ],
+    "StoreItems": [
+      {
+        "ItemId": "fixture-pack",
+        "Title": "PACK",
+        "Price": 14.99,
+        "Availability": 1,
+        "IsInStock": true,
+        "DiscountDescription": null,
+        "Metadata": [],
+        "BundledStoreItems": []
+      },
+      {
+        "ItemId": "fixture-box",
+        "Title": "BOX",
+        "Price": 114.99,
+        "Currency": "CAD",
+        "Availability": 1,
+        "IsInStock": true,
+        "DiscountDescription": "Synthetic sale",
+        "Metadata": [{ "Type": "Subtitle", "Content": "(8 Packs)" }],
+        "BundledStoreItems": []
+      }
+    ],
+    "UnknownFutureField": { "PreserveMe": true }
+  },
+  "failure": null
+}
