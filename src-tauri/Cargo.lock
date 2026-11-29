@@ -1756,6 +1756,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hockey-comc-inventory"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "url",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2761,6 +2772,7 @@ dependencies = [
  "base64 0.22.1",
  "bson",
  "flate2",
+ "hockey-comc-inventory",
  "jsonwebtoken",
  "overlay-forge-chatgpt-connection",
  "overlay-forge-google-identity",

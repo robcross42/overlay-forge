@@ -66,8 +66,8 @@ nav button{text-align:left;background:transparent;border-color:transparent}nav b
 .connection-problem .connection-symbol { background:#48282e; color:#ff8f8f; }
 .browser-admin-home h2 { margin-top:20px; }
 .browser-admin-home .connection-tile { min-height:166px; }
-.workspace-media { max-width:none; height:100%; display:flex; flex-direction:column; }
-.workspace-media .workspace-tools { flex:none; }
+.workspace-media, .workspace-hockey { max-width:none; height:100%; display:flex; flex-direction:column; }
+.workspace-media .workspace-tools, .workspace-hockey .workspace-tools { flex:none; }
 .embedded-media { flex:1; min-height:400px; }
 .hub-shell { position:relative; --sidebar-width:225px; }
 .navigation-toggle {

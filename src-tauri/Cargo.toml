@@ -14,6 +14,7 @@ tauri-build = { version = "2.5.0", features = [] }
 
 [dependencies]
 overlay-forge-chatgpt-connection = { path = "../crates/chatgpt-connection" }
+hockey-comc-inventory = { path = "../modules/hockey-cards/crates/comc-inventory" }
 overlay-forge-google-identity = { path = "../crates/google-identity" }
 overlay-forge-media = { path = "../modules/media/src-tauri", default-features = false, features = ["desktop"] }
 serde = { version = "1", features = ["derive"] }

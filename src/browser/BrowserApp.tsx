@@ -1,5 +1,8 @@
+import { refreshComcMarket } from "./comcMarket";
+import { useObservedComcCard } from "./comcSales";
 import { GitHubRepositories, githubProblem } from "./GitHubRepositories";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ComcWorkspace } from "../../modules/hockey-cards/src/ComcWorkspace";
 import { EmbeddedMedia } from "../app/EmbeddedMedia";
 import { BrowserClient, type BrowserSession, type ChatgptStatus, type GitHubReply } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
@@ -7,9 +10,10 @@ import { LocalLlmChat } from "./LocalLlmChat";
 import { BrowserAdminHome, BrowserMonitoring, browserChatgptTile, browserUnconnectedAccounts, type Integration } from "./BrowserAdminPages";
 import { ChatgptBrowser } from "./ChatgptBrowser";
 
-const pageLabels = { home: "Home", media: "Media", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" };
+const pageLabels = { home: "Home", media: "Media", hockey: "Hockey Cards", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" };
 
 export function BrowserApp() {
+  const observedComcCard = useObservedComcCard();
   const [session, setSession] = useState<BrowserSession | null>();
   const [selectedPage, setPage] = useState<keyof typeof pageLabels>(() =>
     new URLSearchParams(window.location.search).has("chatgpt") ? "chatgpt" : "home");
@@ -18,7 +22,8 @@ export function BrowserApp() {
   const localLlmVisible = adminView && !!session?.localLlmEnabled;
   const chatgptVisible = adminView && !!session?.chatgptEnabled;
   const page = !adminView || (selectedPage === "localChat" && !localLlmVisible) ||
-    (selectedPage === "chatgpt" && !chatgptVisible) ? "media" : selectedPage;
+    (selectedPage === "chatgpt" && !chatgptVisible) ||
+    (selectedPage === "hockey" && !session?.hockeyInventoryEnabled) ? "media" : selectedPage;
   const [chatgpt, setChatgpt] = useState<ChatgptStatus>();
   const [chatgptError, setChatgptError] = useState(() =>
     new URLSearchParams(window.location.search).get("chatgpt") === "denied" ? "The ChatGPT sign-in callback could not be verified." : "");
@@ -27,6 +32,15 @@ export function BrowserApp() {
   const [busy, setBusy] = useState(false);
   const client = useMemo(() => new BrowserClient(() => setSession(null)), []);
   const transport = useMemo(() => session ? client.mediaTransport(session.csrfToken) : undefined, [client, session?.csrfToken]);
+  const hockeyInventory = useMemo(() => adminView && session?.hockeyInventoryEnabled
+    ? client.hockeyInventoryTransport(session.csrfToken) : undefined,
+  [adminView, client, session?.hockeyInventoryEnabled, session?.csrfToken]);
+  const hockeyMarket = useMemo(() => adminView && session?.hockeyMarketEnabled
+    ? client.hockeyMarketTransport(session.csrfToken) : undefined,
+  [adminView, client, session?.hockeyMarketEnabled, session?.csrfToken]);
+  const hockeySales = useMemo(() => adminView && session?.hockeySalesEnabled
+    ? client.hockeySalesTransport(session.csrfToken) : undefined,
+  [adminView, client, session?.hockeySalesEnabled, session?.csrfToken]);
   const csrf = chatgptVisible ? session?.csrfToken : undefined;
   const [statusRevision, setStatusRevision] = useState(0);
   const refreshChatgpt = useCallback(() => {
@@ -118,6 +132,8 @@ export function BrowserApp() {
       detail: github?.state === "connected" ? github.login : github && githubProblem(github.state),
       open: () => setPage("github") },
     { key: "media", name: "Media", symbol: "▸", status: "Available", tone: "connected", detail: "Shared media library", open: () => setPage("media") },
+    { key: "hockey", name: "Hockey Cards", symbol: "▣", status: hockeyInventory ? "Available" : "Unavailable", tone: hockeyInventory ? "connected" : "problem", detail: "Saved COMC catalog data", open: hockeyInventory ? () => setPage("hockey") : undefined },
+    { key: "comc", name: "COMC", symbol: "C", status: hockeyInventory ? "Sign-in managed in Brave" : "Not connected", tone: "attention", detail: hockeyInventory ? "Use the Brave extension for live COMC reads." : undefined, open: hockeyInventory ? () => setPage("hockey") : undefined },
     { key: "local-llm", name: "Local LLM Chat", symbol: "◇", status: localLlmVisible ? "Configured" : "Not connected", tone: "attention", detail: localLlmVisible ? "Ubuntu model. Availability is checked when you send a message." : undefined, open: localLlmVisible ? () => setPage("localChat") : undefined },
   ];
   return <main className={`hub-shell${session.navigationCollapsed ? " navigation-collapsed" : ""}`}>
@@ -127,6 +143,8 @@ export function BrowserApp() {
         <button aria-current={page === "media" ? "page" : undefined} onClick={() => setPage("media")}>Media</button>
         {localLlmVisible && <button aria-current={page === "localChat" ? "page" : undefined}
           onClick={() => setPage("localChat")}>{pageLabels.localChat}</button>}
+        {hockeyInventory && <button aria-current={page === "hockey" ? "page" : undefined}
+          onClick={() => setPage("hockey")}>{pageLabels.hockey}</button>}
         {chatgptVisible && <button aria-current={page === "chatgpt" ? "page" : undefined} onClick={() => setPage("chatgpt")}>ChatGPT Chat</button>}
         {adminView && <button aria-current={page === "github" ? "page" : undefined} onClick={() => setPage("github")}>GitHub</button>}
         {adminView && <button aria-current={page === "monitoring" ? "page" : undefined} onClick={() => setPage("monitoring")}>Monitoring</button>}
@@ -139,12 +157,22 @@ export function BrowserApp() {
     </aside>
     <NavigationToggle collapsed={session.navigationCollapsed} disabled={busy}
       controls="browser-navigation" onToggle={() => void toggleNavigation()} />
-    <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : ""}`} aria-label={pageLabels[page]}>
+    <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {localLlmVisible && <div hidden={page !== "localChat"}>
         <LocalLlmChat key={session.csrfToken} client={client} csrf={session.csrfToken} />
       </div>}
+      {page === "hockey" && hockeyInventory && <ComcWorkspace
+        key={session.csrfToken}
+        inventory={hockeyInventory}
+        market={hockeyMarket}
+        refreshMarket={hockeyMarket ? refreshComcMarket : undefined}
+        sales={hockeySales}
+        observedCard={observedComcCard}
+        importInventory={session.hockeyInventoryCanImport ? client.hockeyInventoryCapture(session.csrfToken) : undefined}
+        importSales={hockeySales ? client.hockeySalesCapture(session.csrfToken) : undefined}
+      />}
       {page === "home" && <BrowserAdminHome integrations={integrations} refresh={refreshChatgpt} />}
       {page === "github" && githubCsrf && <GitHubRepositories key={githubCsrf} client={client} csrf={githubCsrf} />}
       {page === "monitoring" && <BrowserMonitoring chatgpt={chatgpt} error={chatgptError} refresh={refreshChatgpt} />}

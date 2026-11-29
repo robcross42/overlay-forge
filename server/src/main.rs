@@ -2,6 +2,7 @@ mod browser_chatgpt;
 mod github;
 mod config;
 mod error;
+mod hockey_inventory;
 mod local_llm;
 mod oauth;
 mod repository;
@@ -20,6 +21,8 @@ pub struct ServerState {
     local_llm: Option<local_llm::LocalLlm>,
     github: Option<github::GitHub>,
     chatgpt: Option<browser_chatgpt::BrowserChatgpt>,
+    hockey_inventory: Option<hockey_comc_inventory::Inventory>,
+    hockey_market: hockey_inventory::MarketServices,
     http: reqwest::blocking::Client,
     attempts: oauth::Attempts,
     workers: Arc<tokio::sync::Semaphore>,
@@ -116,6 +119,8 @@ fn run() -> Result<(), String> {
         .map(|_| local_llm::LocalLlm::new())
         .transpose()
         .map_err(|_| "Could not initialize local chat transport.")?;
+    let hockey_inventory = hockey_inventory::configure(&config, &public_files);
+    let hockey_market = hockey_inventory::MarketServices::configure(&config, &public_files);
     let bind = config.bind;
     let chatgpt = config.browser_chatgpt
         .then(|| browser_chatgpt::BrowserChatgpt::new(bind.port(), &config.data_dir))
@@ -130,6 +135,8 @@ fn run() -> Result<(), String> {
         local_llm,
         github,
         chatgpt,
+        hockey_inventory,
+        hockey_market,
         http,
         attempts: oauth::Attempts::new(),
         workers: Arc::new(tokio::sync::Semaphore::new(8)),
