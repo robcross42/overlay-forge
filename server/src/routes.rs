@@ -29,6 +29,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/session", get(session))
         .route("/api/navigation", post(save_navigation))
         .route("/api/local-llm/chat", post(local_llm_chat))
+        .route("/api/github", post(github_query))
         .route("/api/chatgpt/status", post(crate::browser_chatgpt::status))
         .route("/api/chatgpt/start", post(crate::browser_chatgpt::start))
         .route("/api/chatgpt/cancel-sign-in", post(crate::browser_chatgpt::cancel_sign_in))
@@ -120,6 +121,47 @@ pub fn authorize_admin(state: &Shared, headers: &HeaderMap) -> Result<String, Ap
 
 fn require_admin(state: &Shared, session: &BrowserSession) -> Result<(), ApiError> {
     if state.config.is_browser_admin(&session.email) { Ok(()) } else { Err(ApiError::forbidden()) }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+enum GitHubQuery {
+    Status,
+    Repositories { page: u16 },
+    Details { repository: String },
+}
+
+async fn github_query(
+    State(state): State<Shared>,
+    request: Request,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize_admin(&state, request.headers())?;
+    let github = state.github.as_ref().ok_or_else(ApiError::forbidden)?;
+    let Json(input) = Json::<GitHubQuery>::from_request(request, &state)
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub request."))?;
+    let _slot = github.refresh_slot.acquire().await.map_err(|_| ApiError::unavailable())?;
+    let result = match input {
+        GitHubQuery::Status => github.account().await.map(|account| json!({
+            "state": "connected", "login": account.login,
+        })),
+        GitHubQuery::Repositories { page } => {
+            if !(1..=1_000).contains(&page) {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub page."));
+            }
+            github.repositories(page).await.map(|page| json!({
+                "state": "connected", "repositories": page.repositories, "hasMore": page.has_more,
+            }))
+        }
+        GitHubQuery::Details { repository } => {
+            let repository = crate::github::RepositoryName::parse(&repository)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub repository name."))?;
+            github.owned_snapshot(&repository).await.map(|snapshot| json!({
+                "state": "connected", "snapshot": snapshot,
+            }))
+        }
+    };
+    Ok(Json(result.unwrap_or_else(|error| json!({ "state": error }))))
 }
 
 fn is_local_llm_owner(state: &Shared, session: &BrowserSession) -> bool {
