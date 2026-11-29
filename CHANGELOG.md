@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.3.0 - 2026-11-28
+
+### 2026-11-28
+
+#### Added
+
+- Added a read-only browser Admin view for listing personal GitHub repositories and viewing default-branch commits and open pull request counts. Home displays the token’s live connection status. (#44)
+
 ## 1.2.0 - 2026-11-28
 
 ### 2026-11-28

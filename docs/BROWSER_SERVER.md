@@ -112,6 +112,18 @@ Open a separate Edge profile from another PowerShell window. The address bar sta
 
 Sign in with the configured owner, select **Local LLM Chat**, and send `Remember cedar-74619. Reply READY.` Then ask for the exact string in the same chat. Expect Qwen to recall it. **New Chat** clears the transcript. If Ollama cannot be reached, the chat reports how to check it and keeps the draft available to retry.
 
+## GitHub repositories in Admin view
+
+Create an expiring [fine-grained GitHub personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with your personal account as the resource owner and **All repositories** selected. Set **Contents** and **Pull requests** to **Read-only**. GitHub supplies read access to repository metadata. The list includes private and archived personal repositories visible to the token.
+
+On Ubuntu, enter `OVERLAY_FORGE_GITHUB_TOKEN` in the existing private service environment file, `~/.config/overlay-forge/providers.env`. Keep the file readable only by your OS user. Restart the user service after changing the credential.
+
+```sh
+systemctl --user restart overlay-forge-browser.service
+```
+
+Open **Admin view → GitHub** to page through repositories. Select **Repository details** to view the latest default-branch commit and open pull request count, or open the repo on GitHub. **Home → Refresh status** verifies the GitHub sign-in and displays the GitHub login. The server keeps the token, makes read-only requests, and authorizes the route using the configured browser admin, exact Origin, and CSRF token.
+
 ## Access and validation boundaries
 
 Google code flow uses single-use, browser-bound state, PKCE and nonce; signature verification is shared with desktop authentication and checks issuer, audience, authorized party, times and email authority. Browser sessions are independent from desktop profiles. Only hashes of opaque session identifiers are stored in `browser-access.sqlite3`; session cookies are HttpOnly, SameSite=Lax and Secure for HTTPS. CSRF tokens stay in memory and every HTTP command requires the exact Origin and CSRF header. Sessions expire after eight hours or one hour without authenticated requests. Restarting the server retains valid sessions; unfinished sign-ins expire and must restart. Logout removes the local browser session; it does not sign out of Google. Google logout/revocation is not polled.

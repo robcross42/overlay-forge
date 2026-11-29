@@ -1,4 +1,5 @@
 mod browser_chatgpt;
+mod github;
 mod config;
 mod error;
 mod local_llm;
@@ -17,6 +18,7 @@ pub struct ServerState {
     repository: AccessRepository,
     media: overlay_forge_media_lib::runtime::MediaRuntime,
     local_llm: Option<local_llm::LocalLlm>,
+    github: Option<github::GitHub>,
     chatgpt: Option<browser_chatgpt::BrowserChatgpt>,
     http: reqwest::blocking::Client,
     attempts: oauth::Attempts,
@@ -118,12 +120,15 @@ fn run() -> Result<(), String> {
     let chatgpt = config.browser_chatgpt
         .then(|| browser_chatgpt::BrowserChatgpt::new(bind.port(), &config.data_dir))
         .transpose()?;
+    let github = config.browser_admin_email.as_ref().map(|_| github::GitHub::new())
+        .transpose().map_err(|_| "Could not initialize GitHub transport.")?;
     let state = Arc::new(ServerState {
         config,
         google,
         repository,
         media,
         local_llm,
+        github,
         chatgpt,
         http,
         attempts: oauth::Attempts::new(),

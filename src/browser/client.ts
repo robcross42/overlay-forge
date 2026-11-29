@@ -18,6 +18,24 @@ export interface ChatgptStatus {
   models: { slug: string; displayName: string }[];
 }
 
+export type GitHubProblem = "missingCredential" | "invalidCredential" | "inaccessible" | "rateLimited" | "unavailable";
+export type GitHubReply<T> = ({ state: "connected" } & T) | { state: GitHubProblem };
+
+export interface GitHubRepository {
+  name: string;
+  description: string | null;
+  defaultBranch: string;
+  private: boolean;
+  archived: boolean;
+}
+
+export interface GitHubSnapshot {
+  defaultBranch: string;
+  latestCommit: { sha: string; subject: string } | null;
+  openPullRequests: number;
+  fetchedAt: number;
+}
+
 export interface LocalChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -55,6 +73,18 @@ export class BrowserClient {
   }
   logout(csrf: string): Promise<void> { return this.post("/auth/logout", csrf); }
   saveNavigation(csrf: string, collapsed: boolean): Promise<void> { return this.post("/api/navigation", csrf, { collapsed }); }
+
+  githubStatus(csrf: string): Promise<GitHubReply<{ login: string }>> {
+    return this.post("/api/github", csrf, { action: "status" });
+  }
+
+  githubRepositories(csrf: string, page: number): Promise<GitHubReply<{ repositories: GitHubRepository[]; hasMore: boolean }>> {
+    return this.post("/api/github", csrf, { action: "repositories", page });
+  }
+
+  githubDetails(csrf: string, repository: string): Promise<GitHubReply<{ snapshot: GitHubSnapshot }>> {
+    return this.post("/api/github", csrf, { action: "details", repository });
+  }
 
   chatgptStatus(csrf: string): Promise<ChatgptStatus> {
     return this.post("/api/chatgpt/status", csrf);

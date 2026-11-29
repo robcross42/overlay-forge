@@ -1,12 +1,13 @@
+import { GitHubRepositories, githubProblem } from "./GitHubRepositories";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EmbeddedMedia } from "../app/EmbeddedMedia";
-import { BrowserClient, type BrowserSession, type ChatgptStatus } from "./client";
+import { BrowserClient, type BrowserSession, type ChatgptStatus, type GitHubReply } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
 import { LocalLlmChat } from "./LocalLlmChat";
 import { BrowserAdminHome, BrowserMonitoring, browserChatgptTile, browserUnconnectedAccounts, type Integration } from "./BrowserAdminPages";
 import { ChatgptBrowser } from "./ChatgptBrowser";
 
-const pageLabels = { home: "Home", media: "Media", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", account: "Account", localChat: "Local LLM Chat" };
+const pageLabels = { home: "Home", media: "Media", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" };
 
 export function BrowserApp() {
   const [session, setSession] = useState<BrowserSession | null>();
@@ -32,6 +33,20 @@ export function BrowserApp() {
     setChatgptError("");
     setStatusRevision((value) => value + 1);
   }, []);
+  const githubCsrf = adminView ? session?.csrfToken : undefined;
+  const [github, setGithub] = useState<GitHubReply<{ login: string }>>();
+
+  useEffect(() => {
+    if (page !== "home" || !githubCsrf) return;
+    let current = true;
+    setGithub(undefined);
+    void client.githubStatus(githubCsrf).then(
+      result => { if (current) setGithub(result); },
+      () => { if (current) setGithub({ state: "unavailable" }); },
+    );
+    return () => { current = false; };
+  }, [client, githubCsrf, page, statusRevision]);
+
   useEffect(() => {
     let current = true;
     if (!csrf) {
@@ -95,6 +110,13 @@ export function BrowserApp() {
     { key: "google", name: "Google", symbol: "G", status: "Signed in", tone: "connected", detail: session.email, open: () => setPage("account") },
     { ...browserChatgptTile(chatgptVisible, chatgpt, chatgptError), open: chatgptVisible ? () => setPage("chatgpt") : undefined },
     ...browserUnconnectedAccounts,
+    { key: "github", name: "GitHub", symbol: "◈",
+      status: !github ? "Checking connection…" : github.state === "connected" ? "Connected"
+        : github.state === "missingCredential" ? "Not connected" : "Problem",
+      tone: !github || github.state === "missingCredential" ? "attention"
+        : github.state === "connected" ? "connected" : "problem",
+      detail: github?.state === "connected" ? github.login : github && githubProblem(github.state),
+      open: () => setPage("github") },
     { key: "media", name: "Media", symbol: "▸", status: "Available", tone: "connected", detail: "Shared media library", open: () => setPage("media") },
     { key: "local-llm", name: "Local LLM Chat", symbol: "◇", status: localLlmVisible ? "Configured" : "Not connected", tone: "attention", detail: localLlmVisible ? "Ubuntu model. Availability is checked when you send a message." : undefined, open: localLlmVisible ? () => setPage("localChat") : undefined },
   ];
@@ -106,6 +128,7 @@ export function BrowserApp() {
         {localLlmVisible && <button aria-current={page === "localChat" ? "page" : undefined}
           onClick={() => setPage("localChat")}>{pageLabels.localChat}</button>}
         {chatgptVisible && <button aria-current={page === "chatgpt" ? "page" : undefined} onClick={() => setPage("chatgpt")}>ChatGPT Chat</button>}
+        {adminView && <button aria-current={page === "github" ? "page" : undefined} onClick={() => setPage("github")}>GitHub</button>}
         {adminView && <button aria-current={page === "monitoring" ? "page" : undefined} onClick={() => setPage("monitoring")}>Monitoring</button>}
         {adminView && <button aria-current={page === "account" ? "page" : undefined} onClick={() => setPage("account")}>Account</button>}
       </nav>
@@ -123,6 +146,7 @@ export function BrowserApp() {
         <LocalLlmChat key={session.csrfToken} client={client} csrf={session.csrfToken} />
       </div>}
       {page === "home" && <BrowserAdminHome integrations={integrations} refresh={refreshChatgpt} />}
+      {page === "github" && githubCsrf && <GitHubRepositories key={githubCsrf} client={client} csrf={githubCsrf} />}
       {page === "monitoring" && <BrowserMonitoring chatgpt={chatgpt} error={chatgptError} refresh={refreshChatgpt} />}
       {csrf && <div hidden={page !== "chatgpt"}>
         <ChatgptBrowser key={csrf} client={client} csrf={csrf} status={chatgpt} refresh={refreshChatgpt} statusError={chatgptError} />
