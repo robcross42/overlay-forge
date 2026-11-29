@@ -90,6 +90,7 @@ export function BrowserApp() {
         market={hockeyMarket}
         refreshMarket={hockeyMarket ? refreshComcMarket : undefined}
         sales={hockeySales}
+        ebayAuctions={{ search: session.hockeyEbayEnabled ? client.hockeyEbaySearch(session.csrfToken) : undefined }}
         observedCard={observedComcCard}
         importInventory={session.hockeyInventoryCanImport ? client.hockeyInventoryCapture(session.csrfToken) : undefined}
         importSales={hockeySales ? client.hockeySalesCapture(session.csrfToken) : undefined}

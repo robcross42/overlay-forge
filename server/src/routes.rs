@@ -41,6 +41,7 @@ pub fn router(state: Shared) -> Router {
             "/api/hockey/market/observe",
             post(crate::hockey_inventory::observe_market).layer(DefaultBodyLimit::max(512 * 1024)),
         )
+        .route("/api/hockey/ebay/auctions", post(crate::hockey_ebay::search))
         .route("/api/hockey/sales", post(crate::hockey_inventory::sales_query))
         .route("/api/hockey/sales/observe", post(crate::hockey_inventory::observe_sales))
         .route("/api/media/{command}", post(media_command))
@@ -133,6 +134,7 @@ struct SessionResponse {
     hockey_inventory_can_import: bool,
     hockey_sales_enabled: bool,
     hockey_market_enabled: bool,
+    hockey_ebay_enabled: bool,
 }
 
 async fn session(
@@ -147,6 +149,8 @@ async fn session(
             && state.config.hockey_inventory_database.is_none(),
         hockey_sales_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.sales.is_some(),
         hockey_market_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.snapshot.is_some(),
+        hockey_ebay_enabled: hockey_inventory_allowed(&state, &session)
+            && state.hockey_ebay.is_some(),
         session,
     }))
 }

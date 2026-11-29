@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod hockey_ebay;
 mod hockey_inventory;
 mod local_llm;
 mod oauth;
@@ -19,6 +20,7 @@ pub struct ServerState {
     local_llm: Option<local_llm::LocalLlm>,
     hockey_inventory: Option<hockey_comc_inventory::Inventory>,
     hockey_market: hockey_inventory::MarketServices,
+    hockey_ebay: Option<hockey_ebay::EbayAuctions>,
     http: reqwest::blocking::Client,
     attempts: oauth::Attempts,
     workers: Arc<tokio::sync::Semaphore>,
@@ -126,6 +128,7 @@ fn run() -> Result<(), String> {
         local_llm,
         hockey_inventory,
         hockey_market,
+        hockey_ebay: hockey_ebay::EbayAuctions::from_environment(),
         http,
         attempts: oauth::Attempts::new(),
         workers: Arc::new(tokio::sync::Semaphore::new(8)),
