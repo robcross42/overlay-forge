@@ -49,7 +49,7 @@ The host still launches Gaming, Retirement, and other standalone products throug
 
 ## Integrated Hockey Cards
 
-The pinned `modules/hockey-cards` repository exports a window-free Rust query service and the React inventory view. Native `hockey_inventory_query` requires the main window and an active administrator session. The opt-in browser route uses approved Google identity, the configured owner, exact Origin and CSRF checks, and the existing bounded blocking-worker pool. Both adapters call the same product query, which selects the latest complete saved USD snapshot and applies combined filters and stable pagination in SQLite.
+The in-repository `modules/hockey-cards` module exports a window-free Rust query service and the React Hockey Cards workspace. Native `hockey_inventory_query` requires the main window and an active administrator session. The opt-in browser route uses approved Google identity, the configured owner, exact Origin and CSRF checks, and the existing bounded blocking-worker pool. Both adapters call the same product query, which selects the latest complete saved USD snapshot and applies combined filters and stable pagination in SQLite.
 
 Desktop looks for `collection.sqlite3` in the sibling product app-data directory `com.robcross42.hockeycardcompanion`. Browser mode uses its explicitly configured product database or the default path in its private service data directory. Both open the database read-only. A missing product database shows an empty state and leaves the host available.
 

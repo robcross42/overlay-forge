@@ -1,0 +1,13 @@
+# Pricing and evidence
+
+The Price Update button is a local evidence recalculation in this alpha. eBay and COMC live adapters are visibly unavailable. No external requests, API fees, authentication or scraping occur. Provider status is returned from a replaceable Rust interface.
+
+On a card, record a manually researched observation: per-copy amount/currency, eBay/COMC/manual source, sold or asking, observed date, reference URL/notes and explicit exact-match confirmation. References should describe condition, grade, serial/parallel, auction/Buy It Now, shipping and any uncertainty. Source timestamps are validated; future or invalid dates are rejected. Observations are user assertions, not independently authenticated sales.
+
+Only nonexcluded exact sold observations within 90 days contribute to estimates. The median uses a single currency; CAD evidence is preferred when present, otherwise USD. Amounts are item-only, excluding shipping, fees and taxes. Three or more comparable observations produce medium confidence; one or two produce low. No automatic result is high confidence. Asking prices and approximate matches remain visible but do not determine an estimate. Currency conversion, net liquidation fees, automated matching and outlier detection are deferred.
+
+Every update appends estimates and a run record. Zero matching evidence records a missing result and preserves the prior estimate and its original date; it never fabricates zero. Inspect estimate dates on the card to judge staleness. Manual overrides take priority until invalidated. Invalidating the newest estimate may reveal an older valid estimate; invalidate all unsuitable history entries to leave the position unpriced. Excluding evidence invalidates derived estimates that cite it. Correcting identity/grade/condition/serial excludes old observations and invalidates old estimates to require rematching.
+
+Cancellation is checked between inventory positions and preserves completed results. Partial results include updated/missing/processed totals and show provider unavailability. No provider retries occur because no network adapters are active. Future provider adapters must preserve raw/normalized observations and report source failures without modifying inventory.
+
+Collection totals aggregate valid estimates by original currency and location; sold records are excluded. Realized proceeds are entered explicitly and never inferred from an estimate. Manual overrides are clearly labelled manual. Search can find attributes in the stored record; dedicated advanced facets, player/year/set charts and percentage-change summaries are future improvements.

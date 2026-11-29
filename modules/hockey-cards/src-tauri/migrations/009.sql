@@ -1,0 +1,17 @@
+CREATE TABLE catalogue_subjects(id INTEGER PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('person','character','other')));
+CREATE TABLE catalogue_aliases(subject_id INTEGER NOT NULL REFERENCES catalogue_subjects(id), name TEXT NOT NULL, normalized TEXT NOT NULL, PRIMARY KEY(subject_id,normalized));
+CREATE INDEX catalogue_alias_lookup ON catalogue_aliases(normalized);
+CREATE TABLE catalogue_products(id INTEGER PRIMARY KEY, identity_key TEXT NOT NULL UNIQUE, category TEXT NOT NULL, manufacturer TEXT NOT NULL, season TEXT NOT NULL, set_name TEXT NOT NULL, brand TEXT NOT NULL);
+CREATE TABLE catalogue_families(id INTEGER PRIMARY KEY, name TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE, inspect INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE catalogue_variants(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES catalogue_products(id), subset TEXT NOT NULL, parallel TEXT NOT NULL, identity_key TEXT NOT NULL, family_id INTEGER REFERENCES catalogue_families(id), inspect INTEGER NOT NULL DEFAULT 0, UNIQUE(product_id,identity_key));
+CREATE TABLE catalogue_cards(id INTEGER PRIMARY KEY, identity_key TEXT NOT NULL UNIQUE, variant_id INTEGER NOT NULL REFERENCES catalogue_variants(id), data TEXT NOT NULL, needs_review INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE catalogue_card_subjects(card_id INTEGER NOT NULL REFERENCES catalogue_cards(id), subject_id INTEGER NOT NULL REFERENCES catalogue_subjects(id), PRIMARY KEY(card_id,subject_id));
+CREATE TABLE catalogue_sources(source_key TEXT PRIMARY KEY, kind TEXT NOT NULL, card_id INTEGER REFERENCES catalogue_cards(id), data TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX catalogue_source_card ON catalogue_sources(card_id);
+CREATE TABLE catalogue_sale_sources(event_id INTEGER PRIMARY KEY REFERENCES resale_events(id), source_key TEXT NOT NULL REFERENCES catalogue_sources(source_key), condition TEXT NOT NULL, grading_company TEXT NOT NULL, grade TEXT NOT NULL);
+CREATE TABLE catalogue_evidence(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES catalogue_cards(id), kind TEXT NOT NULL CHECK(kind IN ('confirmed_sale','reported_sale','asking')), provider TEXT NOT NULL, reference TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL CHECK(currency IN ('CAD','USD')), occurred_on TEXT NOT NULL, condition TEXT NOT NULL, grading_company TEXT NOT NULL DEFAULT '', grade TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', source_key TEXT NOT NULL, UNIQUE(card_id,source_key));
+CREATE TABLE catalogue_history(id INTEGER PRIMARY KEY, entity TEXT NOT NULL, entity_id TEXT NOT NULL, before_json TEXT, after_json TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE catalogue_settings(id INTEGER PRIMARY KEY CHECK(id=1), print_run_threshold INTEGER NOT NULL CHECK(print_run_threshold BETWEEN 0 AND 1000000));
+CREATE TABLE catalogue_saved_results(scan_kind TEXT NOT NULL CHECK(scan_kind IN ('fixed','auction')), scan_id INTEGER NOT NULL, item_id TEXT NOT NULL, card_id INTEGER NOT NULL REFERENCES catalogue_cards(id), PRIMARY KEY(scan_kind,scan_id,item_id));
+INSERT INTO catalogue_settings VALUES(1,25);
+PRAGMA user_version=9;

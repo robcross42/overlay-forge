@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS identities(id INTEGER PRIMARY KEY, identity_key TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL REFERENCES identities(id), data TEXT NOT NULL, source TEXT NOT NULL, source_id TEXT, imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(source,source_id));
+CREATE TABLE IF NOT EXISTS ownership_history(id INTEGER PRIMARY KEY, position_id INTEGER NOT NULL REFERENCES positions(id), data TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS import_batches(id INTEGER PRIMARY KEY, source TEXT NOT NULL, added INTEGER NOT NULL, skipped INTEGER NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY, position_id INTEGER NOT NULL REFERENCES positions(id), amount INTEGER NOT NULL CHECK(amount>=0), currency TEXT NOT NULL CHECK(currency IN ('CAD','USD')), provider TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL, observed_on TEXT NOT NULL, exact_match INTEGER NOT NULL, excluded INTEGER NOT NULL DEFAULT 0, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS estimates(id INTEGER PRIMARY KEY, position_id INTEGER NOT NULL REFERENCES positions(id), amount INTEGER NOT NULL, currency TEXT NOT NULL, confidence TEXT NOT NULL, provenance TEXT NOT NULL, evidence TEXT NOT NULL, valid INTEGER NOT NULL DEFAULT 1, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS price_runs(id INTEGER PRIMARY KEY, result TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS position_identity ON positions(identity_id);
+CREATE INDEX IF NOT EXISTS estimate_position ON estimates(position_id,id DESC);
+CREATE INDEX IF NOT EXISTS observation_position ON observations(position_id);
+CREATE INDEX IF NOT EXISTS history_position ON ownership_history(position_id);
+PRAGMA user_version=1;

@@ -1,0 +1,8 @@
+{
+  "identifier": "comc-collection",
+  "description": "Read-only COMC inventory extraction; no local app, credentials or filesystem commands",
+  "windows": ["comc-collection"],
+  "local": false,
+  "remote": { "urls": ["https://www.comc.com"] },
+  "permissions": ["allow-comc-collection-ingest"]
+}

@@ -1,0 +1,67 @@
+name: Draft release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing immutable annotated tag for an explicitly requested release build
+        required: true
+        type: string
+permissions:
+  contents: write
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify annotated tag is on main
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid release tag format' }
+          $tagRef = "refs/tags/$env:RELEASE_TAG"
+          # Checkout may replace its local annotated ref with the event's peeled SHA.
+          # Refresh only the runner-local ref; never mutate the remote tag.
+          git fetch --force origin "${tagRef}:${tagRef}"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the canonical release tag' }
+          $kind = git cat-file -t $tagRef
+          if ($kind -ne 'tag') { throw 'Release tag must be annotated' }
+          $tagCommit = git rev-parse "${tagRef}^{commit}"
+          if ($tagCommit -ne (git rev-parse HEAD)) { throw 'Checkout does not match the tagged commit' }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must be on main' }
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: npm ci
+      - name: Check tagged source and version metadata
+        shell: pwsh
+        run: |
+          $env:GITHUB_REF_TYPE = 'tag'
+          $env:GITHUB_REF_NAME = $env:RELEASE_TAG
+          npm run check
+          if ($LASTEXITCODE -ne 0) { throw 'Tagged source validation failed' }
+      - run: npm audit --audit-level=high
+      - run: cargo fmt --check
+        working-directory: src-tauri
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: npm run desktop:build
+      - name: Create draft with executable and committed notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releaseArgs = @('release', 'create', $env:RELEASE_TAG, 'src-tauri/target/release/hockey-card-companion.exe', '--verify-tag', '--draft', '--title', $env:RELEASE_TAG, '--notes-file', "docs/releases/$env:RELEASE_TAG.md")
+          if ($env:RELEASE_TAG.Contains('-')) { $releaseArgs += '--prerelease' }
+          gh @releaseArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Draft release failed' }
