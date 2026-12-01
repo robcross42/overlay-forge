@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.4.0 - 2026-12-01
+
+### 2026-12-01
+
+#### Added
+
+- 00:52:37 EST - Added an optional hourly COMC watch in Brave and an unread Ubuntu digest for first-seen numbered rookie hockey cards and scarce asking-price drops. (#52)
+
 ## 1.2.0 - 2026-11-30
 
 ### 2026-11-30

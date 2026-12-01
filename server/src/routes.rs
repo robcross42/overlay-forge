@@ -43,6 +43,12 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/hockey/sales", post(crate::hockey_inventory::sales_query))
         .route("/api/hockey/sales/observe", post(crate::hockey_inventory::observe_sales))
+        .route(
+            "/api/hockey/watch/observe",
+            post(crate::hockey_watch::observe).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/api/hockey/watch/digest", post(crate::hockey_watch::digest))
+        .route("/api/hockey/watch/ack", post(crate::hockey_watch::acknowledge))
         .route("/api/hockey/research/start", post(crate::hockey_research::start))
         .route("/api/hockey/research/poll", post(crate::hockey_research::poll))
         .route("/api/media/{command}", post(media_command))
@@ -135,6 +141,7 @@ struct SessionResponse {
     hockey_inventory_can_import: bool,
     hockey_sales_enabled: bool,
     hockey_market_enabled: bool,
+    hockey_watch_enabled: bool,
 }
 
 async fn session(
@@ -149,6 +156,8 @@ async fn session(
             && state.config.hockey_inventory_database.is_none(),
         hockey_sales_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.sales.is_some(),
         hockey_market_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.snapshot.is_some(),
+        hockey_watch_enabled: hockey_inventory_allowed(&state, &session)
+            && state.hockey_market.watch.is_some(),
         session,
     }))
 }

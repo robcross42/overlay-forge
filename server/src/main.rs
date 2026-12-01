@@ -2,6 +2,7 @@ mod config;
 mod error;
 mod hockey_inventory;
 mod hockey_research;
+mod hockey_watch;
 mod local_llm;
 mod oauth;
 mod repository;

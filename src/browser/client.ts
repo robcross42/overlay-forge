@@ -14,6 +14,23 @@ export interface BrowserSession {
   hockeyInventoryCanImport: boolean;
   hockeySalesEnabled: boolean;
   hockeyMarketEnabled: boolean;
+  hockeyWatchEnabled: boolean;
+}
+
+export interface ComcWatchAlert {
+  id: number;
+  kind: "first_seen" | "price_drop";
+  title: string;
+  listingUrl: string;
+  observedAt: string;
+  askingCents: number | null;
+  priorAskingCents: number | null;
+  availableCopies: number | null;
+}
+
+export interface ComcWatchDigest {
+  alerts: ComcWatchAlert[];
+  lastScanAt: string | null;
 }
 
 export interface LocalChatMessage {
@@ -67,6 +84,14 @@ export class BrowserClient {
 
   hockeyMarketTransport(csrf: string): MarketTransport {
     return (sort, hideAt, hideAuctions, minAsking) => this.post("/api/hockey/market", csrf, { sort, hideAt, hideAuctions, minAsking });
+  }
+
+  comcWatchDigest(csrf: string): Promise<ComcWatchDigest> {
+    return this.post("/api/hockey/watch/digest", csrf);
+  }
+
+  acknowledgeComcWatch(csrf: string, ids: number[]): Promise<void> {
+    return this.post("/api/hockey/watch/ack", csrf, { ids });
   }
 
   hockeySalesTransport(csrf: string): SalesTransport {

@@ -6,6 +6,7 @@ import { EmbeddedMedia } from "../app/EmbeddedMedia";
 import { BrowserClient, type BrowserSession } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
 import { LocalLlmChat } from "./LocalLlmChat";
+import { ComcWatchNotice } from "./ComcWatchNotice";
 
 const pageLabels = { media: "Media", account: "Account", hockey: "Hockey Cards", localChat: "Local LLM Chat" };
 
@@ -86,6 +87,7 @@ export function BrowserApp() {
       controls="browser-navigation" onToggle={() => void toggleNavigation()} />
     <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
+      {session.hockeyWatchEnabled && <ComcWatchNotice key={session.csrfToken} client={client} csrf={session.csrfToken} />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {page === "hockey" && hockeyInventory && <ComcWorkspace
         key={session.csrfToken}
