@@ -28,6 +28,10 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 - 21:40:57 EST - Added the Ubuntu Hockey Cards Research Scanner for stacked Recently Added filters, exact-condition saved sales, and a cached fixture workflow. Live COMC lookup remains blocked. (#50)
 
+#### Fixed
+
+- 22:04:09 EST - Skip COMC eBay auction promotion tiles during Recently Added capture. The patched parser read 98 cards from the signed-in page. (#50)
+
 ## 1.1.1 - 2026-11-28
 
 ### 2026-11-28

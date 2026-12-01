@@ -18,7 +18,7 @@ export function refreshComcMarket(): Promise<number> {
     tab.opener = null;
 
     const timer = window.setTimeout(() => finish(new Error(
-      "No market results arrived. Check that Brave extension 0.5.1 is enabled and that the COMC tab loaded Recently Added.",
+      "No market results arrived. Check that the COMC Read-only Probe is enabled in Brave and that the COMC tab loaded Recently Added.",
     )), 35_000);
 
     function finish(result: number | Error) {

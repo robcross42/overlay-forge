@@ -26,9 +26,14 @@ export function readRecentlyAddedMarket(page: Document): RecentMarketCapture {
       ".carddata .title a[href]",
     );
     const href = link?.getAttribute("href");
-    const sourceUrl = href
-      ? comcSalesUrl(new URL(href, comcRecentlyAddedHockey))
-      : null;
+    const url = href ? new URL(href, comcRecentlyAddedHockey) : null;
+    // COMC inserts same-origin promotion tiles into the normal result grid.
+    if (url?.origin === "https://www.comc.com" &&
+      (url.pathname === "/Promotions/eBay_Auction" ||
+        url.pathname.startsWith("/Promotions/eBay_Auction/"))) {
+      continue;
+    }
+    const sourceUrl = url ? comcSalesUrl(url) : null;
     const title = text(link);
     if (!sourceUrl || !title)
       throw new Error("COMC changed the market card layout.");
@@ -60,5 +65,6 @@ export function readRecentlyAddedMarket(page: Document): RecentMarketCapture {
       format: auction ? "auction" : amount ? "fixedPrice" : "unknown",
     });
   }
+  if (!cards.length) throw new Error("COMC did not return any hockey cards.");
   return { capturedAt: new Date().toISOString(), cards };
 }
