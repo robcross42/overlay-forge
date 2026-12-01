@@ -1,6 +1,7 @@
 mod config;
 mod error;
 mod hockey_inventory;
+mod hockey_research;
 mod local_llm;
 mod oauth;
 mod repository;
@@ -19,6 +20,7 @@ pub struct ServerState {
     local_llm: Option<local_llm::LocalLlm>,
     hockey_inventory: Option<hockey_comc_inventory::Inventory>,
     hockey_market: hockey_inventory::MarketServices,
+    hockey_research: hockey_research::ResearchJob,
     http: reqwest::blocking::Client,
     attempts: oauth::Attempts,
     workers: Arc<tokio::sync::Semaphore>,
@@ -126,6 +128,7 @@ fn run() -> Result<(), String> {
         local_llm,
         hockey_inventory,
         hockey_market,
+        hockey_research: Default::default(),
         http,
         attempts: oauth::Attempts::new(),
         workers: Arc::new(tokio::sync::Semaphore::new(8)),

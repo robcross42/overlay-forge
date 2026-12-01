@@ -68,6 +68,21 @@ impl CardReference {
             source_url: Some(url.into()),
         })
     }
+    pub(crate) fn condition(&self) -> Option<String> {
+        let url = Url::parse(self.source_url.as_deref()?).ok()?;
+        let mut suffix = url.path_segments()?.skip(7);
+        let kind = suffix.next()?;
+        Some(
+            std::iter::once(kind)
+                .chain(suffix)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
+    pub(crate) fn research_key(&self) -> (String, Option<String>) {
+        (self.catalog_id.clone(), self.condition())
+    }
 }
 
 fn is_id(value: &str) -> bool {
@@ -84,7 +99,7 @@ pub struct SaleRow {
 }
 
 impl SaleRow {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let [year, month, day] = self.sold_on.split('-').collect::<Vec<_>>()[..] else {
             return false;
         };
@@ -214,6 +229,49 @@ impl SalesHistory {
             selected,
             sales,
         })
+    }
+
+    /// Legacy history pools rows by catalog ID. Reuse a browser capture only
+    /// when its complete row set survived that pooling and its evidence names
+    /// this exact card URL. Older or mixed-condition rows remain in History.
+    pub(crate) fn research_observation(
+        &self,
+        card: &CardReference,
+    ) -> Result<Option<crate::research::Observation>, InventoryError> {
+        let Some(source) = card.source_url.as_deref() else {
+            return Ok(None);
+        };
+        let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let evidence = format!("COMC Recent Sales displayed on {source}");
+        let mut captures = db.prepare(
+            "SELECT capture_sha256, captured_at FROM comc_sales_captures
+             WHERE source_file = ?1 ORDER BY captured_at DESC",
+        )?;
+        let selected = captures.query_map([evidence], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut rows = db.prepare(
+            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+             WHERE capture_sha256 = ?1 AND catalog_id = ?2 ORDER BY sold_on DESC LIMIT ?3",
+        )?;
+        for capture in selected {
+            let (hash, observed_at) = capture?;
+            let mut sales = rows
+                .query_map(params![hash, card.catalog_id, MAX_RECENT_ROWS], read_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // The capture fingerprint covers multiplicity, including rows
+            // discarded by the old cross-condition deduplication.
+            if !sales.is_empty() && fingerprint(&card.catalog_id, &mut sales.clone()) == hash {
+                sales.truncate(20);
+                return Ok(Some(crate::research::Observation {
+                    observed_at,
+                    source: source.into(),
+                    condition: None,
+                    sales,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Import the observed table while retaining the maximum observed multiplicity of each row.

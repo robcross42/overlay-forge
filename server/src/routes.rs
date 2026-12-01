@@ -43,6 +43,8 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/hockey/sales", post(crate::hockey_inventory::sales_query))
         .route("/api/hockey/sales/observe", post(crate::hockey_inventory::observe_sales))
+        .route("/api/hockey/research/start", post(crate::hockey_research::start))
+        .route("/api/hockey/research/poll", post(crate::hockey_research::poll))
         .route("/api/media/{command}", post(media_command))
         .fallback_service(ServeDir::new(&state.config.frontend_dir))
         .layer(DefaultBodyLimit::max(64 * 1024))

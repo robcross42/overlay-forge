@@ -1,6 +1,7 @@
 //! Access to saved COMC inventory observations.
 pub mod import;
 pub mod market;
+pub mod research;
 pub mod sales;
 use rusqlite::{
     functions::FunctionFlags, params_from_iter, types::Value, Connection, OpenFlags,

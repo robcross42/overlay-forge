@@ -142,7 +142,7 @@ fn private_market_file(path: &Path, public_files: &Path) -> Option<PathBuf> {
     }
 }
 
-async fn authorized_input<T: DeserializeOwned>(
+pub(crate) async fn authorized_input<T: DeserializeOwned>(
     state: &Shared,
     request: Request,
 ) -> Result<T, ApiError> {
@@ -156,7 +156,7 @@ async fn authorized_input<T: DeserializeOwned>(
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid COMC request."))
 }
 
-fn api_error(error: InventoryError) -> ApiError {
+pub(crate) fn api_error(error: InventoryError) -> ApiError {
     match error {
         InventoryError::Invalid(message) => ApiError(StatusCode::BAD_REQUEST, message),
         InventoryError::Unavailable => ApiError::unavailable(),

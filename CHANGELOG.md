@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.2.0 - 2026-11-30
+
+### 2026-11-30
+
+#### Added
+
+- 21:40:57 EST - Added the Ubuntu Hockey Cards Research Scanner for stacked Recently Added filters, exact-condition saved sales, and a cached fixture workflow. Live COMC lookup remains blocked. (#50)
+
 ## 1.1.1 - 2026-11-28
 
 ### 2026-11-28

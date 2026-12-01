@@ -1,3 +1,4 @@
+import type { ResearchTransport } from "../../modules/hockey-cards/src/ComcResearchScanner";
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import type { SalesCaptureTransport, SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
 import type { InventoryCaptureTransport, InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
@@ -55,6 +56,13 @@ export class BrowserClient {
 
   localChat(csrf: string, messages: LocalChatMessage[]): Promise<{ content: string }> {
     return this.post("/api/local-llm/chat", csrf, { messages });
+  }
+
+  hockeyResearchTransport(csrf: string): ResearchTransport {
+    return {
+      start: (query) => this.post("/api/hockey/research/start", csrf, query),
+      poll: (id, cancel) => this.post("/api/hockey/research/poll", csrf, { id, cancel }),
+    };
   }
 
   hockeyMarketTransport(csrf: string): MarketTransport {

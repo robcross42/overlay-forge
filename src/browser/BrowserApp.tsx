@@ -23,6 +23,9 @@ export function BrowserApp() {
   const hockeyInventory = useMemo(() => session?.hockeyInventoryEnabled
     ? client.hockeyInventoryTransport(session.csrfToken) : undefined,
   [client, session?.hockeyInventoryEnabled, session?.csrfToken]);
+  const hockeyResearch = useMemo(() => session?.hockeyInventoryEnabled
+    ? client.hockeyResearchTransport(session.csrfToken) : undefined,
+  [client, session?.hockeyInventoryEnabled, session?.csrfToken]);
   const hockeyMarket = useMemo(() => session?.hockeyMarketEnabled
     ? client.hockeyMarketTransport(session.csrfToken) : undefined,
   [client, session?.hockeyMarketEnabled, session?.csrfToken]);
@@ -88,6 +91,7 @@ export function BrowserApp() {
         key={session.csrfToken}
         inventory={hockeyInventory}
         market={hockeyMarket}
+        research={hockeyResearch}
         refreshMarket={hockeyMarket ? refreshComcMarket : undefined}
         sales={hockeySales}
         observedCard={observedComcCard}
