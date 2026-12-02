@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-02
+
+### 2026-12-02
+
+#### Added
+
+- 16:59:31 EST - Added native Ubuntu COMC sign-in and a resident hourly listings watch using a private app-owned WebKit profile. The watch reuses the existing COMC parser and digest. (#53)
+
 ## 1.4.0 - 2026-12-01
 
 ### 2026-12-01

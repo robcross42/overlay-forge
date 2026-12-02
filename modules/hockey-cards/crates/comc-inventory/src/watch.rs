@@ -7,7 +7,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::ErrorKind,
     path::PathBuf,
@@ -28,7 +28,7 @@ pub struct WatchScan {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanReceipt {
-    captured_at: String,
+    pub captured_at: String,
 }
 
 #[derive(Serialize)]
@@ -55,6 +55,12 @@ struct WatchAlert {
 #[serde(deny_unknown_fields)]
 pub struct Acknowledgement {
     ids: Vec<i64>,
+}
+
+impl Acknowledgement {
+    pub fn from_ids(ids: Vec<i64>) -> Self {
+        Self { ids }
+    }
 }
 
 pub struct WatchStore(PathBuf);
@@ -95,6 +101,10 @@ impl WatchStore {
                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
                 captured_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS watch_native_schedule (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+            );
             CREATE TABLE IF NOT EXISTS watch_card (
                 catalog_id TEXT NOT NULL,
                 condition TEXT NOT NULL,
@@ -112,6 +122,31 @@ impl WatchStore {
             );",
         )?;
         Ok(db)
+    }
+
+    pub fn last_scan_at(&self) -> Result<Option<String>, InventoryError> {
+        last_scan(&self.connect()?)
+    }
+
+    pub fn native_enabled(&self) -> Result<bool, InventoryError> {
+        let db = self.connect()?;
+        Ok(db
+            .query_row(
+                "SELECT enabled FROM watch_native_schedule WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub fn set_native_enabled(&self, enabled: bool) -> Result<(), InventoryError> {
+        self.connect()?.execute(
+            "INSERT INTO watch_native_schedule(singleton, enabled) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET enabled = excluded.enabled",
+            [enabled],
+        )?;
+        Ok(())
     }
 
     pub fn observe(&self, scan: WatchScan) -> Result<ScanReceipt, InventoryError> {
@@ -228,14 +263,32 @@ impl WatchStore {
 type WatchCards<'a> = HashMap<(String, String), &'a MarketCard>;
 
 impl WatchScan {
+    pub const PAGE_COUNT: usize = PAGES;
+
+    pub fn from_pages(pages: Vec<MarketView>) -> Self {
+        Self { pages }
+    }
+
     fn cards(&self) -> Result<(String, WatchCards<'_>), InventoryError> {
         if self.pages.len() != PAGES {
             return Err(INVALID_SCAN);
         }
         let mut cards = WatchCards::new();
         let mut captured_at = "";
+        let mut page_signatures = HashSet::new();
         for page in &self.pages {
             page.validate()?;
+            let mut urls = page
+                .cards
+                .iter()
+                .map(|card| card.source_url.as_str())
+                .collect::<Vec<_>>();
+            urls.sort_unstable();
+            if !page_signatures.insert(urls) {
+                return Err(InventoryError::Invalid(
+                    "COMC repeated a watch result page.",
+                ));
+            }
             let at = page.captured_at.as_bytes();
             // Date.toISOString() yields a fixed-width UTC timestamp that sorts chronologically.
             if at.len() != 24

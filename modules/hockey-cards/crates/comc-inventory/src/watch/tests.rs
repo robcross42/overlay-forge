@@ -114,3 +114,21 @@ fn incomplete_scans_do_not_advance_the_watch() {
     assert!(digest.last_scan_at.is_none());
     assert!(digest.alerts.is_empty());
 }
+
+#[test]
+fn native_schedule_persists_and_repeated_pages_do_not_advance_the_watch() {
+    let (_directory, watch) = store();
+    assert!(!watch.native_enabled().unwrap());
+    watch.set_native_enabled(true).unwrap();
+    let restarted = WatchStore::new(watch.0.clone());
+    assert!(restarted.native_enabled().unwrap());
+    let mut duplicated = scan(1, vec![card(1, "", 100, Some(1))]);
+    duplicated.pages[2] = duplicated.pages[1].clone();
+    assert!(matches!(
+        restarted.observe(duplicated),
+        Err(InventoryError::Invalid(_))
+    ));
+    assert!(restarted.last_scan_at().unwrap().is_none());
+    restarted.set_native_enabled(false).unwrap();
+    assert!(!watch.native_enabled().unwrap());
+}

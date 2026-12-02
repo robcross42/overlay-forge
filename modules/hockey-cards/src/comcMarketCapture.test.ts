@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { readRecentlyAddedMarket } from "./comcMarketCapture";
+import { readRecentlyAddedMarket, readRecentlyAddedWatch } from "./comcMarketCapture";
 
 const cardPath = "/Cards/Hockey/2025-26/Example_Set/4/Example_Skater/99000001";
 const promoPath = "/Promotions/eBay_Auction/Hockey/Example/42";
@@ -42,5 +42,32 @@ describe("COMC Recently Added capture", () => {
   it("rejects a page containing only promotions", () => {
     expect(() => readRecentlyAddedMarket(page(listing(promoPath))))
       .toThrow("COMC did not return any hockey cards.");
+  });
+});
+
+describe("COMC numbered rookie watch", () => {
+  const url = new URL("https://www.comc.com/Cards/Hockey,sr,_RC_SN");
+
+  it("requires an exact page URL and a matching next-page link", () => {
+    const document = page(listing(cardPath));
+    document.body.insertAdjacentHTML("beforeend", '<strong id="userButton">Hello, Collector!</strong>');
+    expect(readRecentlyAddedWatch(document, url, 2))
+      .toEqual({ error: "COMC did not return the requested watch page." });
+    expect(readRecentlyAddedWatch(document, url, 1))
+      .toEqual({ error: "COMC did not show a link to the next watch page." });
+    document.body.insertAdjacentHTML("beforeend",
+      '<a href="https://www.comc.com/Cards/Hockey,sr,_RC_SN,p2">2</a>');
+    expect(readRecentlyAddedWatch(document, url, 1)).toMatchObject({
+      next: true,
+      capture: { cards: [{ sourceUrl: "https://www.comc.com" + cardPath }] },
+    });
+  });
+
+  it("distinguishes an explicit sign-in link from an unreadable page", () => {
+    const document = page(listing(cardPath));
+    expect(readRecentlyAddedWatch(document, url, 1))
+      .toEqual({ error: "COMC sign-in could not be verified." });
+    document.body.insertAdjacentHTML("beforeend", '<a href="https://signin.comc.com/">Sign In</a>');
+    expect(readRecentlyAddedWatch(document, url, 1)).toEqual({ needsSignIn: true });
   });
 });

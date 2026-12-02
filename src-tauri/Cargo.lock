@@ -2766,13 +2766,14 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "bson",
  "flate2",
  "hockey-comc-inventory",
+ "javascriptcore-rs",
  "jsonwebtoken",
  "overlay-forge-google-identity",
  "overlay-forge-media",
@@ -2790,13 +2791,14 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "uuid",
+ "webkit2gtk",
  "windows-sys 0.59.0",
  "zeroize",
 ]
 
 [[package]]
 name = "overlay-forge-google-identity"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "jsonwebtoken",
  "reqwest 0.12.28",

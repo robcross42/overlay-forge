@@ -1,10 +1,11 @@
+import { comcSalesUrl } from "./comcMarketParser.mjs";
+export { comcSalesUrl };
 import type { SaleRow } from "./ComcSalesHistory";
 
 const origin = "https://www.comc.com";
 export const inventoryManagerUrl = origin + "/Manage/Inventory";
 const formPrefix = "ctl00_ContentPlaceHolder1_";
 const salesTableId = formPrefix + "gvItemsSold";
-const catalogPath = /^\/Cards\/Hockey\/(?:[^/]+\/){4}\d{1,32}$/;
 const pageLink =
   /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvInventory','Page\$(\d+)'\);?$/;
 const statuses = {
@@ -247,16 +248,6 @@ const months = [
   "Nov",
   "Dec",
 ];
-
-export function comcSalesUrl(url: URL): string | null {
-  if (url.origin !== origin || url.username || url.password) return null;
-  if (catalogPath.test(url.pathname)) return origin + url.pathname;
-  const graded =
-    /^(.*)\/(?:Graded|Ungraded|AftermarketAuto)\/[^/]+\/[^/]+$/.exec(
-      url.pathname,
-    );
-  return graded && catalogPath.test(graded[1]) ? origin + url.pathname : null;
-}
 
 export function parseRecentSalesPage(html: DocumentFragment | Document) {
   const table = html.getElementById(salesTableId);

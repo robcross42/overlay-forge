@@ -6,7 +6,7 @@ import { EmbeddedMedia } from "../app/EmbeddedMedia";
 import { BrowserClient, type BrowserSession } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
 import { LocalLlmChat } from "./LocalLlmChat";
-import { ComcWatchNotice } from "./ComcWatchNotice";
+import { ComcWatchNotice } from "../../modules/hockey-cards/src/ComcWatchNotice";
 
 const pageLabels = { media: "Media", account: "Account", hockey: "Hockey Cards", localChat: "Local LLM Chat" };
 
@@ -30,6 +30,10 @@ export function BrowserApp() {
   const hockeyMarket = useMemo(() => session?.hockeyMarketEnabled
     ? client.hockeyMarketTransport(session.csrfToken) : undefined,
   [client, session?.hockeyMarketEnabled, session?.csrfToken]);
+  const watch = useMemo(() => session?.hockeyWatchEnabled ? {
+    digest: () => client.comcWatchDigest(session.csrfToken),
+    acknowledge: (ids: number[]) => client.acknowledgeComcWatch(session.csrfToken, ids),
+  } : undefined, [client, session?.hockeyWatchEnabled, session?.csrfToken]);
   const hockeySales = useMemo(() => session?.hockeySalesEnabled
     ? client.hockeySalesTransport(session.csrfToken) : undefined,
   [client, session?.hockeySalesEnabled, session?.csrfToken]);
@@ -87,7 +91,7 @@ export function BrowserApp() {
       controls="browser-navigation" onToggle={() => void toggleNavigation()} />
     <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
-      {session.hockeyWatchEnabled && <ComcWatchNotice key={session.csrfToken} client={client} csrf={session.csrfToken} />}
+      {watch && <ComcWatchNotice key={session.csrfToken} transport={watch} linkListings />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {page === "hockey" && hockeyInventory && <ComcWorkspace
         key={session.csrfToken}
