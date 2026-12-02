@@ -60,10 +60,10 @@ export function AppShell({
     content = <EmbeddedMedia sessionId={session.sessionId} administrator={administrator} />;
   }
   if (!quick && page === "Projects") {
-    content = administrator && <ProjectsModule key={session.sessionId} client={projects} />;
+    content = administrator && <ProjectsModule client={projects} />;
   }
   if (!quick && page === "Hockey Cards") {
-    content = administrator && <EmbeddedHockeyInventory key={session.sessionId} sessionId={session.sessionId} />;
+    content = administrator && <EmbeddedHockeyInventory sessionId={session.sessionId} />;
   }
   return <main className={quick ? "quick-shell" : `hub-shell${navigation.collapsed ? " navigation-collapsed" : ""}`}>
     {!quick && <aside id="main-navigation" hidden={navigation.collapsed}>
@@ -89,7 +89,7 @@ export function AppShell({
           </> : <button onClick={openQuickPrompt}>Open quick prompt</button>}
         </div>}
         {(error || navigation.error) && <p className="error" role="alert">{error || navigation.error}</p>}
-        {!quick && administrator && <NativeComcWatch key={session.sessionId}
+        {!quick && administrator && <NativeComcWatch
           sessionId={session.sessionId} showControls={page === "Hockey Cards"}
           onStatus={onComcStatus} refreshRevision={statusRevision} />}
         {content}

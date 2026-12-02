@@ -181,14 +181,14 @@ export function BrowserApp() {
       controls="browser-navigation" onToggle={() => void toggleNavigation()} />
     <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
-      {watch && <ComcWatchNotice key={session.csrfToken} transport={watch} linkListings />}
+      {watch && <ComcWatchNotice key={`watch:${session.csrfToken}`} transport={watch} linkListings />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {localLlmVisible && <div hidden={page !== "localChat"}>
         <LocalLlmChat key={session.csrfToken} client={client} csrf={session.csrfToken} />
       </div>}
-      {page === "projects" && projects && <ProjectsModule key={session.csrfToken} client={projects} />}
+      {page === "projects" && projects && <ProjectsModule key={`projects:${session.csrfToken}`} client={projects} />}
       {page === "hockey" && hockeyInventory && <ComcWorkspace
-        key={session.csrfToken}
+        key={`hockey:${session.csrfToken}`}
         inventory={hockeyInventory}
         market={hockeyMarket}
         research={hockeyResearch}
