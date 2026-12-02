@@ -5,6 +5,7 @@ import type { GoogleSession } from "./GoogleSession";
 import { useNavigationPreference } from "./useNavigationPreference";
 import { EmbeddedMedia } from "./EmbeddedMedia";
 import { EmbeddedHockeyInventory } from "./EmbeddedHockeyInventory";
+import { NativeComcWatch } from "./NativeComcWatch";
 import { NavigationToggle } from "./NavigationToggle";
 import { ProjectsModule } from "../projects/ProjectsModule";
 
@@ -69,6 +70,8 @@ export function AppShell({ session, page, onPage, quick, children }: {
           {quick && <button onClick={() => void invoke("hide_quick_prompt").catch(() => setError("Could not hide the prompt."))}>Hide</button>}
         </div>
         {(error || navigation.error) && <p className="error" role="alert">{error || navigation.error}</p>}
+        {!quick && administrator && <NativeComcWatch key={session.sessionId}
+          sessionId={session.sessionId} showControls={page === "Hockey Cards"} />}
         {content}
         {confirmQuit && <section className="panel" role="alertdialog" aria-label="Quit Overlay Forge">
           <p>Quit Overlay Forge? Unsent drafts will be cleared.</p>

@@ -1,3 +1,4 @@
+import type { ComcWatchDigest } from "../../modules/hockey-cards/src/ComcWatchNotice";
 import type { ResearchTransport } from "../../modules/hockey-cards/src/ComcResearchScanner";
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import type { SalesCaptureTransport, SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
@@ -15,22 +16,6 @@ export interface BrowserSession {
   hockeySalesEnabled: boolean;
   hockeyMarketEnabled: boolean;
   hockeyWatchEnabled: boolean;
-}
-
-export interface ComcWatchAlert {
-  id: number;
-  kind: "first_seen" | "price_drop";
-  title: string;
-  listingUrl: string;
-  observedAt: string;
-  askingCents: number | null;
-  priorAskingCents: number | null;
-  availableCopies: number | null;
-}
-
-export interface ComcWatchDigest {
-  alerts: ComcWatchAlert[];
-  lastScanAt: string | null;
 }
 
 export interface LocalChatMessage {

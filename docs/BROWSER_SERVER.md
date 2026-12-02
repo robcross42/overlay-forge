@@ -96,6 +96,14 @@ Live scanning is blocked. No COMC-supported endpoint or credential for both Rece
 
 The private fixture cache at `data_dir/comc-research-fixture.sqlite3` expires after 24 hours and reuses successful empty responses. The scanner opens the existing sales database read-only. **No sales returned**, **Not fetched**, and **Lookup failed** are distinct. Saved mode spends zero History Points.
 
+### Run the COMC watch in the Ubuntu desktop app
+
+Open the native Overlay Forge desktop app as its administrator. In **Hockey Cards**, choose **Connect COMC** and sign in on COMC's page in the app-owned window. Back in Hockey Cards, choose **Scan now** or **Enable hourly watch**. The scan opens up to ten Recently Added Hockey pages filtered to Rookie Card and Serial Numbered. The watch runs while the desktop app is resident. Closing its main window leaves it running in the tray. **Quit** ends the watch until the desktop app starts again. A signed-out, blocked, or incomplete page pauses the schedule. Reconnect inside Overlay Forge and re-enable it after resolving the problem.
+
+The native COMC profile is stored in the desktop data directory under `comc-watch-browser`. Sign in directly in this profile on first use. The profile retains COMC's session across app restarts. The desktop build uses WebKitGTK on Ubuntu. Dashlane browser extension support has not been verified there.
+
+The desktop watch defaults to `comc-watch/comc-market-watch.sqlite3` under its app-data directory. To resume the browser watch's existing baseline and digest, start the desktop app with `OVERLAY_FORGE_COMC_WATCH_DIR` set to the browser server's absolute private `data_dir`. Both apps must run as the same Ubuntu user. Turn off the extension's hourly watch before enabling the desktop schedule against that shared store. The browser server can still read and acknowledge the shared digest. The watch only reads listing pages. A first full scan of a new store seeds a baseline and returns no alerts.
+
 ### Hourly COMC watch
 
 On the Ubuntu loopback browser server at `http://127.0.0.1:3000`, use version 0.6.0 or later of the unpacked **Overlay Forge COMC Read-only Probe** in your primary Brave profile. Sign in to COMC and Overlay Forge, leave the Overlay Forge tab open, and turn on **Hourly COMC watch** in the extension popup. Allow the local connection if Brave prompts. The first complete run seeds a baseline. Later runs follow the first 10 Recently Added Hockey pages filtered to Rookie Card (RC) and Serial Numbered. Keep Ubuntu awake and Brave running. The monitor can be off.

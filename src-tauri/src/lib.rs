@@ -8,6 +8,7 @@ mod db;
 mod ui_preferences;
 mod integrated_media;
 mod hockey_inventory;
+mod hockey_watch;
 mod hub_commands;
 mod windows;
 mod browser_auth;
@@ -62,6 +63,7 @@ pub fn run() {
                 }
             }
             hockey_inventory::initialize(app.handle(), &root);
+            hockey_watch::initialize(app.handle(), &root);
             status_watch::start(app.handle().clone());
             report(app.handle(),state.chatgpt.restore(&state.database));
             state.windows.preload(app.handle()).map_err(std::io::Error::other)?;
@@ -88,13 +90,16 @@ pub fn run() {
         })
         .on_window_event(|window,event| {
             if let tauri::WindowEvent::CloseRequested { api,.. } = event {
-                api.prevent_close();
                 let app = window.app_handle();
-                let kind = if window.label() == "quick-prompt" { WindowKind::QuickPrompt } else { WindowKind::Main };
-                report(app,app.state::<AppState>().windows.hide(app,kind));
+                if matches!(WindowKind::from_label(window.label()), Some(WindowKind::Main | WindowKind::QuickPrompt)) {
+                    api.prevent_close();
+                    if let Some(kind) = WindowKind::from_label(window.label()) {
+                        report(app, app.state::<AppState>().windows.hide(app, kind));
+                    }
+                }
             }
         })
-        .invoke_handler(integrated_media::handler(tauri::generate_handler![hockey_inventory::hockey_inventory_query,projects::projects_list,projects::projects_save,projects::projects_archive,projects::projects_delete,projects::projects_open_web_link,ui_preferences::navigation_preference,ui_preferences::save_navigation_preference,profiles::identity_import_google_client,profiles::identity_snapshot,profiles::identity_sign_in,profiles::identity_cancel,profiles::identity_sign_out,list_products,launch_product,shutdown_app,hub_commands::hub_snapshot,hub_commands::hub_draft,hub_commands::hub_submit,hub_commands::hub_action,hub_commands::hub_stop_all,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_verify,chatgpt::chatgpt_disconnect,windows::show_main,windows::show_quick_prompt,windows::hide_quick_prompt]))
+        .invoke_handler(integrated_media::handler(tauri::generate_handler![hockey_inventory::hockey_inventory_query,hockey_watch::hockey_watch_status,hockey_watch::hockey_watch_connect,hockey_watch::hockey_watch_scan,hockey_watch::hockey_watch_set_enabled,hockey_watch::hockey_watch_digest,hockey_watch::hockey_watch_ack,projects::projects_list,projects::projects_save,projects::projects_archive,projects::projects_delete,projects::projects_open_web_link,ui_preferences::navigation_preference,ui_preferences::save_navigation_preference,profiles::identity_import_google_client,profiles::identity_snapshot,profiles::identity_sign_in,profiles::identity_cancel,profiles::identity_sign_out,list_products,launch_product,shutdown_app,hub_commands::hub_snapshot,hub_commands::hub_draft,hub_commands::hub_submit,hub_commands::hub_action,hub_commands::hub_stop_all,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_verify,chatgpt::chatgpt_disconnect,windows::show_main,windows::show_quick_prompt,windows::hide_quick_prompt]))
         .run(tauri::generate_context!())
         .expect("error while running Overlay Forge");
 }

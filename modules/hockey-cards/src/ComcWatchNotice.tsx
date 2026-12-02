@@ -1,19 +1,40 @@
 import { useEffect, useRef, useState } from "react";
-import { comcSalesUrl } from "../../modules/hockey-cards/src/comcCapture";
-import type { BrowserClient, ComcWatchAlert, ComcWatchDigest } from "./client";
-import "./comcWatch.css";
+import { comcSalesUrl } from "./comcCapture";
+import "./comc-watch.css";
+
+export interface ComcWatchAlert {
+  id: number;
+  kind: "first_seen" | "price_drop";
+  title: string;
+  listingUrl: string;
+  observedAt: string;
+  askingCents: number | null;
+  priorAskingCents: number | null;
+  availableCopies: number | null;
+}
+
+export interface ComcWatchDigest {
+  alerts: ComcWatchAlert[];
+  lastScanAt: string | null;
+}
+
+export interface ComcWatchTransport {
+  digest: () => Promise<ComcWatchDigest>;
+  acknowledge: (ids: number[]) => Promise<void>;
+}
+
+export const comcWatchUpdateEvent = "overlay-forge:comc-watch";
 
 const refreshIntervalMs = 30_000;
 const acknowledgementBatchSize = 1_000;
-const watchUpdatedEvent = "overlay-forge:comc-watch";
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   currencyDisplay: "code",
 });
 
-function ComcWatchRow({ alert }: { alert: ComcWatchAlert }) {
-  const listing = comcSalesUrl(new URL(alert.listingUrl, window.location.origin));
+function ComcWatchRow({ alert, linkListings }: { alert: ComcWatchAlert; linkListings: boolean }) {
+  const listing = linkListings && comcSalesUrl(new URL(alert.listingUrl, window.location.origin));
   const when = new Date(alert.observedAt).toLocaleString();
   return <li>
     <strong>{alert.kind === "price_drop" ? "Scarce card price drop" : "First seen"}</strong>
@@ -30,7 +51,10 @@ function ComcWatchRow({ alert }: { alert: ComcWatchAlert }) {
   </li>;
 }
 
-export function ComcWatchNotice({ client, csrf }: { client: BrowserClient; csrf: string }) {
+export function ComcWatchNotice({ transport, linkListings = false }: {
+  transport: ComcWatchTransport;
+  linkListings?: boolean;
+}) {
   const [digest, setDigest] = useState<ComcWatchDigest>();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -48,7 +72,7 @@ export function ComcWatchNotice({ client, csrf }: { client: BrowserClient; csrf:
       const version = digestVersion.current;
       reading = true;
       try {
-        const result = await client.comcWatchDigest(csrf);
+        const result = await transport.digest();
         if (!active || digestVersion.current !== version) return;
         setDigest(result);
         const newest = result.alerts.reduce((id, alert) => Math.max(id, alert.id), 0);
@@ -65,16 +89,16 @@ export function ComcWatchNotice({ client, csrf }: { client: BrowserClient; csrf:
     void refresh();
     const timer = window.setInterval(refresh, refreshIntervalMs);
     window.addEventListener("focus", refresh);
-    window.addEventListener(watchUpdatedEvent, refresh);
+    window.addEventListener(comcWatchUpdateEvent, refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
-      window.removeEventListener(watchUpdatedEvent, refresh);
+      window.removeEventListener(comcWatchUpdateEvent, refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [client, csrf]);
+  }, [transport]);
 
   const hasAlerts = Boolean(digest?.alerts.length);
   useEffect(() => {
@@ -94,7 +118,7 @@ export function ComcWatchNotice({ client, csrf }: { client: BrowserClient; csrf:
     try {
       for (let offset = 0; offset < ids.length; offset += acknowledgementBatchSize) {
         const batch = ids.slice(offset, offset + acknowledgementBatchSize);
-        await client.acknowledgeComcWatch(csrf, batch);
+        await transport.acknowledge(batch);
         for (const id of batch) acknowledged.add(id);
       }
       setOpen(false);
@@ -135,7 +159,7 @@ export function ComcWatchNotice({ client, csrf }: { client: BrowserClient; csrf:
         </p>}
       </header>
       <ol>
-        {digest.alerts.map(alert => <ComcWatchRow key={alert.id} alert={alert} />)}
+        {digest.alerts.map(alert => <ComcWatchRow key={alert.id} alert={alert} linkListings={linkListings} />)}
       </ol>
       {error && <p className="error" role="alert">{error}</p>}
       <footer className="actions">
