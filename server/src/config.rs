@@ -18,7 +18,12 @@ pub struct Config {
     pub hockey_inventory_database: Option<PathBuf>,
     pub hockey_sales_database: Option<PathBuf>,
     pub hockey_market_snapshot: Option<PathBuf>,
+    pub browser_admin_email: Option<String>,
+    #[serde(default)]
+    pub browser_chatgpt: bool,
     pub local_llm_owner_email: Option<String>,
+    pub projects_owner_email: Option<String>,
+    pub projects_database: Option<PathBuf>,
     #[serde(default = "default_bind")]
     pub bind: SocketAddr,
     #[serde(default)]
@@ -66,14 +71,27 @@ impl Config {
         if !config.bind.ip().is_loopback() {
             return Err("Bind the server to loopback behind your HTTPS reverse proxy.".into());
         }
+        if config.browser_chatgpt
+            && (url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port() != Some(config.bind.port()))
+        {
+            return Err("Browser ChatGPT requires the exact HTTP 127.0.0.1 listener origin.".into());
+        }
         config.public_origin = url.origin().ascii_serialization();
         if let Some(email) = &mut config.local_llm_owner_email {
             *email = crate::repository::normalize_email(email)
                 .map_err(|_| "local_llm_owner_email must be a complete email address.")?;
         }
+        if let Some(email) = &mut config.projects_owner_email {
+            *email = crate::repository::normalize_email(email)
+                .map_err(|_| "projects_owner_email must be a complete email address.")?;
+        }
         if let Some(email) = &mut config.hockey_inventory_owner_email {
             *email = crate::repository::normalize_email(email)
                 .map_err(|_| "hockey_inventory_owner_email must be a complete email address.")?;
+        }
+        if let Some(email) = &mut config.browser_admin_email {
+            *email = crate::repository::normalize_email(email)
+                .map_err(|_| "browser_admin_email must be a complete email address.")?;
         }
         let base = path.parent().unwrap_or(Path::new("."));
         for value in [
@@ -85,7 +103,7 @@ impl Config {
                 *value = base.join(&*value);
             }
         }
-        for database in [&mut config.media_database, &mut config.hockey_inventory_database, &mut config.hockey_sales_database, &mut config.hockey_market_snapshot]
+        for database in [&mut config.media_database, &mut config.projects_database, &mut config.hockey_inventory_database, &mut config.hockey_sales_database, &mut config.hockey_market_snapshot]
             .into_iter()
             .flatten()
         {
@@ -94,6 +112,14 @@ impl Config {
             }
         }
         Ok(config)
+    }
+    pub fn is_browser_admin(&self, email: &str) -> bool {
+        self.browser_admin_email
+            .as_deref()
+            .or(self.local_llm_owner_email.as_deref())
+            .or(self.hockey_inventory_owner_email.as_deref())
+            .or(self.projects_owner_email.as_deref())
+            == Some(email)
     }
     pub fn google_client(&self) -> Result<GoogleClient, String> {
         #[cfg(unix)]

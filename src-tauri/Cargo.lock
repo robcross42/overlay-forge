@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2775,8 +2775,10 @@ dependencies = [
  "hockey-comc-inventory",
  "javascriptcore-rs",
  "jsonwebtoken",
+ "overlay-forge-admin-integrations",
  "overlay-forge-google-identity",
  "overlay-forge-media",
+ "overlay-forge-projects",
  "png 0.18.1",
  "rand",
  "reqwest 0.12.28",
@@ -2797,8 +2799,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "overlay-forge-admin-integrations"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "overlay-forge-google-identity"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "jsonwebtoken",
  "reqwest 0.12.28",
@@ -2823,6 +2836,17 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "overlay-forge-projects"
+version = "0.7.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

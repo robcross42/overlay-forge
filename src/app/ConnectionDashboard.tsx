@@ -1,41 +1,56 @@
 import type { ChatgptConnection } from "../ai/hub";
+import { AdminHome, type AdminTiles } from "./AdminHome";
+import { githubTileStatus, type GitHubStatus } from "./GitHubRepositories";
 import type { GoogleSession } from "./GoogleSession";
+import type { AppPage } from "./AppShell";
+import type { WatchStatus } from "./NativeComcWatch";
 
-type Tone = "connected" | "attention" | "inactive";
-interface ConnectionTile { key: string; name: string; symbol: string; status: string; tone: Tone; account?: string }
-
-class ConnectionStatus {
-  static chatgpt(connection?: ChatgptConnection | null): ConnectionTile {
-    const base = { key: "chatgpt", name: "ChatGPT", symbol: "✳" };
-    if (!connection) return { ...base, status: "Unavailable", tone: "inactive" };
-    const connected = ["connected", "verified"].includes(connection.state);
-    const attention = ["limited", "failed", "unknown", "authorizing", "verifying", "stopping"].includes(connection.state);
-    return { ...base, status: connection.state === "verified" ? "Connected" : connection.state.charAt(0).toUpperCase() + connection.state.slice(1),
-      tone: connected ? "connected" : attention ? "attention" : "inactive", account: connection.accountLabel ?? undefined };
+function chatgptStatus(connection?: ChatgptConnection | null): NonNullable<AdminTiles["chatgpt"]> {
+  if (!connection) return { status: "Checking connection…", tone: "attention" };
+  const { state, accountLabel, detail } = connection;
+  if (state === "failed") return { status: "Problem", tone: "problem", detail };
+  if (["connected", "verified", "verifying", "stopping"].includes(state)) {
+    return { status: "Connected", tone: "connected", detail: accountLabel || detail };
   }
-  static all(session: GoogleSession, connection?: ChatgptConnection | null): ConnectionTile[] {
-    return [
-      { key: "google", name: "Google", symbol: "G", status: "Signed in", tone: "connected", account: session.profile?.email ?? undefined },
-      this.chatgpt(connection),
-      { key: "gmail", name: "Gmail", symbol: "✉", status: "Not connected", tone: "inactive" },
-      { key: "calendar", name: "Calendar", symbol: "▦", status: "Not connected", tone: "inactive" },
-      { key: "codex", name: "Codex", symbol: "⌘", status: "Unavailable", tone: "inactive" },
-      { key: "dot", name: "Dot", symbol: "●", status: "Unavailable", tone: "inactive" },
-    ];
-  }
+  const status = state === "authorizing" ? "Signing in…"
+    : state === "limited" ? "Limited access" : "Not connected";
+  return { status, tone: "attention", detail };
 }
 
-export function ConnectionDashboard({ session, connection, onAccounts }: {
-  session: GoogleSession; connection?: ChatgptConnection | null; onAccounts: () => void;
+function comcStatus(watch?: WatchStatus): NonNullable<AdminTiles["comc"]> {
+  if (!watch) return { status: "Checking connection…", tone: "attention" };
+  if (!watch.available) return { status: "Unavailable", tone: "inactive", detail: watch.message ?? undefined };
+  if (watch.phase === "running") return { status: "Scanning", tone: "connected" };
+  if (watch.phase === "needs_sign_in") return { status: "Sign in required", tone: "attention", detail: watch.message ?? undefined };
+  if (watch.phase === "paused" && watch.message) return { status: "Watch paused", tone: "problem", detail: watch.message };
+  if (watch.connected) return { status: "Connected", tone: "connected",
+    detail: watch.enabled ? "Hourly watch on" : "Hourly watch off" };
+  if (watch.enabled) return { status: "Hourly watch on", tone: "attention" };
+  return { status: "Hourly watch off", tone: "attention" };
+}
+
+export function ConnectionDashboard({ session, connection, github, watch, onPage, openChatgpt, refresh }: {
+  session: GoogleSession;
+  connection?: ChatgptConnection | null;
+  github?: GitHubStatus;
+  watch?: WatchStatus;
+  onPage: (page: AppPage) => void;
+  openChatgpt: () => void;
+  refresh: () => void;
 }) {
-  return <div className="connection-dashboard" role="list" aria-label="Connections">
-    {ConnectionStatus.all(session, connection).map(tile => <div role="listitem" key={tile.key}>
-      <button className={`connection-tile connection-${tile.tone}`} onClick={onAccounts} aria-label={`${tile.name}: ${tile.status}`}>
-        <span className="connection-symbol" aria-hidden="true">{tile.symbol}</span>
-        <strong>{tile.name}</strong>
-        <span className="connection-status"><span className="status-dot" aria-hidden="true" />{tile.status}</span>
-        {tile.account && <small>{tile.account}</small>}
-      </button>
-    </div>)}
-  </div>;
+  return <AdminHome refresh={refresh} tiles={{
+    google: { status: "Signed in", tone: "connected", detail: session.profile?.email ?? undefined,
+      open: () => onPage("Account") },
+    chatgpt: { ...chatgptStatus(connection), open: openChatgpt },
+    media: { status: "Available", tone: "connected", detail: "Shared media library",
+      open: () => onPage("Media") },
+    projects: { status: "Available", tone: "connected", detail: "Private project catalog",
+      open: () => onPage("Projects") },
+    github: { ...githubTileStatus(github), open: () => onPage("GitHub") },
+    hockey: { status: "Available", tone: "connected", detail: "Saved COMC catalog data",
+      open: () => onPage("Hockey Cards") },
+    comc: { ...comcStatus(watch), open: watch?.available ? () => onPage("Hockey Cards") : undefined },
+    "local-llm": { status: "Configured", tone: "attention", detail: "Availability is checked when you send a message.",
+      open: () => onPage("Local LLM Chat") },
+  }} />;
 }

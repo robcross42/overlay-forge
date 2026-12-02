@@ -2,11 +2,11 @@ use super::{
     domain::{Project, ProjectDraft, ProjectQuery},
     seeds,
 };
-use crate::db::HostDatabase;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::sync::{Mutex, MutexGuard};
 
 pub struct ProjectRepository<'a> {
-    database: &'a HostDatabase,
+    database: &'a Mutex<Connection>,
 }
 
 fn database_error(_: rusqlite::Error) -> String {
@@ -14,8 +14,14 @@ fn database_error(_: rusqlite::Error) -> String {
 }
 
 impl<'a> ProjectRepository<'a> {
-    pub fn new(database: &'a HostDatabase) -> Self {
+    pub fn new(database: &'a Mutex<Connection>) -> Self {
         Self { database }
+    }
+
+    fn connection(&self) -> rusqlite::Result<MutexGuard<'_, Connection>> {
+        self.database
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)
     }
 
     pub fn initialize(connection: &Connection) -> rusqlite::Result<()> {
@@ -31,7 +37,7 @@ impl<'a> ProjectRepository<'a> {
     }
 
     pub fn seed_once(&self) -> Result<(), String> {
-        let mut connection = self.database.connection().map_err(database_error)?;
+        let mut connection = self.connection().map_err(database_error)?;
         let transaction = connection.transaction().map_err(database_error)?;
         // A separate ledger survives tracker deletion. The complete catalog is one atomic seed.
         let inserted = transaction.execute(
@@ -57,7 +63,7 @@ impl<'a> ProjectRepository<'a> {
             return Err("Search is too long.".into());
         }
         self.seed_once()?;
-        let connection = self.database.connection().map_err(database_error)?;
+        let connection = self.connection().map_err(database_error)?;
         let mut statement = connection
             .prepare("SELECT id,body,archived FROM obj_host_project")
             .map_err(database_error)?;
@@ -92,7 +98,7 @@ impl<'a> ProjectRepository<'a> {
         self.seed_once()?;
         let draft = draft.validate()?;
         let body = serde_json::to_string(&draft).map_err(|_| "Could not encode project.")?;
-        let connection = self.database.connection().map_err(database_error)?;
+        let connection = self.connection().map_err(database_error)?;
         if let Some(id) = id {
             let count = connection
                 .execute(
@@ -118,7 +124,6 @@ impl<'a> ProjectRepository<'a> {
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<(), String> {
         let count = self
-            .database
             .connection()
             .map_err(database_error)?
             .execute(
@@ -133,7 +138,7 @@ impl<'a> ProjectRepository<'a> {
     }
 
     pub fn delete(&self, id: &str, confirmation: &str) -> Result<(), String> {
-        let mut connection = self.database.connection().map_err(database_error)?;
+        let mut connection = self.connection().map_err(database_error)?;
         let transaction = connection.transaction().map_err(database_error)?;
         let project = transaction
             .query_row(

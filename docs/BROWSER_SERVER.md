@@ -60,6 +60,12 @@ Use the same server and frontend build. Put a local config outside Git with `pub
 
 HTTP cookies without Secure are supported only in this explicit localhost mode; production requires HTTPS. `localhost` and `127.0.0.1` are different origins: browse using the configured host. `http://localhost:1420` is the desktop Vite preview, not the browser server.
 
+## Admin Home and User view
+
+The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Switch to User view** control. User view opens the shared Media workspace and hides administrator features. **Switch to Admin view** returns the owner to Home. The view switch is a preview. Native commands and browser endpoints still check the verified account.
+
+The native app uses its own verified Google identity and ChatGPT connection. On Ubuntu it can use the GitHub token from the same private `~/.config/overlay-forge/providers.env` used by the browser service, or the existing `OVERLAY_FORGE_GITHUB_TOKEN` environment setting. Local LLM Chat uses the same loopback Ollama endpoint and model.
+
 ## Hockey Cards
 
 Use the top buttons to switch between **Inventory**, **Market**, **Sales History**, and **Research Scanner**. **View sales** in the market opens the selected card’s history. A new Brave sales observation also opens **Sales History** while Hockey Cards is active.
@@ -98,9 +104,11 @@ The private fixture cache at `data_dir/comc-research-fixture.sqlite3` expires af
 
 ### Run the COMC watch in the Ubuntu desktop app
 
-Open the native Overlay Forge desktop app as its administrator. In **Hockey Cards**, choose **Connect COMC** and sign in on COMC's page in the app-owned window. Back in Hockey Cards, choose **Scan now** or **Enable hourly watch**. The scan opens up to ten Recently Added Hockey pages filtered to Rookie Card and Serial Numbered. The watch runs while the desktop app is resident. Closing its main window leaves it running in the tray. **Quit** ends the watch until the desktop app starts again. A signed-out, blocked, or incomplete page pauses the schedule. Reconnect inside Overlay Forge and re-enable it after resolving the problem.
+Open the native Overlay Forge desktop app as its administrator. In **Hockey Cards**, choose **Connect COMC** and sign in on COMC's page in the app-owned window. Overlay Forge returns to Hockey Cards after it sees the signed-in COMC account menu. You can also close the COMC window to return. Choose **Scan now** or **Enable hourly watch**. The scan opens up to ten Recently Added Hockey pages filtered to Rookie Card and Serial Numbered. The watch runs while the desktop app is resident. Closing its main window leaves it running in the tray. **Quit** ends the watch until the desktop app starts again. A signed-out, blocked, or incomplete page pauses the schedule. Reconnect inside Overlay Forge and re-enable it after resolving the problem.
 
 The native COMC profile is stored in the desktop data directory under `comc-watch-browser`. Sign in directly in this profile on first use. The profile retains COMC's session across app restarts. The desktop build uses WebKitGTK on Ubuntu. Dashlane browser extension support has not been verified there.
+
+To show the existing saved Hockey Cards data in the desktop app, set `OVERLAY_FORGE_HOCKEY_INVENTORY_DATABASE`, `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`, and `OVERLAY_FORGE_HOCKEY_MARKET_SNAPSHOT` to the same private absolute paths used by the browser service. Set `OVERLAY_FORGE_HOCKEY_MARKET_RECENT` to the latest browser market capture if available. These native views read the saved data.
 
 The desktop watch defaults to `comc-watch/comc-market-watch.sqlite3` under its app-data directory. To resume the browser watch's existing baseline and digest, start the desktop app with `OVERLAY_FORGE_COMC_WATCH_DIR` set to the browser server's absolute private `data_dir`. Both apps must run as the same Ubuntu user. Turn off the extension's hourly watch before enabling the desktop schedule against that shared store. The browser server can still read and acknowledge the shared digest. The watch only reads listing pages. A first full scan of a new store seeds a baseline and returns no alerts.
 

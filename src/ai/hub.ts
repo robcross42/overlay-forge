@@ -63,6 +63,8 @@ export class HubClient {
 export function useHub(sessionId: string, conversationId?: string | null) {
   const [hub, setHub] = useState<Snapshot>();
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -77,10 +79,10 @@ export function useHub(sessionId: string, conversationId?: string | null) {
       unlisten = stop; void refresh();
     }).catch(e => { if (active) setError(String(e)); });
     return () => { active = false; unlisten?.(); };
-  }, [conversationId, sessionId]);
+  }, [conversationId, sessionId, revision]);
   const run = async <T = void>(command: string, args?: Record<string, unknown>): Promise<T | undefined> => {
     try { const result = await HubClient.mutate<T>(command, { ...args, sessionId }); setError(""); return result; }
     catch (e) { setError(String(e)); }
   };
-  return { hub, error, run };
+  return { hub, error, run, refresh };
 }

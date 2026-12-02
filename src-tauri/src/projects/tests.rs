@@ -1,4 +1,4 @@
-use super::{domain::*, repository::ProjectRepository};
+use overlay_forge_projects::{domain::*, repository::ProjectRepository};
 use crate::db::HostDatabase;
 
 fn draft(title: &str) -> ProjectDraft {
@@ -25,7 +25,7 @@ fn project_lifecycle_persists_and_never_touches_linked_files() {
     let id;
     {
         let database = HostDatabase::new(path.clone()).unwrap();
-        let repository = ProjectRepository::new(&database);
+        let repository = database.projects();
         let mut input = draft("Acceptance entry");
         input.links.push(ProjectLink {
             label: "Document".into(),
@@ -47,7 +47,7 @@ fn project_lifecycle_persists_and_never_touches_linked_files() {
     }
     {
         let database = HostDatabase::new(path).unwrap();
-        let repository = ProjectRepository::new(&database);
+        let repository = database.projects();
         let normal = ProjectQuery {
             search: "Edited acceptance entry".into(),
             ..Default::default()
@@ -96,9 +96,9 @@ fn project_lifecycle_persists_and_never_touches_linked_files() {
 #[test]
 fn project_seeds_preserve_edits_archives_and_deletions_across_initialization() {
     let database = HostDatabase::new(std::path::PathBuf::from(":memory:")).unwrap();
-    let repository = ProjectRepository::new(&database);
+    let repository = database.projects();
     let initial = repository.list(&ProjectQuery::default()).unwrap();
-    assert_eq!(initial.len(), super::seeds::catalog().len());
+    assert_eq!(initial.len(), 24);
     assert_eq!(
         initial
             .iter()
@@ -142,7 +142,7 @@ fn project_seeds_preserve_edits_archives_and_deletions_across_initialization() {
 #[test]
 fn project_filters_and_input_validation() {
     let database = HostDatabase::new(std::path::PathBuf::from(":memory:")).unwrap();
-    let repository = ProjectRepository::new(&database);
+    let repository = database.projects();
     let query = ProjectQuery {
         stage: Some(ProjectStage::ReadyForReview),
         waiting_only: true,

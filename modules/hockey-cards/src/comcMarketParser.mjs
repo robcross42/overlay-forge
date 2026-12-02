@@ -79,13 +79,19 @@ function readRecentlyAddedMarket(page) {
   return { capturedAt: new Date().toISOString(), cards };
 }
 
+function isComcSignedIn(page, url) {
+  return url.origin === origin && /Hello,\s*[^!]+!/i.test(
+    page.getElementById("userButton")?.textContent ?? "",
+  );
+}
+
 function readRecentlyAddedWatch(page, url, pageNumber) {
   const path = "/Cards/Hockey,sr,_RC_SN";
   const expected = path + (pageNumber === 1 ? "" : ",p" + pageNumber);
   if (url.origin !== origin || url.pathname !== expected || url.search) {
     return { error: "COMC did not return the requested watch page." };
   }
-  if (!/Hello,\s*[^!]+!/i.test(page.getElementById("userButton")?.textContent ?? "")) {
+  if (!isComcSignedIn(page, url)) {
     const signedOut = [...page.querySelectorAll("a[href]")].some((link) =>
       /^sign in$/i.test(link.textContent?.trim() ?? ""));
     return signedOut

@@ -62,7 +62,7 @@ export function GoogleSessionGate({ children }: { children: (session: GoogleSess
   return <>{children(session)}</>;
 }
 
-export function ProfileControls({ session }: { session: GoogleSession }) {
+export function ProfileControls({ session, userView = false }: { session: GoogleSession; userView?: boolean }) {
   const [error, setError] = useState("");
   async function act(command: string) {
     try { await invoke(command, { sessionId: session.sessionId }); setError(""); }
@@ -70,10 +70,10 @@ export function ProfileControls({ session }: { session: GoogleSession }) {
   }
   return <section aria-label="Google account">
     <p role="status">{session.detail}</p>
-    <p>{session.profile?.name ?? session.profile?.email ?? "Google account"} · {session.profile?.admin ? "Administrator" : "Family member"}</p>
+    <p>{session.profile?.name ?? session.profile?.email ?? "Google account"} · {userView ? "User view" : session.profile?.admin ? "Administrator" : "Family member"}</p>
     {session.profile?.name && session.profile.email && <p>{session.profile.email}</p>}
     <div className="actions"><button onClick={() => void act("identity_sign_in")}>Switch Google account</button>
-      {session.profile?.admin && <button onClick={() => void act("identity_import_google_client")}>Import Google client JSON</button>}
+      {session.profile?.admin && !userView && <button onClick={() => void act("identity_import_google_client")}>Import Google client JSON</button>}
       <button onClick={() => void act("identity_sign_out")}>Sign out of Overlay Forge</button></div>
     {error && <p className="error" role="alert">{error}</p>}
   </section>;

@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-02
+
+### 2026-12-02
+
+#### Added
+
+- 17:35:16 EST - Shared the Admin Home integrations dashboard and the User view toggle across native and browser Overlay Forge. Native GitHub and Local LLM Chat reuse the browser provider services. (#55)
+
+#### Fixed
+
+- 17:35:16 EST - Return to Overlay Forge after confirming COMC sign-in. Use software rendering for the Ubuntu COMC views and report interrupted scan processes. (#55)
+
 ## 1.5.0 - 2026-12-02
 
 ### 2026-12-02

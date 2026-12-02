@@ -8,9 +8,10 @@ import {
 } from "../../modules/hockey-cards/src/ComcWatchNotice";
 import "./native-comc-watch.css";
 
-interface WatchStatus {
+export interface WatchStatus {
   available: boolean;
   enabled: boolean;
+  connected?: boolean;
   phase: "idle" | "running" | "needs_sign_in" | "paused" | "complete";
   scannedPages: number;
   lastScanAt: string | null;
@@ -20,13 +21,17 @@ interface WatchStatus {
 const watchPageCount = 10;
 const statusIntervalMs = 2_000;
 const watchUpdated = "hockey-watch-updated";
+const comcConnected = "hockey-watch-comc-connected";
 
-export function NativeComcWatch({ sessionId, showControls }: {
+export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevision }: {
   sessionId: string;
   showControls: boolean;
+  onStatus?: (status: WatchStatus) => void;
+  refreshRevision?: number;
 }) {
   const [status, setStatus] = useState<WatchStatus>();
   const [connectionOpened, setConnectionOpened] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const statusRequest = useRef(0);
@@ -38,8 +43,17 @@ export function NativeComcWatch({ sessionId, showControls }: {
   const refresh = useCallback(async () => {
     const request = ++statusRequest.current;
     const next = await invoke<WatchStatus>("hockey_watch_status", { sessionId });
-    if (request === statusRequest.current) setStatus(next);
+    if (request === statusRequest.current) {
+      setStatus(next);
+      if (next.phase === "needs_sign_in") setSignedIn(false);
+    }
   }, [sessionId]);
+
+  const connected = status?.phase !== "needs_sign_in" &&
+    (status?.connected || status?.phase === "complete" || signedIn);
+  useEffect(() => {
+    if (status) onStatus?.({ ...status, connected });
+  }, [connected, onStatus, status]);
 
   const pollStatus = showControls && status?.available !== false;
   useEffect(() => {
@@ -47,10 +61,17 @@ export function NativeComcWatch({ sessionId, showControls }: {
     const refreshWhileVisible = () => {
       if (document.visibilityState === "visible") update();
     };
-    const subscription = listen(watchUpdated, () => {
-      update();
-      window.dispatchEvent(new Event(comcWatchUpdateEvent));
-    });
+    const subscriptions = [
+      listen(watchUpdated, () => {
+        update();
+        window.dispatchEvent(new Event(comcWatchUpdateEvent));
+      }),
+      listen(comcConnected, () => {
+        setConnectionOpened(false);
+        setSignedIn(true);
+        update();
+      }),
+    ];
     update();
     window.addEventListener("focus", update);
     const timer = pollStatus ? window.setInterval(refreshWhileVisible, statusIntervalMs) : undefined;
@@ -58,9 +79,11 @@ export function NativeComcWatch({ sessionId, showControls }: {
       ++statusRequest.current;
       window.removeEventListener("focus", update);
       window.clearInterval(timer);
-      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+      for (const subscription of subscriptions) {
+        void subscription.then(unlisten => unlisten()).catch(() => undefined);
+      }
     };
-  }, [pollStatus, refresh]);
+  }, [pollStatus, refresh, refreshRevision]);
 
   async function run(action: "connect" | "scan" | "toggle") {
     if (!status || pending) return;
@@ -69,8 +92,8 @@ export function NativeComcWatch({ sessionId, showControls }: {
     try {
       switch (action) {
         case "connect":
-          await invoke("hockey_watch_connect", { sessionId });
           setConnectionOpened(true);
+          await invoke("hockey_watch_connect", { sessionId });
           break;
         case "scan":
           await invoke("hockey_watch_scan", { sessionId });
@@ -83,6 +106,7 @@ export function NativeComcWatch({ sessionId, showControls }: {
       }
       await refresh();
     } catch (cause) {
+      if (action === "connect") setConnectionOpened(false);
       setError(typeof cause === "string" ? cause
         : cause instanceof Error ? cause.message : "Could not update the COMC watch.");
     } finally {
@@ -98,6 +122,7 @@ export function NativeComcWatch({ sessionId, showControls }: {
   const phaseLabel = running ? `Scanning page ${Math.min(status.scannedPages + 1, watchPageCount)} of ${watchPageCount}…`
     : reconnect ? "Sign in to COMC to continue."
     : status.phase === "paused" ? "Watch paused."
+    : connected ? (status.enabled ? "Connected to COMC. Hourly watch on." : "Connected to COMC. Hourly watch off.")
     : status.enabled ? "Hourly watch on." : "Hourly watch off.";
 
   return <>
@@ -106,14 +131,14 @@ export function NativeComcWatch({ sessionId, showControls }: {
       <h2>COMC watch</h2>
       <div className="actions">
         <button type="button" disabled={pending || running} onClick={() => void run("connect")}>
-          {reconnect ? "Reconnect COMC" : "Connect COMC"}
+          {connected ? "Check COMC connection" : reconnect ? "Reconnect COMC" : "Connect COMC"}
         </button>
         <button type="button" disabled={pending || running} onClick={() => void run("scan")}>Scan now</button>
         <button type="button" disabled={pending || (running && !status.enabled)} onClick={() => void run("toggle")}>
           {status.enabled ? "Pause hourly watch" : "Enable hourly watch"}
         </button>
       </div>
-      {connectionOpened && <p>Sign in in the COMC window, then choose Scan now or Enable hourly watch.</p>}
+      {connectionOpened && <p>Sign in to COMC. Overlay Forge will bring you back after sign-in.</p>}
       <p role="status">{status.message ?? phaseLabel}</p>
       {running && <progress aria-label="COMC watch pages completed" value={status.scannedPages} max={watchPageCount} />}
       {status.lastScanAt && <p className="muted">Last completed scan{" "}

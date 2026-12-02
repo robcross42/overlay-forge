@@ -56,6 +56,8 @@ pub struct StandaloneWindowConfig {
 #[derive(Default)]
 pub struct WindowManager {
     previous_foreground: Mutex<isize>,
+    #[cfg(target_os = "linux")]
+    comc_watch_pending: comc::PendingPage,
 }
 impl WindowManager {
     pub fn preload(&self, app: &AppHandle) -> Result<(), String> {

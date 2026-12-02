@@ -1,15 +1,19 @@
+mod browser_chatgpt;
 mod config;
 mod error;
 mod hockey_inventory;
 mod hockey_research;
 mod hockey_watch;
-mod local_llm;
 mod oauth;
+mod projects;
 mod repository;
 mod routes;
 mod security;
+#[cfg(test)]
+mod tests;
 
 use config::{Config, GoogleClient};
+use overlay_forge_admin_integrations::{github, local_llm};
 use repository::{normalize_email, AccessRepository};
 use std::{path::PathBuf, sync::Arc};
 
@@ -19,9 +23,12 @@ pub struct ServerState {
     repository: AccessRepository,
     media: overlay_forge_media_lib::runtime::MediaRuntime,
     local_llm: Option<local_llm::LocalLlm>,
+    chatgpt: Option<browser_chatgpt::BrowserChatgpt>,
     hockey_inventory: Option<hockey_comc_inventory::Inventory>,
     hockey_market: hockey_inventory::MarketServices,
     hockey_research: hockey_research::ResearchJob,
+    projects: Option<projects::BrowserProjects>,
+    github: Option<github::GitHub>,
     http: reqwest::blocking::Client,
     attempts: oauth::Attempts,
     workers: Arc<tokio::sync::Semaphore>,
@@ -118,18 +125,61 @@ fn run() -> Result<(), String> {
         .map(|_| local_llm::LocalLlm::new())
         .transpose()
         .map_err(|_| "Could not initialize local chat transport.")?;
+    let projects = if config.projects_owner_email.is_some() {
+        let path = config
+            .projects_database
+            .clone()
+            .unwrap_or_else(|| config.data_dir.join("overlay-forge-projects.sqlite3"));
+        let parent = path
+            .parent()
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .ok_or("Could not resolve the Projects database directory.")?;
+        if parent.starts_with(&public_files)
+            || std::fs::canonicalize(&path).is_ok_and(|path| path.starts_with(&public_files))
+        {
+            return Err("Keep the Projects database outside the frontend directory.".into());
+        }
+        if config.projects_database.is_some() && !path.is_file() {
+            return Err("The configured Projects database does not exist.".into());
+        }
+        #[cfg(unix)]
+        if config.projects_database.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .map_err(|_| "Could not inspect the Projects database.")?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err("The configured Projects database must be private to the service user (chmod 600).".into());
+            }
+        }
+        Some(
+            projects::BrowserProjects::open(&path)
+                .map_err(|_| "Could not open Projects database.")?,
+        )
+    } else {
+        None
+    };
+    let github = config.browser_admin_email.as_ref().map(|_| github::GitHub::new())
+        .transpose().map_err(|_| "Could not initialize GitHub transport.")?;
     let hockey_inventory = hockey_inventory::configure(&config, &public_files);
     let hockey_market = hockey_inventory::MarketServices::configure(&config, &public_files);
     let bind = config.bind;
+    let chatgpt = config.browser_chatgpt
+        .then(|| browser_chatgpt::BrowserChatgpt::new(bind.port(), &config.data_dir))
+        .transpose()?;
     let state = Arc::new(ServerState {
         config,
         google,
         repository,
         media,
         local_llm,
+        chatgpt,
         hockey_inventory,
         hockey_market,
         hockey_research: Default::default(),
+        projects,
+        github,
         http,
         attempts: oauth::Attempts::new(),
         workers: Arc::new(tokio::sync::Semaphore::new(8)),
