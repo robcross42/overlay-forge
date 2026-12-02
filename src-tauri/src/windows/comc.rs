@@ -21,6 +21,7 @@ const WATCH_URL: &str = "https://www.comc.com/Cards/Hockey,sr,_RC_SN";
 const MARKET_PARSER: &str = include_str!("../../../modules/hockey-cards/src/comcMarketParser.mjs");
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
+const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
@@ -85,6 +86,24 @@ impl WindowManager {
                 })
                 .build()
                 .map_err(|_| "Could not open the COMC sign-in window.")?;
+            let sign_in = window.clone();
+            window
+                .with_webview(move |view| {
+                    view.inner().connect_web_process_terminated(move |_, _| {
+                        let window = sign_in.clone();
+                        glib::idle_add_local_once(move || {
+                            if window.is_visible().unwrap_or(false) {
+                                return_to_main(&window, false);
+                                let _ = window.app_handle().emit_to(
+                                    WindowKind::Main.label(),
+                                    SIGN_IN_INTERRUPTED_EVENT,
+                                    (),
+                                );
+                            }
+                        });
+                    });
+                })
+                .map_err(|_| "Could not monitor the COMC sign-in window.")?;
             let sign_in = window.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {

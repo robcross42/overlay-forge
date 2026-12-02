@@ -22,6 +22,7 @@ const watchPageCount = 10;
 const statusIntervalMs = 2_000;
 const watchUpdated = "hockey-watch-updated";
 const comcConnected = "hockey-watch-comc-connected";
+const comcInterrupted = "hockey-watch-comc-interrupted";
 
 export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevision }: {
   sessionId: string;
@@ -70,6 +71,11 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         setConnectionOpened(false);
         setSignedIn(true);
         update();
+      }),
+      listen(comcInterrupted, () => {
+        setConnectionOpened(false);
+        setSignedIn(false);
+        setError("The embedded COMC sign-in window stopped. Open it again to check your connection.");
       }),
     ];
     update();
