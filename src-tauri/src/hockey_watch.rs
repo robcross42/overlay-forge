@@ -25,6 +25,7 @@ enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     available: bool,
+    connected: bool,
     enabled: bool,
     phase: Phase,
     scanned_pages: usize,
@@ -36,6 +37,7 @@ impl Status {
     fn unavailable(message: Option<String>) -> Self {
         Self {
             available: false,
+            connected: false,
             enabled: false,
             phase: Phase::Idle,
             scanned_pages: 0,
@@ -68,6 +70,7 @@ impl Watch {
             schedule: Mutex::new(Schedule {
                 status: Status {
                     available: true,
+                    connected: false,
                     enabled,
                     phase: Phase::Idle,
                     scanned_pages: 0,
@@ -158,6 +161,7 @@ impl Watch {
                 Ok(scan) => match self.store.observe(scan) {
                     Ok(receipt) => {
                         schedule.status.phase = Phase::Complete;
+                        schedule.status.connected = true;
                         schedule.status.last_scan_at = Some(receipt.captured_at);
                         schedule.due = schedule.status.enabled.then(|| Instant::now() + INTERVAL);
                         use tauri::Emitter;
@@ -183,6 +187,7 @@ impl Watch {
             message.push_str(" The paused setting could not be saved.");
         }
         schedule.status.phase = phase;
+        schedule.status.connected = false;
         schedule.status.enabled = false;
         schedule.status.message = Some(message);
         schedule.due = None;
@@ -280,6 +285,20 @@ pub fn initialize(app: &AppHandle, root: &Path) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (app, root);
+}
+
+#[cfg(target_os = "linux")]
+pub fn confirmed_sign_in(app: &AppHandle) {
+    if let Some(watch) = app.try_state::<Arc<Watch>>() {
+        if let Ok(mut schedule) = watch.schedule() {
+            schedule.status.connected = true;
+            if schedule.status.phase == Phase::NeedsSignIn {
+                schedule.status.phase = Phase::Idle;
+                schedule.status.message = None;
+                schedule.status.scanned_pages = 0;
+            }
+        }
+    }
 }
 
 fn owner<T>(

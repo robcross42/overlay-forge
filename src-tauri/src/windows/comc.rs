@@ -191,6 +191,7 @@ fn return_to_main(window: &WebviewWindow, connected: bool) {
     if manager.close_comc_sign_in(app).is_ok() {
         let _ = manager.show(app, WindowKind::Main);
         if connected {
+            crate::hockey_watch::confirmed_sign_in(app);
             let _ = app.emit_to(WindowKind::Main.label(), CONNECTED_EVENT, ());
         }
     }

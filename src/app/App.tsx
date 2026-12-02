@@ -106,7 +106,7 @@ function AdminApp({ session, onSwitchView }: { session: GoogleSession; onSwitchV
     }
   };
   return <AppShell session={session} page={page} onPage={setPage} quick={quick}
-    onSwitchView={onSwitchView} onComcStatus={setWatchStatus} statusRevision={statusRevision}>
+    onSwitchView={onSwitchView} onComcStatus={page === "Home" ? setWatchStatus : undefined} statusRevision={statusRevision}>
       {(quick || page === "ChatGPT Chat" || page === "Activity & Approvals") && <div className="actions"><button onClick={() => void run("hub_stop_all")}>Stop all work</button></div>}
       {!quick && page === "Account" && <ChatgptConnectionCard connection={connection} run={run} />}
       {!hub && !error && <p role="status">Connecting to local hub…</p>}
