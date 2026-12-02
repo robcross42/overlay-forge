@@ -2,16 +2,42 @@
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(target_os = "linux")]
+mod comc;
+#[cfg(target_os = "linux")]
+pub use comc::ComcPageError;
+
 #[derive(Clone, Copy)]
 pub enum WindowKind {
     Main,
     QuickPrompt,
+    #[cfg(target_os = "linux")]
+    ComcSignIn,
+    #[cfg(target_os = "linux")]
+    ComcWatch,
 }
 impl WindowKind {
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            Self::Main,
+            Self::QuickPrompt,
+            #[cfg(target_os = "linux")]
+            Self::ComcSignIn,
+            #[cfg(target_os = "linux")]
+            Self::ComcWatch,
+        ]
+        .into_iter()
+        .find(|kind| kind.label() == label)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Main => "main",
             Self::QuickPrompt => "quick-prompt",
+            #[cfg(target_os = "linux")]
+            Self::ComcSignIn => "comc-sign-in",
+            #[cfg(target_os = "linux")]
+            Self::ComcWatch => "comc-watch-browser",
         }
     }
 }
@@ -30,6 +56,8 @@ pub struct StandaloneWindowConfig {
 #[derive(Default)]
 pub struct WindowManager {
     previous_foreground: Mutex<isize>,
+    #[cfg(target_os = "linux")]
+    comc_watch_pending: comc::PendingPage,
 }
 impl WindowManager {
     pub fn preload(&self, app: &AppHandle) -> Result<(), String> {

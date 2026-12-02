@@ -1,0 +1,11 @@
+.native-comc-watch {
+  flex: none;
+}
+
+.native-comc-watch .actions {
+  flex-wrap: wrap;
+}
+
+.native-comc-watch p {
+  margin: 0.5rem 0 0;
+}

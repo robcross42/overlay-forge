@@ -30,6 +30,13 @@ pub fn router(state: Shared) -> Router {
         .route("/api/session", get(session))
         .route("/api/navigation", post(save_navigation))
         .route("/api/local-llm/chat", post(local_llm_chat))
+        .route("/api/github", post(github_query))
+        .route("/api/chatgpt/status", post(crate::browser_chatgpt::status))
+        .route("/api/chatgpt/start", post(crate::browser_chatgpt::start))
+        .route("/api/chatgpt/cancel-sign-in", post(crate::browser_chatgpt::cancel_sign_in))
+        .route("/api/chatgpt/disconnect", post(crate::browser_chatgpt::disconnect))
+        .route("/api/chatgpt/chat", post(crate::browser_chatgpt::chat))
+        .route("/api/chatgpt/stop", post(crate::browser_chatgpt::stop))
         .route("/api/hockey/inventory", post(hockey_inventory_query))
         .route(
             "/api/hockey/inventory/import",
@@ -43,6 +50,15 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/hockey/sales", post(crate::hockey_inventory::sales_query))
         .route("/api/hockey/sales/observe", post(crate::hockey_inventory::observe_sales))
+        .route("/api/projects", post(crate::projects::command))
+        .route(
+            "/api/hockey/watch/observe",
+            post(crate::hockey_watch::observe).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/api/hockey/watch/digest", post(crate::hockey_watch::digest))
+        .route("/api/hockey/watch/ack", post(crate::hockey_watch::acknowledge))
+        .route("/api/hockey/research/start", post(crate::hockey_research::start))
+        .route("/api/hockey/research/poll", post(crate::hockey_research::poll))
         .route("/api/media/{command}", post(media_command))
         .fallback_service(ServeDir::new(&state.config.frontend_dir))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -114,13 +130,66 @@ pub(crate) fn authorize_write(
     }
     Ok(auth)
 }
+pub fn authenticate_admin(state: &Shared, headers: &HeaderMap) -> Result<String, ApiError> {
+    let (hash, session) = authenticate(state, headers)?;
+    require_admin(state, &session)?;
+    Ok(hash)
+}
+
+pub fn authorize_admin(state: &Shared, headers: &HeaderMap) -> Result<String, ApiError> {
+    let (hash, session) = authorize_write(state, headers)?;
+    require_admin(state, &session)?;
+    Ok(hash)
+}
+
+fn require_admin(state: &Shared, session: &BrowserSession) -> Result<(), ApiError> {
+    if state.config.is_browser_admin(&session.email) { Ok(()) } else { Err(ApiError::forbidden()) }
+}
+
+async fn github_query(
+    State(state): State<Shared>,
+    request: Request,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::github::{Query, QueryError};
+
+    authorize_admin(&state, request.headers())?;
+    let github = state.github.as_ref().ok_or_else(ApiError::forbidden)?;
+    let Json(input) = Json::<Query>::from_request(request, &state)
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid GitHub request."))?;
+    github.query(input).await.map(Json).map_err(|error| match error {
+        QueryError::Invalid(message) => ApiError(StatusCode::BAD_REQUEST, message),
+        QueryError::Unavailable => ApiError::unavailable(),
+    })
+}
+
 fn is_local_llm_owner(state: &Shared, session: &BrowserSession) -> bool {
-    state.config.local_llm_owner_email.as_deref() == Some(session.email.as_str())
+    state.config.is_browser_admin(&session.email)
+        && state.config.local_llm_owner_email.as_deref() == Some(session.email.as_str())
 }
 
 pub(crate) fn hockey_inventory_allowed(state: &Shared, session: &BrowserSession) -> bool {
-    state.hockey_inventory.is_some()
+    state.config.is_browser_admin(&session.email)
+        && state.hockey_inventory.is_some()
         && state.config.hockey_inventory_owner_email.as_deref() == Some(session.email.as_str())
+}
+
+fn projects_allowed(state: &Shared, session: &BrowserSession) -> bool {
+    state.config.is_browser_admin(&session.email)
+        && state.projects.is_some()
+        && state.config.projects_owner_email.as_deref() == Some(session.email.as_str())
+}
+
+pub fn authorize_projects<'a>(
+    state: &'a Shared,
+    headers: &HeaderMap,
+) -> Result<&'a crate::projects::BrowserProjects, ApiError> {
+    let (_, session) = authorize_write(state, headers)?;
+    state
+        .projects
+        .as_ref()
+        .filter(|_| projects_allowed(state, &session))
+        .ok_or_else(ApiError::forbidden)
 }
 
 #[derive(Serialize)]
@@ -128,11 +197,15 @@ pub(crate) fn hockey_inventory_allowed(state: &Shared, session: &BrowserSession)
 struct SessionResponse {
     #[serde(flatten)]
     session: BrowserSession,
+    administrator: bool,
+    chatgpt_enabled: bool,
     local_llm_enabled: bool,
+    projects_enabled: bool,
     hockey_inventory_enabled: bool,
     hockey_inventory_can_import: bool,
     hockey_sales_enabled: bool,
     hockey_market_enabled: bool,
+    hockey_watch_enabled: bool,
 }
 
 async fn session(
@@ -141,12 +214,17 @@ async fn session(
 ) -> Result<Json<SessionResponse>, ApiError> {
     let (_, session) = authenticate(&state, &headers)?;
     Ok(Json(SessionResponse {
+        administrator: state.config.is_browser_admin(&session.email),
+        chatgpt_enabled: state.chatgpt.is_some() && state.config.is_browser_admin(&session.email),
         local_llm_enabled: is_local_llm_owner(&state, &session),
+        projects_enabled: projects_allowed(&state, &session),
         hockey_inventory_enabled: hockey_inventory_allowed(&state, &session),
         hockey_inventory_can_import: hockey_inventory_allowed(&state, &session)
             && state.config.hockey_inventory_database.is_none(),
         hockey_sales_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.sales.is_some(),
         hockey_market_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.snapshot.is_some(),
+        hockey_watch_enabled: hockey_inventory_allowed(&state, &session)
+            && state.hockey_market.watch.is_some(),
         session,
     }))
 }
@@ -192,7 +270,7 @@ async fn local_llm_chat(
     let Json(input) = Json::<crate::local_llm::ChatInput>::from_request(request, &state)
         .await
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid local chat request."))?;
-    service.chat(input).await.map(Json)
+    service.chat(input).await.map(Json).map_err(|error| ApiError(error.0, error.1))
 }
 async fn logout(State(state): State<Shared>, headers: HeaderMap) -> Result<Response, ApiError> {
     let (hash, _) = authorize_write(&state, &headers)?;

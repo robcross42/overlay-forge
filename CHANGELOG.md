@@ -20,6 +20,46 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-02
+
+### 2026-12-02
+
+#### Added
+
+- 17:35:16 EST - Shared the Admin Home integrations dashboard and the User view toggle across native and browser Overlay Forge. Native GitHub and Local LLM Chat reuse the browser provider services. (#55)
+
+#### Fixed
+
+- 17:35:16 EST - Return to Overlay Forge after confirming COMC sign-in. Use software rendering for the Ubuntu COMC views and report interrupted scan processes. (#55)
+
+## 1.5.0 - 2026-12-02
+
+### 2026-12-02
+
+#### Added
+
+- 16:59:31 EST - Added native Ubuntu COMC sign-in and a resident hourly listings watch using a private app-owned WebKit profile. The watch reuses the existing COMC parser and digest. (#53)
+
+## 1.4.0 - 2026-12-01
+
+### 2026-12-01
+
+#### Added
+
+- 00:52:37 EST - Added an optional hourly COMC watch in Brave and an unread Ubuntu digest for first-seen numbered rookie hockey cards and scarce asking-price drops. (#52)
+
+## 1.2.0 - 2026-11-30
+
+### 2026-11-30
+
+#### Added
+
+- 21:40:57 EST - Added the Ubuntu Hockey Cards Research Scanner for stacked Recently Added filters, exact-condition saved sales, and a cached fixture workflow. Live COMC lookup remains blocked. (#50)
+
+#### Fixed
+
+- 22:04:09 EST - Skip COMC eBay auction promotion tiles during Recently Added capture. The patched parser read 98 cards from the signed-in page. (#50)
+
 ## 1.1.1 - 2026-11-28
 
 ### 2026-11-28

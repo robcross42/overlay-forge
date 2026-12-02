@@ -7,10 +7,34 @@ export interface ProjectDraft {
   title: string; description: string; stage: ProjectStage;
   nextStep: string; waitingOnRob: string; links: ProjectLink[];
 }
-export interface Project extends ProjectDraft { id: string; archived: boolean }
+export type GitHubFetchError = "missingCredential" | "invalidCredential" | "inaccessible" | "rateLimited" | "unavailable";
+export interface GitHubLink {
+  repository: string;
+  snapshot: {
+    defaultBranch: string;
+    latestCommit: { sha: string; subject: string } | null;
+    openPullRequests: number;
+    fetchedAt: number;
+  } | null;
+  error: GitHubFetchError | null;
+}
+export interface Project extends ProjectDraft { id: string; archived: boolean; github?: GitHubLink | null }
 export interface ProjectQuery { search: string; stage: ProjectStage | null; archived: boolean; waitingOnly: boolean }
 
-export class ProjectsClient {
+export interface ProjectsTransport {
+  list(query: ProjectQuery): Promise<Project[]>;
+  save(id: string | null, draft: ProjectDraft): Promise<string>;
+  archive(id: string, archived: boolean): Promise<void>;
+  openWebLink(target: string): Promise<void>;
+  delete(id: string, confirmation: string): Promise<void>;
+  github?: {
+    link(id: string, repository: string): Promise<void>;
+    unlink(id: string): Promise<void>;
+    refresh(id: string): Promise<void>;
+  };
+}
+
+export class ProjectsClient implements ProjectsTransport {
   constructor(private readonly sessionId: string) {}
   static empty(): ProjectDraft {
     return { title: "", description: "", stage: "Idea", nextStep: "", waitingOnRob: "", links: [] };

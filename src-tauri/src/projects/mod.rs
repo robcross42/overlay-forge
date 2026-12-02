@@ -1,12 +1,8 @@
-mod domain;
-pub(crate) mod repository;
-mod seeds;
 #[cfg(test)]
 mod tests;
 
 use crate::{profiles::ProfileService, AppState};
-use domain::{Project, ProjectDraft, ProjectQuery};
-use repository::ProjectRepository;
+use overlay_forge_projects::domain::{Project, ProjectDraft, ProjectQuery};
 use tauri::State;
 
 #[tauri::command]
@@ -16,7 +12,7 @@ pub fn projects_list(
     query: ProjectQuery,
 ) -> Result<Vec<Project>, String> {
     let _profile = ProfileService::require_admin(&state, &session_id)?;
-    ProjectRepository::new(&state.database).list(&query)
+    state.database.projects().list(&query)
 }
 
 #[tauri::command]
@@ -27,7 +23,7 @@ pub fn projects_save(
     draft: ProjectDraft,
 ) -> Result<String, String> {
     let _profile = ProfileService::require_admin(&state, &session_id)?;
-    ProjectRepository::new(&state.database).save(id.as_deref(), draft)
+    state.database.projects().save(id.as_deref(), draft)
 }
 
 #[tauri::command]
@@ -38,7 +34,7 @@ pub fn projects_archive(
     archived: bool,
 ) -> Result<(), String> {
     let _profile = ProfileService::require_admin(&state, &session_id)?;
-    ProjectRepository::new(&state.database).set_archived(&id, archived)
+    state.database.projects().set_archived(&id, archived)
 }
 
 #[tauri::command]
@@ -49,7 +45,7 @@ pub fn projects_delete(
     confirmation: String,
 ) -> Result<(), String> {
     let _profile = ProfileService::require_admin(&state, &session_id)?;
-    ProjectRepository::new(&state.database).delete(&id, &confirmation)
+    state.database.projects().delete(&id, &confirmation)
 }
 
 #[tauri::command]

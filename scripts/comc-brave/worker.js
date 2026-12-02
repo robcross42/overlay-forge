@@ -4,10 +4,54 @@ const forgePermission = { origins: ["http://127.0.0.1/*"] };
 let reading = false;
 let saving = false;
 const marketUrl = "https://www.comc.com/Cards/Hockey,sr";
+const watchUrl = marketUrl + ",_RC_SN";
+const watchAlarm = "comc-hourly-watch";
+const watchRetryAlarm = "comc-watch-delivery";
+const watchPageCount = 10;
+const watchQueueLimit = 24;
+let watching = false;
+let watchPending;
+
+function watchPageUrl(page, marker) {
+  return watchUrl + (page === 1 ? "" : ",p" + page) + "#overlay-forge-watch=" + marker;
+}
+
+async function ensureWatchAlarms() {
+  const { watchEnabled, watchQueue } = await chrome.storage.local.get(["watchEnabled", "watchQueue"]);
+  for (const [name, active, interval] of [
+    [watchAlarm, watchEnabled, 60],
+    [watchRetryAlarm, watchQueue?.length, 1],
+  ]) {
+    if (active && !await chrome.alarms.get(name)) {
+      await chrome.alarms.create(name, { periodInMinutes: interval });
+    } else if (!active) {
+      await chrome.alarms.clear(name);
+    }
+  }
+}
+
+async function restoreWatch() {
+  const { watchTab } = await chrome.storage.session.get("watchTab");
+  if (watchTab) {
+    const tab = await chrome.tabs.get(watchTab.id).catch(() => null);
+    if (tab && [tab.url, tab.pendingUrl].some((url) =>
+      url?.startsWith(watchUrl) && url.endsWith("#overlay-forge-watch=" + watchTab.marker))) {
+      await chrome.tabs.remove(watchTab.id).catch(() => {});
+    }
+    await chrome.storage.session.remove("watchTab");
+    const { watchEnabled } = await chrome.storage.local.get("watchEnabled");
+    if (watchEnabled) await chrome.storage.local.set({ watchStatus: "Hourly scan scheduled. An interrupted scan was discarded." });
+  }
+  await ensureWatchAlarms();
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   // Remove the dynamic bridge used by extension 0.5.0.
   void chrome.scripting.unregisterContentScripts({ ids: ["overlay-forge-market-bridge"] }).catch(() => {});
+});
+const watchReady = restoreWatch().catch(console.error);
+chrome.runtime.onStartup.addListener(() => {
+  void watchReady.then(ensureWatchAlarms).catch(console.error);
 });
 
 async function readInventory(tabId) {
@@ -52,15 +96,18 @@ async function saveInOverlayForge(origin, kind, capture) {
   const identity = await session.json();
   const inventory = kind === "inventory";
   const market = kind === "market";
+  const watch = kind === "watch";
   if (!(inventory ? identity.hockeyInventoryCanImport
-      : market ? identity.hockeyMarketEnabled : identity.hockeySalesEnabled) ||
+      : market ? identity.hockeyMarketEnabled
+      : watch ? identity.hockeyWatchEnabled : identity.hockeySalesEnabled) ||
       !identity.csrfToken) {
     return { error: "This Overlay Forge account cannot import " + kind + "." };
   }
 
-  if (inventory || market || capture.sales.length) {
+  if (inventory || market || watch || capture.sales.length) {
     const endpoint = inventory ? "/api/hockey/inventory/import"
-      : market ? "/api/hockey/market/observe" : "/api/hockey/sales/observe";
+      : market ? "/api/hockey/market/observe"
+      : watch ? "/api/hockey/watch/observe" : "/api/hockey/sales/observe";
     const response = await fetch(endpoint, {
       ...options,
       method: "POST",
@@ -77,6 +124,10 @@ async function saveInOverlayForge(origin, kind, capture) {
       return { items, pages, partial };
     }
     if (market) return { cards: result.cards };
+    if (watch) {
+      window.dispatchEvent(new Event("overlay-forge:comc-watch"));
+      return { capturedAt: result.capturedAt };
+    }
     selectCard();
     return { added: result.added };
   }
@@ -89,6 +140,135 @@ async function saveInOverlayForge(origin, kind, capture) {
     window.dispatchEvent(new Event("overlay-forge:comc-sales"));
   }
 }
+
+function readWatchPage(tabId, url) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (watchPending === pending) {
+        pending.finish(new Error("COMC did not return the requested page. Check sign-in or access in Brave."));
+      }
+    }, 20_000);
+    const pending = watchPending = {
+      tabId,
+      url,
+      finish(error, message) {
+        clearTimeout(timer);
+        watchPending = undefined;
+        if (error) reject(error);
+        else resolve(message);
+      },
+    };
+    chrome.tabs.update(tabId, { url }).catch((error) => {
+      if (watchPending === pending) pending.finish(error);
+    });
+  });
+}
+
+async function deliverWatchQueue() {
+  let { watchQueue = [] } = await chrome.storage.local.get("watchQueue");
+  if (!watchQueue.length) return { queued: 0 };
+  try {
+    if (!await chrome.permissions.contains(forgePermission)) {
+      throw new Error("Allow the local Overlay Forge connection in this extension.");
+    }
+    while (watchQueue.length) {
+      const [capture, ...remaining] = watchQueue;
+      const saved = await transferToOverlayForge("watch", capture);
+      if (saved.capturedAt !== capture.pages.at(-1).capturedAt) {
+        throw new Error("Overlay Forge did not confirm the watch results.");
+      }
+      await chrome.storage.local.set({ watchQueue: remaining });
+      watchQueue = remaining;
+    }
+    return { queued: 0 };
+  } catch (error) {
+    return { queued: watchQueue.length, error: error.message };
+  }
+}
+
+async function readWatchPages() {
+  const [window] = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(
+    (candidate) => !candidate.incognito);
+  if (!window) throw new Error("Keep a normal Brave window open.");
+  const marker = crypto.randomUUID();
+  const { id: tabId } = await chrome.tabs.create({ active: false, windowId: window.id });
+  try {
+    await chrome.storage.session.set({ watchTab: { id: tabId, marker } });
+    const pages = [];
+    const seen = new Set();
+    for (let page = 1; page <= watchPageCount; page++) {
+      if (!(await chrome.storage.local.get("watchEnabled")).watchEnabled) return;
+      const { capture, next } = await readWatchPage(tabId, watchPageUrl(page, marker));
+      if (!capture || (page < watchPageCount && !next)) {
+        throw new Error("COMC returned an incomplete watch scan.");
+      }
+      const signature = JSON.stringify(capture.cards.map((card) => card.sourceUrl).sort());
+      if (seen.has(signature)) throw new Error("COMC repeated a watch result page.");
+      seen.add(signature);
+      pages.push(capture);
+    }
+    return { pages };
+  } finally {
+    await chrome.tabs.remove(tabId).catch(() => {});
+    await chrome.storage.session.remove("watchTab");
+  }
+}
+
+async function runWatch(scan) {
+  if (watching) return;
+  watching = true;
+  try {
+    await watchReady;
+    let delivery = await deliverWatchQueue();
+    const { watchEnabled } = await chrome.storage.local.get("watchEnabled");
+    if (scan && watchEnabled && delivery.queued < watchQueueLimit) {
+      await chrome.storage.local.set({ watchStatus: "Checking COMC listings in Brave…" });
+      let capture;
+      try {
+        capture = await readWatchPages();
+      } catch (error) {
+        if ((await chrome.storage.local.get("watchEnabled")).watchEnabled) {
+          await chrome.storage.local.set({ watchEnabled: false, watchStatus: "Paused. " + error.message });
+        }
+        return;
+      }
+      if (!capture || !(await chrome.storage.local.get("watchEnabled")).watchEnabled) return;
+      const { watchQueue = [] } = await chrome.storage.local.get("watchQueue");
+      await chrome.storage.local.set({ watchQueue: [...watchQueue, capture], watchLastScan: new Date().toISOString() });
+      delivery = await deliverWatchQueue();
+    }
+    const watchDelivery = delivery.queued ? delivery.queued + " saved scan(s) awaiting Overlay Forge. " + delivery.error : "";
+    const watchStatus = delivery.queued >= watchQueueLimit
+      ? "Waiting for Overlay Forge before scanning again."
+      : watchEnabled ? "Hourly scan scheduled." : "";
+    if (scan || watchEnabled) await chrome.storage.local.set({ watchStatus, watchDelivery });
+    else await chrome.storage.local.set({ watchDelivery });
+  } finally {
+    watching = false;
+    await ensureWatchAlarms();
+  }
+}
+
+async function configureWatch(enabled) {
+  await watchReady;
+  if (enabled && !await chrome.permissions.contains(forgePermission)) {
+    return { error: "Allow the local Overlay Forge connection in this extension first." };
+  }
+  await chrome.storage.local.set({ watchEnabled: enabled, watchStatus: enabled ? "Hourly scan scheduled." : "Paused." });
+  if (!enabled) watchPending?.finish(new Error("Paused."));
+  await ensureWatchAlarms();
+  if (enabled) void runWatch(true).catch(console.error);
+  return {};
+}
+
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === watchAlarm || name === watchRetryAlarm) {
+    void runWatch(name === watchAlarm).catch(console.error);
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (watchPending?.tabId === tabId) watchPending.finish(new Error("The COMC scan tab closed."));
+});
 
 async function transferToOverlayForge(kind, capture, windowId) {
   const tabs = await chrome.tabs.query({ url: "http://127.0.0.1/*" });
@@ -235,6 +415,14 @@ async function receiveMarketCapture(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === "watch-market-page") {
+    if (watchPending && sender.frameId === 0 &&
+        sender.tab?.id === watchPending.tabId && sender.url === watchPending.url) {
+      watchPending.finish(message.error ? new Error(message.error) : null, message);
+      respond({});
+    }
+    return;
+  }
   if (message?.type === "recent-market-capture") {
     if (!sender.tab || sender.frameId !== 0 || !sender.url?.startsWith(marketUrl)) return;
     receiveMarketCapture(message, sender).then(respond, () => respond({ error: "Could not deliver the market results." }));
@@ -248,6 +436,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
   let operation;
   switch (message?.type) {
+    case "configure-watch":
+      if (typeof message.enabled !== "boolean") return;
+      operation = configureWatch(message.enabled);
+      break;
     case "read-market-sales":
       if (!Number.isInteger(message.tabId)) return;
       operation = readRecentSalesFromTab(message.tabId);

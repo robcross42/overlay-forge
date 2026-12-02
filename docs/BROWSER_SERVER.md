@@ -60,9 +60,15 @@ Use the same server and frontend build. Put a local config outside Git with `pub
 
 HTTP cookies without Secure are supported only in this explicit localhost mode; production requires HTTPS. `localhost` and `127.0.0.1` are different origins: browse using the configured host. `http://localhost:1420` is the desktop Vite preview, not the browser server.
 
+## Admin Home and User view
+
+The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Switch to User view** control. User view opens the shared Media workspace and hides administrator features. **Switch to Admin view** returns the owner to Home. The view switch is a preview. Native commands and browser endpoints still check the verified account.
+
+The native app uses its own verified Google identity and ChatGPT connection. On Ubuntu it can use the GitHub token from the same private `~/.config/overlay-forge/providers.env` used by the browser service, or the existing `OVERLAY_FORGE_GITHUB_TOKEN` environment setting. Local LLM Chat uses the same loopback Ollama endpoint and model.
+
 ## Hockey Cards
 
-Use the top buttons to switch between **Inventory**, **Market**, and **Sales History**. **View sales** in the market opens the selected card’s history. A new Brave sales observation also opens **Sales History** while Hockey Cards is active.
+Use the top buttons to switch between **Inventory**, **Market**, **Sales History**, and **Research Scanner**. **View sales** in the market opens the selected card’s history. A new Brave sales observation also opens **Sales History** while Hockey Cards is active.
 
 ### Resume the Ubuntu setup
 
@@ -75,7 +81,7 @@ Use the top buttons to switch between **Inventory**, **Market**, and **Sales His
 
    Start the existing service with `systemctl --user start overlay-forge-browser.service` if it is stopped. Keep its active configuration and data paths together.
 
-2. In `brave://extensions`, check that **Overlay Forge COMC Read-only Probe** is enabled. The direct Market handoff was verified with **0.5.1**. If its unpacked files changed, enable **Developer mode**, click the circular reload icon on its card, and refresh Overlay Forge. Use your normal COMC sign-in in Brave. Local access for the extension is granted through Brave.
+2. In `brave://extensions`, check that **Overlay Forge COMC Read-only Probe** is enabled. Use **0.5.2** or later so the market capture can skip eBay auction promotion tiles within the COMC result grid. If its unpacked files changed, enable **Developer mode**, click the circular reload icon on its card, and refresh Overlay Forge. Use your normal COMC sign-in in Brave. Local access for the extension is granted through Brave.
 3. In **Market**, set the copy threshold, auction filter, and minimum price, then click **Refresh Market**. A COMC tab opens and closes after Overlay Forge saves the first Recently Added page. The **Captured** time advances and the active filters apply to the new rows. If COMC asks you to sign in, complete sign-in, return to Overlay Forge, and retry. The last saved results stay available after a failed refresh.
 4. In **Inventory**, the last saved snapshot loads automatically. To read a fresh inventory snapshot, open COMC Inventory Manager, then click **Read COMC inventory** and **Save to Overlay Forge** in the extension. Refresh the Inventory pane after the save.
 5. In **Sales History**, open a COMC card in Brave with Overlay Forge still open. Use **Read Recent Sales from this tab** if the card was already open. The popup reports the sales and pages scanned and how many rows were added. Replaying the same pages should report that all sales are already saved. The card’s catalog ID is the lookup key.
@@ -83,6 +89,36 @@ Use the top buttons to switch between **Inventory**, **Market**, and **Sales His
 The active server configuration identifies the private data to keep when resuming: `data_dir/comc-browser-inventory.sqlite3` for imported inventory, `hockey_sales_database` for sales history, `hockey_market_snapshot` for the initial market snapshot, and `data_dir/comc-market-recently-added.json` for the latest successful refresh. Keep those files and the browser extension's unpacked folder outside source control.
 
 The Hockey Cards source is part of the Overlay Forge checkout under [`modules/hockey-cards`](../modules/hockey-cards/README.md).
+
+### Scan Recently Added for research
+
+In the Ubuntu browser dev build, sign in as the configured Hockey Cards owner and choose **Hockey Cards → Research Scanner**. Select **Fixture** and click **Scan Recently Added**. The starting filters are RC only, serial numbered, up to 99 copies for sale, and one fixture lookup. The 12-copy RC has a USD completed sale, the 250-copy RC is excluded, and the card missing its copy count is flagged. The print run is shown separately. Switch to **RC or RY** to include the RY-only example. Repeat the same first scan to see the cached sale with zero new lookups.
+
+**Saved Recently Added page** uses the configured `hockey_market_snapshot` and latest successful Market capture. It displays the capture timestamp. The scanner reuses a browser sales observation when its original source URL matches and the saved rows verify against the capture fingerprint. It shows up to 20 recent rows. History aggregated by catalog ID stays available in **Sales History**. A listing grade alone does not establish a transaction grade.
+
+Filters are combined with AND. A card missing a strict filter field is flagged if it meets the other criteria, and receives no lookup. Saved pages support displayed copies, fixed USD asking price, season and condition when identifiable, and player/set labels when the visible text corroborates the URL. An explicit `/99` marker in the title establishes a print run. The existing capture lacks reliable RC/RY badge fields, so set **Rookie status** to **Any** to scan those saved rows. Without a print-run marker or structured serial status, use **Any** for serial numbering. The fixture provides structured fields to exercise both strict filters. **Cancel scan** stops before the next observation and keeps results already collected.
+
+Live scanning is blocked. No COMC-supported endpoint or credential for both Recently Added and completed sales was verified, and the existing Brave capture does not establish permission for automatic History Points lookups. The public page access check returned HTTP 403. This scanner makes zero provider requests. A future automated live sales check requires an authorized read path and one specifically approved initial sales lookup. If it uses Brave, sign in on COMC directly in your primary profile. Stop on expired auth, a challenge, or access denial, and keep the browser session in Brave.
+
+The private fixture cache at `data_dir/comc-research-fixture.sqlite3` expires after 24 hours and reuses successful empty responses. The scanner opens the existing sales database read-only. **No sales returned**, **Not fetched**, and **Lookup failed** are distinct. Saved mode spends zero History Points.
+
+### Run the COMC watch in the Ubuntu desktop app
+
+Open the native Overlay Forge desktop app as its administrator. In **Hockey Cards**, choose **Connect COMC** and sign in on COMC's page in the app-owned window. Overlay Forge returns to Hockey Cards after it sees the signed-in COMC account menu. You can also close the COMC window to return. Choose **Scan now** or **Enable hourly watch**. The scan opens up to ten Recently Added Hockey pages filtered to Rookie Card and Serial Numbered. The watch runs while the desktop app is resident. Closing its main window leaves it running in the tray. **Quit** ends the watch until the desktop app starts again. A signed-out, blocked, or incomplete page pauses the schedule. Reconnect inside Overlay Forge and re-enable it after resolving the problem.
+
+The native COMC profile is stored in the desktop data directory under `comc-watch-browser`. Sign in directly in this profile on first use. The profile retains COMC's session across app restarts. The desktop build uses WebKitGTK on Ubuntu. On systems with the NVIDIA driver loaded, Overlay Forge disables accelerated compositing and Skia GPU painting workers at startup to avoid renderer crashes. Dashlane browser extension support has not been verified there.
+
+To show the existing saved Hockey Cards data in the desktop app, set `OVERLAY_FORGE_HOCKEY_INVENTORY_DATABASE`, `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`, and `OVERLAY_FORGE_HOCKEY_MARKET_SNAPSHOT` to the same private absolute paths used by the browser service. Set `OVERLAY_FORGE_HOCKEY_MARKET_RECENT` to the latest browser market capture if available. These native views read the saved data.
+
+The desktop watch defaults to `comc-watch/comc-market-watch.sqlite3` under its app-data directory. To resume the browser watch's existing baseline and digest, start the desktop app with `OVERLAY_FORGE_COMC_WATCH_DIR` set to the browser server's absolute private `data_dir`. Both apps must run as the same Ubuntu user. Turn off the extension's hourly watch before enabling the desktop schedule against that shared store. The browser server can still read and acknowledge the shared digest. The watch only reads listing pages. A first full scan of a new store seeds a baseline and returns no alerts.
+
+### Hourly COMC watch
+
+On the Ubuntu loopback browser server at `http://127.0.0.1:3000`, use version 0.6.0 or later of the unpacked **Overlay Forge COMC Read-only Probe** in your primary Brave profile. Sign in to COMC and Overlay Forge, leave the Overlay Forge tab open, and turn on **Hourly COMC watch** in the extension popup. Allow the local connection if Brave prompts. The first complete run seeds a baseline. Later runs follow the first 10 Recently Added Hockey pages filtered to Rookie Card (RC) and Serial Numbered. Keep Ubuntu awake and Brave running. The monitor can be off.
+
+The digest opens in Overlay Forge when unread changes arrive. It lists products and conditions first observed by the watch, plus lower USD fixed asking prices for the same product and condition when COMC shows 99 or fewer available copies. Unknown copy counts stay visible on first-seen alerts. Observation times are scan times. Use **Mark these reviewed** to clear the alerts you've read, or **Review later** to keep them unread. The hourly job reads the visible listing pages and skips Recent Sales and History Points actions. Saved sales are available separately under **Hockey Cards → Sales History**.
+
+A COMC sign-in prompt, challenge, access denial, or incomplete scan pauses the job. Check the extension popup, restore COMC access directly in Brave, and re-enable the watch. If only Overlay Forge's session expires, Brave holds up to 24 complete scans and uploads them in order after you sign back in. A full queue pauses further scans until delivery resumes. Scan and unread state use the private `data_dir/comc-market-watch.sqlite3` database. Alert coverage is limited to cards observed on the first 10 pages during completed scans.
 
 ### Configure Hockey Cards
 

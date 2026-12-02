@@ -1,3 +1,7 @@
+import type { GitHubDetails, GitHubRepositoriesPage, GitHubStatus } from "../app/GitHubRepositories";
+import type { Project, ProjectsTransport } from "../projects/client";
+import type { ComcWatchDigest } from "../../modules/hockey-cards/src/ComcWatchNotice";
+import type { ResearchTransport } from "../../modules/hockey-cards/src/ComcResearchScanner";
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import type { SalesCaptureTransport, SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
 import type { InventoryCaptureTransport, InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
@@ -8,11 +12,23 @@ export interface BrowserSession {
   name: string | null;
   csrfToken: string;
   navigationCollapsed: boolean;
+  administrator: boolean;
+  chatgptEnabled: boolean;
+  projectsEnabled: boolean;
   localLlmEnabled: boolean;
   hockeyInventoryEnabled: boolean;
   hockeyInventoryCanImport: boolean;
   hockeySalesEnabled: boolean;
   hockeyMarketEnabled: boolean;
+  hockeyWatchEnabled: boolean;
+}
+
+export interface ChatgptStatus {
+  state: string;
+  detail: string;
+  observedAt: number | null;
+  account: string | null;
+  models: { slug: string; displayName: string }[];
 }
 
 export interface LocalChatMessage {
@@ -53,12 +69,76 @@ export class BrowserClient {
   logout(csrf: string): Promise<void> { return this.post("/auth/logout", csrf); }
   saveNavigation(csrf: string, collapsed: boolean): Promise<void> { return this.post("/api/navigation", csrf, { collapsed }); }
 
+  githubStatus(csrf: string): Promise<GitHubStatus> {
+    return this.post("/api/github", csrf, { action: "status" });
+  }
+
+  githubRepositories(csrf: string, page: number): Promise<GitHubRepositoriesPage> {
+    return this.post("/api/github", csrf, { action: "repositories", page });
+  }
+
+  githubDetails(csrf: string, repository: string): Promise<GitHubDetails> {
+    return this.post("/api/github", csrf, { action: "details", repository });
+  }
+
+  chatgptStatus(csrf: string): Promise<ChatgptStatus> {
+    return this.post("/api/chatgpt/status", csrf);
+  }
+  async chatgptSignIn(csrf: string): Promise<void> {
+    const { url } = await this.post<{ url: string }>("/api/chatgpt/start", csrf);
+    const destination = new URL(url);
+    if (destination.origin !== "https://auth.openai.com" || destination.pathname !== "/api/accounts/authorize") {
+      throw new Error("Invalid ChatGPT sign-in destination.");
+    }
+    window.location.assign(destination.href);
+  }
+  chatgptCancelSignIn(csrf: string): Promise<void> { return this.post("/api/chatgpt/cancel-sign-in", csrf); }
+  chatgptDisconnect(csrf: string): Promise<void> { return this.post("/api/chatgpt/disconnect", csrf); }
+  chatgptStop(csrf: string): Promise<void> { return this.post("/api/chatgpt/stop", csrf); }
+  chatgptReply(csrf: string, model: string, messages: LocalChatMessage[]): Promise<{ content: string }> {
+    return this.post("/api/chatgpt/chat", csrf, { model, messages });
+  }
   localChat(csrf: string, messages: LocalChatMessage[]): Promise<{ content: string }> {
     return this.post("/api/local-llm/chat", csrf, { messages });
   }
 
+  projectsTransport(csrf: string): ProjectsTransport {
+    const command = <T>(action: string, args = {}) => this.post<T>("/api/projects", csrf, { action, ...args });
+    return {
+      list: query => command<Project[]>("list", { query }),
+      save: (id, draft) => command<string>("save", { id, draft }),
+      archive: (id, archived) => command<void>("archive", { id, archived }),
+      delete: (id, confirmation) => command<void>("delete", { id, confirmation }),
+      openWebLink: async target => {
+        const url = new URL(target);
+        if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid HTTPS link.");
+        window.open(url.href, "_blank", "noopener,noreferrer");
+      },
+      github: {
+        link: (id, repository) => command<void>("link", { id, repository }),
+        unlink: id => command<void>("unlink", { id }),
+        refresh: id => command<void>("refresh", { id }),
+      },
+    };
+  }
+
+  hockeyResearchTransport(csrf: string): ResearchTransport {
+    return {
+      start: (query) => this.post("/api/hockey/research/start", csrf, query),
+      poll: (id, cancel) => this.post("/api/hockey/research/poll", csrf, { id, cancel }),
+    };
+  }
+
   hockeyMarketTransport(csrf: string): MarketTransport {
     return (sort, hideAt, hideAuctions, minAsking) => this.post("/api/hockey/market", csrf, { sort, hideAt, hideAuctions, minAsking });
+  }
+
+  comcWatchDigest(csrf: string): Promise<ComcWatchDigest> {
+    return this.post("/api/hockey/watch/digest", csrf);
+  }
+
+  acknowledgeComcWatch(csrf: string, ids: number[]): Promise<void> {
+    return this.post("/api/hockey/watch/ack", csrf, { ids });
   }
 
   hockeySalesTransport(csrf: string): SalesTransport {

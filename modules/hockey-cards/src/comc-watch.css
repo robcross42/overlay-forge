@@ -1,0 +1,46 @@
+.comc-watch-notice {
+  flex: none;
+  margin: 0 0 12px;
+}
+
+.comc-watch-digest {
+  color: #e8edf7;
+  background: #171f2e;
+  border: 1px solid #475772;
+  border-radius: 14px;
+  width: min(720px, calc(100% - 32px));
+  max-height: 85vh;
+  overflow: hidden;
+  padding: 24px;
+}
+
+.comc-watch-digest[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.comc-watch-digest::backdrop {
+  background: #060912b3;
+}
+
+.comc-watch-digest ol {
+  list-style: none;
+  overflow: auto;
+  min-height: 0;
+  padding: 0;
+  margin: 16px 0 0;
+}
+
+.comc-watch-digest li {
+  padding: 12px 0;
+  border-top: 1px solid #354255;
+  overflow-wrap: anywhere;
+}
+
+.comc-watch-digest li p {
+  margin: 4px 0 0;
+}
+
+.comc-watch-digest a {
+  color: #9ad0ff;
+}

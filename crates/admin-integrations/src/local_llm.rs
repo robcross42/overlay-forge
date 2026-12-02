@@ -1,11 +1,12 @@
-use crate::error::ApiError;
-use axum::http::StatusCode;
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
 const OLLAMA_CHAT_URL: &str = "http://127.0.0.1:11434/api/chat";
 const MODEL: &str = "qwen3:8b";
+
+pub struct LocalChatError(pub StatusCode, pub &'static str);
 
 pub struct LocalLlm {
     http: reqwest::Client,
@@ -70,25 +71,32 @@ impl LocalLlm {
         })
     }
 
-    pub async fn chat(&self, input: ChatInput) -> Result<ChatReply, ApiError> {
+    pub async fn chat(&self, input: ChatInput) -> Result<ChatReply, LocalChatError> {
         let messages = input.messages;
         if messages.is_empty()
             || messages.len() > 13
             || messages.len() % 2 == 0
             || messages
                 .iter()
+                .map(|message| message.content.len())
+                .sum::<usize>()
+                > 60 * 1024
+            || messages
+                .iter()
                 .zip([Role::User, Role::Assistant].into_iter().cycle())
                 .any(|(message, expected)| {
-                    message.role != expected || message.content.trim().is_empty()
+                    message.role != expected
+                        || message.content.trim().is_empty()
+                        || message.content.len() > 16 * 1024
                 })
         {
-            return Err(ApiError(
+            return Err(LocalChatError(
                 StatusCode::BAD_REQUEST,
                 "Send a local chat message.",
             ));
         }
         let _permit = self.inference.try_acquire().map_err(|_| {
-            ApiError(
+            LocalChatError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Local chat is already answering a prompt. Try again shortly.",
             )
@@ -107,12 +115,12 @@ impl LocalLlm {
             .await
             .map_err(|error| {
                 if error.is_timeout() {
-                    ApiError(
+                    LocalChatError(
                         StatusCode::GATEWAY_TIMEOUT,
                         "Ollama took too long to answer. Try again.",
                     )
                 } else {
-                    ApiError(
+                    LocalChatError(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Local chat cannot reach Ollama on Ubuntu. Check that Ollama is running.",
                     )
@@ -120,14 +128,14 @@ impl LocalLlm {
             })?;
         match response.status() {
             StatusCode::NOT_FOUND => {
-                return Err(ApiError(
+                return Err(LocalChatError(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "The local model qwen3:8b is unavailable in Ollama on Ubuntu.",
                 ));
             }
             StatusCode::OK => {}
             _ => {
-                return Err(ApiError(
+                return Err(LocalChatError(
                     StatusCode::BAD_GATEWAY,
                     "Ollama could not answer the local chat request.",
                 ))
@@ -138,12 +146,12 @@ impl LocalLlm {
             .await
             .map_err(|error| {
                 if error.is_timeout() {
-                    ApiError(
+                    LocalChatError(
                         StatusCode::GATEWAY_TIMEOUT,
                         "Ollama took too long to answer. Try again.",
                     )
                 } else {
-                    ApiError(
+                    LocalChatError(
                         StatusCode::BAD_GATEWAY,
                         "Ollama returned an invalid chat reply. Try again.",
                     )
@@ -151,7 +159,7 @@ impl LocalLlm {
             })?
             .message;
         if reply.content.trim().is_empty() {
-            return Err(ApiError(
+            return Err(LocalChatError(
                 StatusCode::BAD_GATEWAY,
                 "Ollama returned an empty chat reply. Try again.",
             ));

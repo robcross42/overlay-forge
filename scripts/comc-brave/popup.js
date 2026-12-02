@@ -4,6 +4,9 @@ const read = document.getElementById("read");
 const save = document.getElementById("save");
 const result = document.getElementById("result");
 const salesStatus = document.getElementById("sales-status");
+const watch = document.getElementById("watch");
+const watchStatus = document.getElementById("watch-status");
+const watchPermission = document.getElementById("watch-permission");
 let capture;
 
 function showReading(reading) {
@@ -14,6 +17,9 @@ function showReading(reading) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && ["watchEnabled", "watchStatus", "watchDelivery", "watchLastScan"].some(
+    (key) => Object.hasOwn(changes, key),
+  )) void showWatch();
   if (area !== "session") return;
   if (changes.reading) showReading(changes.reading.newValue);
   if (changes.salesStatus) showSales(changes.salesStatus.newValue);
@@ -26,6 +32,38 @@ chrome.storage.session.get(["reading", "salesStatus"]).then((state) => {
 function showSales(status) {
   salesStatus.textContent = status ?? "Recent Sales sync runs when you open a COMC Hockey card.";
 }
+
+async function showWatch() {
+  const [state, allowed] = await Promise.all([
+    chrome.storage.local.get(["watchEnabled", "watchStatus", "watchDelivery", "watchLastScan"]),
+    chrome.permissions.contains(forgePermission),
+  ]);
+  watchPermission.hidden = allowed;
+  watch.checked = Boolean(state.watchEnabled);
+  watch.disabled = !allowed && !watch.checked;
+  const lastScan = state.watchLastScan
+    ? "Last complete scan " + new Date(state.watchLastScan).toLocaleString() + "." : "";
+  watchStatus.textContent = [state.watchStatus || "Hourly scan is off.", lastScan, state.watchDelivery]
+    .filter(Boolean).join(" ");
+}
+
+watch.addEventListener("change", async () => {
+  watch.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "configure-watch", enabled: watch.checked });
+    if (result?.error) throw new Error(result.error);
+    await showWatch();
+  } catch (error) {
+    await showWatch();
+    watchStatus.textContent = error.message;
+  }
+});
+
+watchPermission.addEventListener("click", async () => {
+  await chrome.permissions.request(forgePermission);
+  await showWatch();
+});
+void showWatch();
 
 read.addEventListener("click", async () => {
   try {

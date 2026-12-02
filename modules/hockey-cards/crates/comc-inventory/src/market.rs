@@ -13,26 +13,40 @@ use crate::{sales::CardReference, InventoryError};
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketCard {
-    title: String,
-    source_url: String,
-    copies_for_sale: Option<u32>,
-    format: ListingFormat,
-    asking_cents: Option<i64>,
+    pub(crate) title: String,
+    pub(crate) source_url: String,
+    pub(crate) copies_for_sale: Option<u32>,
+    pub(crate) format: ListingFormat,
+    pub(crate) asking_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) research: Option<ResearchMetadata>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-enum ListingFormat {
+pub(crate) enum ListingFormat {
     FixedPrice,
     Auction,
     Unknown,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ResearchMetadata {
+    pub rc: Option<bool>,
+    pub ry: Option<bool>,
+    pub numbered: Option<bool>,
+    pub print_run: Option<u32>,
+    pub season: Option<String>,
+    pub player: Option<String>,
+    pub set: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketView {
-    captured_at: String,
-    cards: Vec<MarketCard>,
+    pub(crate) captured_at: String,
+    pub(crate) cards: Vec<MarketCard>,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +136,7 @@ impl MarketSnapshot {
 }
 
 impl MarketView {
-    fn validate(&self) -> Result<(), InventoryError> {
+    pub(crate) fn validate(&self) -> Result<(), InventoryError> {
         if self.captured_at.is_empty()
             || self.captured_at.len() > 35
             || !self
@@ -137,7 +151,18 @@ impl MarketView {
         let mut ids = HashSet::new();
         for card in &self.cards {
             CardReference::from_market_url(&card.source_url)?;
-            if !ids.insert(&card.source_url)
+            if card.research.as_ref().is_some_and(|metadata| {
+                metadata.print_run.is_some_and(|run| run == 0)
+                    || (metadata.numbered == Some(false) && metadata.print_run.is_some())
+                    || [&metadata.season, &metadata.player, &metadata.set]
+                        .into_iter()
+                        .flatten()
+                        .any(|value| {
+                            value.trim().is_empty()
+                                || value.len() > 200
+                                || value.chars().any(char::is_control)
+                        })
+            }) || !ids.insert(&card.source_url)
                 || card.title.trim().is_empty()
                 || card.title.len() > 450
                 || card.title.chars().any(char::is_control)
@@ -187,6 +212,13 @@ impl MarketStore {
             .read()
             .map_err(|_| InventoryError::Unavailable)?
             .query(query)
+    }
+
+    pub(crate) fn recently_added(&self) -> Result<MarketView, InventoryError> {
+        self.snapshot
+            .read()
+            .map(|snapshot| snapshot.recently_added.clone())
+            .map_err(|_| InventoryError::Unavailable)
     }
 
     pub fn save_recently_added(&self, view: MarketView) -> Result<usize, InventoryError> {

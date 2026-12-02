@@ -62,6 +62,7 @@ use hockey_comc_inventory::{
     import::{InventoryCapture, InventoryImport},
     market::{MarketPage, MarketQuery, MarketSnapshot, MarketStore, MarketView},
     sales::{SalesHistory, SalesImport, SalesObservation, SalesPage, SalesQuery},
+    watch::WatchStore,
     InventoryError,
 };
 use serde::de::DeserializeOwned;
@@ -70,6 +71,7 @@ use std::path::PathBuf;
 pub struct MarketServices {
     pub sales: Option<SalesHistory>,
     pub snapshot: Option<MarketStore>,
+    pub watch: Option<WatchStore>,
 }
 
 impl MarketServices {
@@ -78,6 +80,7 @@ impl MarketServices {
             return Self {
                 sales: None,
                 snapshot: None,
+                watch: None,
             };
         }
         let sales = config
@@ -106,7 +109,12 @@ impl MarketServices {
                 data_dir.join("comc-market-recently-added.json"),
             ))
         });
-        Self { sales, snapshot }
+        let watch = (config.public_origin == "http://127.0.0.1:3000")
+            .then(|| std::fs::canonicalize(&config.data_dir).ok())
+            .flatten()
+            .filter(|directory| !directory.starts_with(public_files))
+            .map(|directory| WatchStore::new(directory.join("comc-market-watch.sqlite3")));
+        Self { sales, snapshot, watch }
     }
 }
 
@@ -142,7 +150,7 @@ fn private_market_file(path: &Path, public_files: &Path) -> Option<PathBuf> {
     }
 }
 
-async fn authorized_input<T: DeserializeOwned>(
+pub(crate) async fn authorized_input<T: DeserializeOwned>(
     state: &Shared,
     request: Request,
 ) -> Result<T, ApiError> {
@@ -156,7 +164,7 @@ async fn authorized_input<T: DeserializeOwned>(
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid COMC request."))
 }
 
-fn api_error(error: InventoryError) -> ApiError {
+pub(crate) fn api_error(error: InventoryError) -> ApiError {
     match error {
         InventoryError::Invalid(message) => ApiError(StatusCode::BAD_REQUEST, message),
         InventoryError::Unavailable => ApiError::unavailable(),

@@ -329,6 +329,8 @@ pub fn identity_sign_in(app: AppHandle, session_id: String) -> Result<(), String
         return Err("Configure the local administrator email before Google sign-in.".into());
     }
     ProfileService::ready_to_switch(&state)?;
+    #[cfg(target_os = "linux")]
+    state.windows.close_comc_sign_in(&app)?;
     let client = crate::google_client::GoogleClientConfig::load(&state.database)?;
     profiles.busy = true;
     profiles.cancel.store(false, Ordering::SeqCst);
@@ -380,6 +382,8 @@ pub fn identity_sign_out(app: AppHandle, session_id: String) -> Result<(), Strin
         return Err("Cancel and finish Google sign-in before signing out.".into());
     }
     ProfileService::ready_to_switch(&state)?;
+    #[cfg(target_os = "linux")]
+    state.windows.close_comc_sign_in(&app)?;
     *state.hub.lock().map_err(|_| "AI hub is unavailable.")? = crate::ai_hub::AiHub::default();
     profiles.active = None;
     profiles.session_id = uuid::Uuid::new_v4().to_string();

@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ProjectsClient, stages, type Project, type ProjectDraft, type ProjectStage } from "./client";
+import { ProjectsClient, stages, type Project, type ProjectDraft, type ProjectStage, type ProjectsTransport } from "./client";
+import { ProjectGitHub } from "./ProjectGitHub";
 import "./projects.css";
 
 type View = "Active" | "Waiting on me" | "Archived";
 
-export function ProjectsModule({ sessionId }: { sessionId: string }) {
+export function DesktopProjects({ sessionId }: { sessionId: string }) {
   const client = useMemo(() => new ProjectsClient(sessionId), [sessionId]);
+  return <ProjectsModule client={client} />;
+}
+
+export function ProjectsModule({ client }: { client: ProjectsTransport }) {
   const [view, setView] = useState<View>("Active");
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState<ProjectStage | "">("");
@@ -43,7 +48,7 @@ export function ProjectsModule({ sessionId }: { sessionId: string }) {
   return <div className="projects-module">
     <header className="row"><div><h1>Projects</h1><p className="muted">Your work, its next step, and what needs you.</p></div>
       <button disabled={busy} onClick={() => { setError(""); setEditor({ id: null, draft: ProjectsClient.empty() }); }}>Add project</button></header>
-    <p className="muted">Private to Rob. Links point to existing work. This catalog never changes linked files or repositories.</p>
+    <p className="muted">Links point to existing work. This catalog never changes linked files or repositories.</p>
     <div className="projects-toolbar">
       <div className="actions" role="group" aria-label="Project views">{(["Active", "Waiting on me", "Archived"] as const).map(item =>
         <button key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}</div>
@@ -61,6 +66,8 @@ export function ProjectsModule({ sessionId }: { sessionId: string }) {
         <dt>Waiting on Rob</dt><dd className={project.waitingOnRob ? "project-waiting" : "muted"}>{project.waitingOnRob || "Nothing recorded."}</dd></dl>
       {project.links.length > 0 && <ul className="project-links">{project.links.map((link, index) => <li key={index}><strong>{link.label}</strong><span className="project-target">{link.target}</span>
         {link.target.startsWith("https://") && <button onClick={() => void client.openWebLink(link.target).catch(cause => setError(String(cause)))}>Open web link</button>}</li>)}</ul>}
+      {client.github && <ProjectGitHub project={project} client={client.github}
+        onChanged={() => setRevision(value => value + 1)} />}
       <div className="actions"><button disabled={busy} onClick={() => { setError(""); setEditor({ id: project.id, draft: ProjectsClient.draft(project) }); }}>Edit</button>
         <button disabled={busy} onClick={() => void mutate(() => client.archive(project.id, !project.archived), project.archived ? "Project restored." : "Project archived.")}>{project.archived ? "Restore" : "Archive"}</button>
         {project.archived && <button className="project-danger" disabled={busy} onClick={() => { setError(""); setConfirmation(""); setDeleting(project); }}>Permanently delete</button>}

@@ -1,0 +1,120 @@
+{
+  "page": {
+    "capturedAt": "2026-11-30T18:00:00Z",
+    "cards": [
+      {
+        "title": "2025-26 Example Set \u00b7 Example Rookie",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie/99000001/Ungraded/EX-NM/6",
+        "copiesForSale": 12,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": true,
+          "ry": false,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example Rookie",
+          "set": "Example Set"
+        }
+      },
+      {
+        "title": "2025-26 Example Set \u00b7 Example Rookie Year",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie_Year/99000002/Ungraded/EX-NM/6",
+        "copiesForSale": 7,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": false,
+          "ry": true,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example Rookie Year",
+          "set": "Example Set"
+        }
+      },
+      {
+        "title": "2025-26 Example Set \u00b7 Example High Supply",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_High_Supply/99000003/Ungraded/EX-NM/6",
+        "copiesForSale": 250,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": true,
+          "ry": false,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example High Supply",
+          "set": "Example Set"
+        }
+      },
+      {
+        "title": "2025-26 Example Set \u00b7 Example Unknown Supply",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Unknown_Supply/99000004/Ungraded/EX-NM/6",
+        "copiesForSale": null,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": true,
+          "ry": false,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example Unknown Supply",
+          "set": "Example Set"
+        }
+      },
+      {
+        "title": "2025-26 Example Set \u00b7 Example Rookie",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie_Alias/99000001/Ungraded/EX-NM/6",
+        "copiesForSale": 12,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": true,
+          "ry": false,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example Rookie",
+          "set": "Example Set"
+        }
+      },
+      {
+        "title": "2025-26 Example Set \u00b7 Example Rookie Year (PSA 9)",
+        "sourceUrl": "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie_Year/99000002/Graded/PSA/9",
+        "copiesForSale": 3,
+        "format": "fixedPrice",
+        "askingCents": 1200,
+        "research": {
+          "rc": false,
+          "ry": true,
+          "numbered": true,
+          "printRun": 99,
+          "season": "2025-26",
+          "player": "Example Rookie Year",
+          "set": "Example Set"
+        }
+      }
+    ]
+  },
+  "sales": [
+    [
+      "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie/99000001/Ungraded/EX-NM/6",
+      [
+        {
+          "soldOn": "2026-11-20",
+          "priceCents": 975,
+          "currency": "USD",
+          "itemUid": null
+        }
+      ]
+    ],
+    [
+      "https://www.comc.com/Cards/Hockey/2025-26/Example_Set/1/Example_Rookie_Year/99000002/Ungraded/EX-NM/6",
+      []
+    ]
+  ]
+}

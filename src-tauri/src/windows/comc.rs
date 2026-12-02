@@ -1,0 +1,413 @@
+//! Native COMC session windows. The WebKit profile is shared by these two windows.
+use super::{WindowKind, WindowManager};
+use hockey_comc_inventory::market::MarketView;
+use javascriptcore::ValueExt;
+use serde::Deserialize;
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
+use tauri::{
+    webview::{NewWindowResponse, PageLoadEvent},
+    AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use webkit2gtk::{glib, HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+
+const COMC_HOME: &str = "https://www.comc.com/";
+const WATCH_URL: &str = "https://www.comc.com/Cards/Hockey,sr,_RC_SN";
+const MARKET_PARSER: &str = include_str!("../../../modules/hockey-cards/src/comcMarketParser.mjs");
+const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
+const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
+const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+pub enum ComcPageError {
+    NeedsSignIn,
+    Unavailable(String),
+}
+
+impl ComcPageError {
+    fn unavailable(message: &str) -> Self {
+        Self::Unavailable(message.into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", untagged)]
+enum PageResult {
+    Capture {
+        capture: MarketView,
+    },
+    NeedsSignIn {
+        #[serde(rename = "needsSignIn")]
+        needs_sign_in: bool,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+type PageReply = Result<MarketView, ComcPageError>;
+
+#[derive(Clone, Default)]
+pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
+
+struct PageRequest {
+    url: Url,
+    number: u8,
+    evaluating: bool,
+    send: mpsc::SyncSender<PageReply>,
+}
+
+pub struct ComcWatchBrowser {
+    window: WebviewWindow,
+    pending: PendingPage,
+}
+
+impl WindowManager {
+    pub fn show_comc(&self, app: &AppHandle) -> Result<(), String> {
+        let kind = WindowKind::ComcSignIn;
+        let window = if let Some(window) = app.get_webview_window(kind.label()) {
+            self.show(app, kind)?;
+            window
+        } else {
+            let window = comc_builder(app, kind)?
+                .visible(true)
+                .focused(true)
+                .on_navigation(|url| url.as_str() == "about:blank" || allowed_sign_in(url))
+                .on_page_load(|window, load| {
+                    if load.event() == PageLoadEvent::Finished && comc_site(load.url()) {
+                        check_sign_in(window, load.url().clone());
+                    }
+                })
+                .build()
+                .map_err(|_| "Could not open the COMC sign-in window.")?;
+            let sign_in = window.clone();
+            window
+                .with_webview(move |view| {
+                    view.inner().connect_web_process_terminated(move |_, _| {
+                        let window = sign_in.clone();
+                        glib::idle_add_local_once(move || {
+                            if window.is_visible().unwrap_or(false) {
+                                return_to_main(&window, false);
+                                let _ = window.app_handle().emit_to(
+                                    WindowKind::Main.label(),
+                                    SIGN_IN_INTERRUPTED_EVENT,
+                                    (),
+                                );
+                            }
+                        });
+                    });
+                })
+                .map_err(|_| "Could not monitor the COMC sign-in window.")?;
+            let sign_in = window.clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let window = sign_in.clone();
+                    glib::idle_add_local_once(move || return_to_main(&window, false));
+                }
+            });
+            window
+        };
+        navigate_comc_view(&window, COMC_HOME)
+            .map_err(|_| "Could not open the COMC sign-in page.".into())
+    }
+
+    pub fn close_comc_sign_in(&self, app: &AppHandle) -> Result<(), String> {
+        let kind = WindowKind::ComcSignIn;
+        if app.get_webview_window(kind.label()).is_some() {
+            self.hide(app, kind)?;
+        }
+        Ok(())
+    }
+
+    pub fn open_comc_watch(&self, app: &AppHandle) -> Result<ComcWatchBrowser, String> {
+        let kind = WindowKind::ComcWatch;
+        let pending = self.comc_watch_pending.clone();
+        if let Some(window) = app.get_webview_window(kind.label()) {
+            return Ok(ComcWatchBrowser { window, pending });
+        }
+        let navigation = pending.clone();
+        let finished = pending.clone();
+        let window = comc_builder(app, kind)?
+            .visible(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .on_navigation(move |url| navigation.allow(url))
+            .on_page_load(move |window, load| {
+                if load.event() == PageLoadEvent::Finished {
+                    finished.capture(window, load.url());
+                }
+            })
+            .build()
+            .map_err(|_| "Could not open the COMC background window.")?;
+        let crashed = pending.clone();
+        window
+            .with_webview(move |view| {
+                view.inner().connect_web_process_terminated(move |_, _| {
+                    crashed.interrupt();
+                });
+            })
+            .map_err(|_| "Could not monitor the COMC background window.")?;
+        Ok(ComcWatchBrowser { window, pending })
+    }
+}
+
+fn navigate_comc_view(window: &WebviewWindow, url: &str) -> tauri::Result<()> {
+    let uri = url.to_owned();
+    window.with_webview(move |view| {
+        let page = view.inner();
+        if let Some(settings) = page.settings() {
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+        }
+        page.load_uri(&uri);
+    })
+}
+
+fn check_sign_in(window: WebviewWindow, url: Url) {
+    let Some(script) = comc_script("isComcSignedIn(document, location)") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let sign_in = window.clone();
+    let _ = window.with_webview(move |view| {
+        let page = view.inner();
+        if page.uri().as_deref() != Some(url.as_str()) {
+            return;
+        }
+        let current_page = page.clone();
+        page.evaluate_javascript(
+            &script,
+            Some(COMC_SCRIPT_WORLD),
+            None,
+            None::<&webkit2gtk::gio::Cancellable>,
+            move |result| {
+                if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
+                    glib::idle_add_local_once(move || {
+                        if current_page.uri().as_deref() == Some(url.as_str()) {
+                            return_to_main(&sign_in, true);
+                        }
+                    });
+                }
+            },
+        );
+    });
+}
+
+fn return_to_main(window: &WebviewWindow, connected: bool) {
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let app = window.app_handle();
+    let manager = &app.state::<crate::AppState>().windows;
+    if manager.close_comc_sign_in(app).is_ok() {
+        let _ = manager.show(app, WindowKind::Main);
+        if connected {
+            crate::hockey_watch::confirmed_sign_in(app);
+            let _ = app.emit_to(WindowKind::Main.label(), CONNECTED_EVENT, ());
+        }
+    }
+}
+
+fn comc_script(expression: &str) -> Option<String> {
+    let (parser, _) = MARKET_PARSER.rsplit_once("\nexport ")?;
+    Some(format!("(() => {{ {parser}\nreturn {expression}; }})()"))
+}
+
+fn comc_builder(
+    app: &AppHandle,
+    kind: WindowKind,
+) -> Result<WebviewWindowBuilder<'_, tauri::Wry, AppHandle>, String> {
+    let url = Url::parse("about:blank").map_err(|_| "COMC browser window is unavailable.")?;
+    Ok(
+        WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::External(url))
+            .title("Overlay Forge · COMC")
+            .inner_size(1100., 800.)
+            .data_directory(private_profile(app)?)
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .on_download(|_, _| false),
+    )
+}
+
+fn private_profile(app: &AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "COMC app data is unavailable.")?
+        .join("comc-watch-browser");
+    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&directory) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err("Could not open the private COMC browser profile.".into());
+        }
+    }
+    let metadata = fs::symlink_metadata(&directory)
+        .map_err(|_| "Could not verify the private COMC browser profile.")?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("The COMC browser profile must be a private local directory.".into());
+    }
+    Ok(directory)
+}
+
+fn allowed_sign_in(url: &Url) -> bool {
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("www.comc.com" | "signin.comc.com"))
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn comc_site(url: &Url) -> bool {
+    allowed_sign_in(url) && url.host_str() == Some("www.comc.com")
+}
+
+fn sign_in_host(url: &Url) -> bool {
+    allowed_sign_in(url) && url.host_str() == Some("signin.comc.com")
+}
+
+impl ComcWatchBrowser {
+    /// Must be called on the watch worker. WebKit callbacks run on the UI thread.
+    pub fn read_page(&self, number: u8) -> PageReply {
+        if !(1..=10).contains(&number) {
+            return Err(ComcPageError::unavailable("Invalid COMC watch page."));
+        }
+        let destination = if number == 1 {
+            WATCH_URL.to_owned()
+        } else {
+            format!("{WATCH_URL},p{number}")
+        };
+        let url = Url::parse(&destination)
+            .map_err(|_| ComcPageError::unavailable("Invalid COMC watch page."))?;
+        let (send, receive) = mpsc::sync_channel(1);
+        {
+            let mut pending = self
+                .pending
+                .0
+                .lock()
+                .map_err(|_| ComcPageError::unavailable("The COMC browser is unavailable."))?;
+            if pending.is_some() {
+                return Err(ComcPageError::unavailable("The COMC browser is busy."));
+            }
+            *pending = Some(PageRequest {
+                url: url.clone(),
+                number,
+                evaluating: false,
+                send,
+            });
+        }
+        let result = navigate_comc_view(&self.window, url.as_str())
+            .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC watch page."))
+            .and_then(|()| {
+                receive.recv_timeout(PAGE_TIMEOUT).map_err(|_| {
+                    ComcPageError::unavailable("COMC did not finish loading the watch page.")
+                })
+            });
+        if let Ok(mut pending) = self.pending.0.lock() {
+            pending.take();
+        }
+        result?
+    }
+}
+
+impl PendingPage {
+    fn allow(&self, url: &Url) -> bool {
+        if url.as_str() == "about:blank" || sign_in_host(url) {
+            return true;
+        }
+        // WebKit's navigation policy can also see frame navigations. Reject unfamiliar
+        // URLs here and classify failures using the completed top-level load only.
+        self.0
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.as_ref().is_some_and(|request| &request.url == url))
+    }
+
+    fn interrupt(&self) {
+        if let Ok(pending) = self.0.lock() {
+            if let Some(request) = pending.as_ref() {
+                let _ = request.send.try_send(Err(ComcPageError::unavailable(
+                    "The COMC browser stopped during the scan. Try Scan now again.",
+                )));
+            }
+        }
+    }
+
+    fn capture(&self, window: WebviewWindow, url: &Url) {
+        let Ok(mut pending) = self.0.lock() else {
+            return;
+        };
+        let Some(request) = pending.as_mut() else {
+            return;
+        };
+        if sign_in_host(url) {
+            let _ = request.send.try_send(Err(ComcPageError::NeedsSignIn));
+            return;
+        }
+        if &request.url != url || request.evaluating {
+            return;
+        }
+        request.evaluating = true;
+        let expected_url = request.url.clone();
+        let number = request.number;
+        let send = request.send.clone();
+        let on_dispatch_error = send.clone();
+        drop(pending);
+        if window
+            .with_webview(move |webview| {
+                let webview = webview.inner();
+                if webview.uri().as_deref() != Some(expected_url.as_str()) {
+                    let _ = send.try_send(Err(ComcPageError::unavailable(
+                        "COMC changed the active watch page.",
+                    )));
+                    return;
+                }
+                let Some(script) = comc_script(&format!(
+                    "readRecentlyAddedWatch(document, location, {})",
+                    number
+                )) else {
+                    let _ = send.try_send(Err(ComcPageError::unavailable(
+                        "The COMC listing parser is unavailable.",
+                    )));
+                    return;
+                };
+                webview.evaluate_javascript(
+                    &script,
+                    Some(COMC_SCRIPT_WORLD),
+                    None,
+                    None::<&webkit2gtk::gio::Cancellable>,
+                    move |result| {
+                        let response = result
+                            .ok()
+                            .and_then(|value| value.to_json(0))
+                            .filter(|json| json.len() <= 1024 * 1024)
+                            .and_then(|json| serde_json::from_str::<PageResult>(&json).ok());
+                        let reply = match response {
+                            Some(PageResult::Capture { capture }) => Ok(capture),
+                            Some(PageResult::NeedsSignIn {
+                                needs_sign_in: true,
+                            }) => Err(ComcPageError::NeedsSignIn),
+                            Some(PageResult::Failed { error }) => {
+                                Err(ComcPageError::Unavailable(error))
+                            }
+                            _ => Err(ComcPageError::unavailable(
+                                "Could not read the completed COMC watch page.",
+                            )),
+                        };
+                        let _ = send.try_send(reply);
+                    },
+                );
+            })
+            .is_err()
+        {
+            let _ = on_dispatch_error.try_send(Err(ComcPageError::unavailable(
+                "The COMC browser is unavailable.",
+            )));
+        }
+    }
+}
