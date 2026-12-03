@@ -49,7 +49,10 @@ pub fn router(state: Shared) -> Router {
             post(crate::hockey_inventory::observe_market).layer(DefaultBodyLimit::max(512 * 1024)),
         )
         .route("/api/hockey/sales", post(crate::hockey_inventory::sales_query))
-        .route("/api/hockey/sales/observe", post(crate::hockey_inventory::observe_sales))
+        .route(
+            "/api/hockey/sales/observe",
+            post(crate::hockey_inventory::observe_sales).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/api/projects", post(crate::projects::command))
         .route(
             "/api/hockey/watch/observe",

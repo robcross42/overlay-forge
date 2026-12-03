@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.7.1 - 2026-12-03
+
+### 2026-12-03
+
+#### Fixed
+
+- 00:13:59 EST - Import consecutive COMC Recent Sales pages from a sanitized HAR, including verified pagination responses. Preserve repeated sale observations across pages. (#58)
+
+#### Validation
+
+- 00:13:59 EST - Verified all 84 Phil Kessel Young Guns sales from a five-page capture and confirmed that reimport adds zero duplicates.
+
 ## 1.6.0 - 2026-12-02
 
 ### 2026-12-02
