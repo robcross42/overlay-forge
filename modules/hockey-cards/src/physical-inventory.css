@@ -1,0 +1,24 @@
+.physical-inventory {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+}
+.physical-inventory header, .physical-inventory-list li, .physical-inventory-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+.physical-inventory-actions { justify-content: flex-start; align-items: end; }
+.physical-inventory h2, .physical-inventory p { margin: 0; }
+.physical-inventory label { display: grid; gap: .3rem; }
+.physical-inventory fieldset { min-width: 0; margin: 0; }
+.physical-inventory-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  gap: .75rem;
+}
+.physical-inventory-fields img { display: block; max-width: 100%; max-height: 18rem; margin-top: .75rem; }
+.physical-inventory-list { list-style: none; margin: 0; padding: 0; }
+.physical-inventory-list li { padding: .65rem 0; border-bottom: 1px solid currentColor; }

@@ -2,6 +2,7 @@ mod browser_chatgpt;
 mod config;
 mod error;
 mod hockey_inventory;
+mod hockey_physical;
 mod hockey_research;
 mod hockey_watch;
 mod oauth;
@@ -27,6 +28,7 @@ pub struct ServerState {
     hockey_inventory: Option<hockey_comc_inventory::Inventory>,
     hockey_market: hockey_inventory::MarketServices,
     hockey_research: hockey_research::ResearchJob,
+    hockey_physical: Option<hockey_physical_inventory::PhysicalInventory>,
     projects: Option<projects::BrowserProjects>,
     github: Option<github::GitHub>,
     http: reqwest::blocking::Client,
@@ -163,6 +165,7 @@ fn run() -> Result<(), String> {
     let github = config.browser_admin_email.as_ref().map(|_| github::GitHub::new())
         .transpose().map_err(|_| "Could not initialize GitHub transport.")?;
     let hockey_inventory = hockey_inventory::configure(&config, &public_files);
+    let hockey_physical = hockey_physical::configure(&config, &public_files);
     let hockey_market = hockey_inventory::MarketServices::configure(&config, &public_files);
     let bind = config.bind;
     let chatgpt = config.browser_chatgpt
@@ -178,6 +181,7 @@ fn run() -> Result<(), String> {
         hockey_inventory,
         hockey_market,
         hockey_research: Default::default(),
+        hockey_physical,
         projects,
         github,
         http,

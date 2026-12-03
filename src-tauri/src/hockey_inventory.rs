@@ -8,14 +8,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 pub fn initialize(app: &AppHandle, host_root: &Path) {
-    let inventory = private_file("OVERLAY_FORGE_HOCKEY_INVENTORY_DATABASE").or_else(|| {
-        Some(
-            host_root
-                .parent()?
-                .join("com.robcross42.hockeycardcompanion")
-                .join("collection.sqlite3"),
-        )
-    });
+    let inventory = private_file("OVERLAY_FORGE_HOCKEY_INVENTORY_DATABASE")
+        .or_else(|| product_database(host_root));
     if let Some(path) = inventory {
         app.manage(Inventory::new(path));
     }
@@ -34,7 +28,11 @@ pub fn initialize(app: &AppHandle, host_root: &Path) {
     }
 }
 
-fn private_file(option: &str) -> Option<PathBuf> {
+pub(crate) fn product_database(host_root: &Path) -> Option<PathBuf> {
+    Some(host_root.parent()?.join("com.robcross42.hockeycardcompanion").join("collection.sqlite3"))
+}
+
+pub(crate) fn private_file(option: &str) -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os(option)?);
     if !path.is_absolute() {
         return None;

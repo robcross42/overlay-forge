@@ -16,6 +16,7 @@ pub struct Config {
     pub media_database: Option<PathBuf>,
     pub hockey_inventory_owner_email: Option<String>,
     pub hockey_inventory_database: Option<PathBuf>,
+    pub hockey_catalogue_database: Option<PathBuf>,
     pub hockey_sales_database: Option<PathBuf>,
     pub hockey_market_snapshot: Option<PathBuf>,
     pub browser_admin_email: Option<String>,
@@ -103,7 +104,7 @@ impl Config {
                 *value = base.join(&*value);
             }
         }
-        for database in [&mut config.media_database, &mut config.projects_database, &mut config.hockey_inventory_database, &mut config.hockey_sales_database, &mut config.hockey_market_snapshot]
+        for database in [&mut config.media_database, &mut config.projects_database, &mut config.hockey_inventory_database, &mut config.hockey_catalogue_database, &mut config.hockey_sales_database, &mut config.hockey_market_snapshot]
             .into_iter()
             .flatten()
         {

@@ -43,6 +43,9 @@ export function BrowserApp() {
   const hockeyInventory = useMemo(() => adminView && session?.hockeyInventoryEnabled
     ? client.hockeyInventoryTransport(session.csrfToken) : undefined,
     [adminView, client, session?.hockeyInventoryEnabled, session?.csrfToken]);
+  const physicalInventory = useMemo(() => adminView && session?.hockeyPhysicalEnabled
+    ? client.physicalInventory(session.csrfToken) : undefined,
+    [adminView, client, session?.hockeyPhysicalEnabled, session?.csrfToken]);
   const hockeyResearch = useMemo(() => adminView && session?.hockeyInventoryEnabled
     ? client.hockeyResearchTransport(session.csrfToken) : undefined,
     [adminView, client, session?.hockeyInventoryEnabled, session?.csrfToken]);
@@ -190,6 +193,7 @@ export function BrowserApp() {
       {page === "hockey" && hockeyInventory && <ComcWorkspace
         key={`hockey:${session.csrfToken}`}
         inventory={hockeyInventory}
+        physical={physicalInventory}
         market={hockeyMarket}
         research={hockeyResearch}
         refreshMarket={hockeyMarket ? refreshComcMarket : undefined}

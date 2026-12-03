@@ -126,6 +126,12 @@ Set `hockey_inventory_owner_email` to the owner's approved Google email to enabl
 
 From **Hockey Cards**, open COMC Inventory Manager and sign in on COMC. In Brave DevTools under **Network**, record each page with **All** selected, search empty, and the same sort and page size. Export a sanitized HAR and choose **Import inventory HAR**. A partial snapshot shows the cards it captured when no complete snapshot is saved. A complete snapshot takes priority.
 
+### Physical Inventory
+
+In **Hockey Cards → Physical Inventory**, choose **Add Card**. Find and select a catalogue match or enter the card's details manually. Attach separate front and back photos, confirm both previews, and choose **Save Card**. Search by player, set, card number, location, or notes. Open a saved copy to edit its details or replace either photo. Use **Add Card** again to record another copy of the same card.
+
+Only the configured Hockey Cards owner can access physical copies and photos. They are stored in the service's private `data_dir/hockey-physical/physical-inventory.sqlite3`. To use an existing catalogue, set `hockey_catalogue_database` to the absolute path of its private product SQLite file. If omitted, the browser service tries the configured `hockey_inventory_database`. See the [Physical Inventory data model](../modules/hockey-cards/docs/DATA_MODEL.md#physical-inventory) for sharing the store with desktop and backing it up.
+
 ### Read inventory directly from Brave
 
 Sign in to Overlay Forge at `http://127.0.0.1:3000`, then sign in to COMC and switch to a `www.comc.com` tab. In the optional **Overlay Forge COMC Read-only Probe** extension, choose **Read COMC inventory**, then choose **Save to Overlay Forge**. The first save asks for local browser permission. Saving continues in the background if the permission prompt closes the extension popup. Refresh Hockey Cards to load the saved snapshot. The extension reads the Inventory Manager pager in your existing COMC session and sends only validated inventory fields to the local importer. It stops on a repeated card, unexpected page, or after 25 pages. The scan result stays in browser session memory if the popup closes. Verified pages can be saved as partial when the scan stops early.

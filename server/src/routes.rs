@@ -37,6 +37,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/chatgpt/disconnect", post(crate::browser_chatgpt::disconnect))
         .route("/api/chatgpt/chat", post(crate::browser_chatgpt::chat))
         .route("/api/chatgpt/stop", post(crate::browser_chatgpt::stop))
+        .route("/api/hockey/physical", post(crate::hockey_physical::command).layer(DefaultBodyLimit::max(23 * 1024 * 1024)))
         .route("/api/hockey/inventory", post(hockey_inventory_query))
         .route(
             "/api/hockey/inventory/import",
@@ -202,6 +203,7 @@ struct SessionResponse {
     local_llm_enabled: bool,
     projects_enabled: bool,
     hockey_inventory_enabled: bool,
+    hockey_physical_enabled: bool,
     hockey_inventory_can_import: bool,
     hockey_sales_enabled: bool,
     hockey_market_enabled: bool,
@@ -219,6 +221,7 @@ async fn session(
         local_llm_enabled: is_local_llm_owner(&state, &session),
         projects_enabled: projects_allowed(&state, &session),
         hockey_inventory_enabled: hockey_inventory_allowed(&state, &session),
+        hockey_physical_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_physical.is_some(),
         hockey_inventory_can_import: hockey_inventory_allowed(&state, &session)
             && state.config.hockey_inventory_database.is_none(),
         hockey_sales_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.sales.is_some(),
