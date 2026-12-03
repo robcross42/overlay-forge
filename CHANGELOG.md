@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.7.0 - 2026-12-02
+
+### 2026-12-02
+
+#### Added
+
+- 22:39:00 EST - Added owner-only Hockey Cards Physical Inventory with private paired card photos, catalogue matching, manual entry, search, and editing for individual physical copies. (#59)
+
 ## 1.6.0 - 2026-12-02
 
 ### 2026-12-02

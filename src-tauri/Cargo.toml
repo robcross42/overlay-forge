@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge"
-version = "1.6.0"
+version = "1.7.0"
 description = "Private launcher for Overlay Forge products."
 authors = ["Overlay Forge"]
 edition = "2021"
@@ -16,6 +16,7 @@ tauri-build = { version = "2.5.0", features = [] }
 overlay-forge-projects = { path = "../crates/projects" }
 overlay-forge-admin-integrations = { path = "../crates/admin-integrations" }
 hockey-comc-inventory = { path = "../modules/hockey-cards/crates/comc-inventory" }
+hockey-physical-inventory = { path = "../modules/hockey-cards/crates/physical-inventory" }
 overlay-forge-google-identity = { path = "../crates/google-identity" }
 overlay-forge-media = { path = "../modules/media/src-tauri", default-features = false, features = ["desktop"] }
 serde = { version = "1", features = ["derive"] }

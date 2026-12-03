@@ -68,6 +68,7 @@ impl App {
                 browser_chatgpt: false,
                 hockey_inventory_owner_email: None,
                 hockey_inventory_database: None,
+                hockey_catalogue_database: None,
                 hockey_sales_database: None,
                 hockey_market_snapshot: None,
                 local_llm_owner_email: None,
@@ -92,6 +93,7 @@ impl App {
                 watch: None,
             },
             hockey_research: Default::default(),
+            hockey_physical: None,
             projects: Some(BrowserProjects::open(&root.join("projects.sqlite3")).unwrap()),
             github: Some(github),
             http: tokio::task::spawn_blocking(reqwest::blocking::Client::new)

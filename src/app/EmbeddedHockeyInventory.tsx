@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import type { SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
+import type { PhysicalTransport } from "../../modules/hockey-cards/src/PhysicalInventory";
 import { ComcWorkspace } from "../../modules/hockey-cards/src/ComcWorkspace";
 
 export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
@@ -27,6 +28,10 @@ export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
     card => invoke("hockey_saved_sales", { sessionId, query: { card } }),
     [sessionId],
   );
-  return <ComcWorkspace inventory={load} market={available?.market ? market : undefined}
+  const physical = useCallback<PhysicalTransport>(
+    command => invoke("hockey_physical_command", { sessionId, command }),
+    [sessionId],
+  );
+  return <ComcWorkspace physical={physical} inventory={load} market={available?.market ? market : undefined}
     sales={available?.sales ? sales : undefined} />;
 }

@@ -1,3 +1,4 @@
+import type { PhysicalTransport } from "../../modules/hockey-cards/src/PhysicalInventory";
 import type { GitHubDetails, GitHubRepositoriesPage, GitHubStatus } from "../app/GitHubRepositories";
 import type { Project, ProjectsTransport } from "../projects/client";
 import type { ComcWatchDigest } from "../../modules/hockey-cards/src/ComcWatchNotice";
@@ -17,6 +18,7 @@ export interface BrowserSession {
   projectsEnabled: boolean;
   localLlmEnabled: boolean;
   hockeyInventoryEnabled: boolean;
+  hockeyPhysicalEnabled: boolean;
   hockeyInventoryCanImport: boolean;
   hockeySalesEnabled: boolean;
   hockeyMarketEnabled: boolean;
@@ -100,6 +102,10 @@ export class BrowserClient {
   }
   localChat(csrf: string, messages: LocalChatMessage[]): Promise<{ content: string }> {
     return this.post("/api/local-llm/chat", csrf, { messages });
+  }
+
+  physicalInventory(csrf: string): PhysicalTransport {
+    return command => this.post("/api/hockey/physical", csrf, command);
   }
 
   projectsTransport(csrf: string): ProjectsTransport {

@@ -1,5 +1,15 @@
 # Data model and recovery
 
+## Physical Inventory
+
+Physical Inventory assigns a UUID to each owned copy, including multiple copies of the same catalogue card. Each saved record has an identity snapshot, an optional reference to the existing catalogue, copy notes and location, and both photos. Catalogue lookup uses the product database read-only. A linked copy retains its saved identification if the source catalogue is unavailable on a later edit. Physical copies are separate from COMC inventory, resale holdings, and marketplace listings.
+
+The dedicated SQLite database is `physical-inventory.sqlite3` inside a private `hockey-physical` directory. On desktop the directory is under Overlay Forge's app data by default. The Ubuntu browser service uses its private `data_dir`. Point desktop `OVERLAY_FORGE_PHYSICAL_INVENTORY_DIR` to the browser service's absolute `hockey-physical` directory to share the same records when both run as the same OS user. Configure the same catalogue for both when sharing the store. Desktop normally reads the sibling Hockey Card Companion database and also accepts `OVERLAY_FORGE_HOCKEY_CATALOGUE_DATABASE`. Browser mode uses `hockey_catalogue_database` or its existing configured inventory database.
+
+The first open creates schema v1 in a transaction. It does not migrate the catalogue or COMC databases. Both pictures and copy fields are stored in one SQLite row, so a failed validation leaves the previous record intact. JPEG, PNG and WebP uploads are limited to 8 MiB each and 25 megapixels. The app stores resized JPEGs with orientation applied and source metadata removed. Only the signed-in administrator can read or edit desktop records. Browser requests also require the configured Hockey Cards owner and the existing origin and CSRF checks.
+
+Back up this database with SQLite's online backup API, or copy it while both hosts that use it are stopped. The backup contains all saved photos and should be kept private. Restart with the restored file in the same private directory. Catalogue IDs still refer to the catalogue that was configured when the copies were linked.
+
 ## Connected research catalogue (schema v9)
 
 Research catalogue is separate from owned copies and financial transactions. Add a research-only card to record an exact identity without adding inventory. Products are scoped by category, manufacturer, year/season, brand and set; variants by product, subset and parallel. Parallel families are explicit optional links across products. A shared colour or print run never establishes equivalence. Multiple subject links are supported; category-scoped subjects have display names, person/character/other types and aliases. Original imported player text remains untouched and the existing CSV `player` column remains compatible.
