@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.9 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 05:38:20 EST - Check the existing COMC session without starting sign-in again and surface provider verification on blocked background reads. (#69)
+
 ## 1.8.8 - 2026-12-04
 
 ### 2026-12-04

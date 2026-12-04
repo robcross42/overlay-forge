@@ -353,6 +353,7 @@ pub async fn hockey_watch_connect(
     window: WebviewWindow,
     session_id: String,
     use_saved_password: Option<bool>,
+    check_existing: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -371,14 +372,15 @@ pub async fn hockey_watch_connect(
             } else {
                 None
             };
-            state.windows.show_comc(app, credentials)
+            let check_existing = check_existing.unwrap_or(false) && credentials.is_none();
+            state.windows.show_comc(app, credentials, check_existing)
         })
         .await
         .map_err(|_| "Opening COMC sign-in was interrupted.".to_owned())?
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (window, session_id, use_saved_password);
+        let _ = (window, session_id, use_saved_password, check_existing);
         Err("The native COMC watch is unavailable.".into())
     }
 }

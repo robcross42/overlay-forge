@@ -21,6 +21,7 @@ use webkit2gtk::{
 };
 use zeroize::Zeroizing;
 
+const COMC_HOME: &str = "https://www.comc.com/";
 const COMC_LOGIN: &str = "https://www.comc.com/Account/Login?ReturnURL=";
 const COMC_IDENTITY_PATH: &str =
     "/comcb2c.onmicrosoft.com/b2c_1a_signup_signin/oauth2/v2.0/authorize";
@@ -113,6 +114,7 @@ impl WindowManager {
         &self,
         app: &AppHandle,
         credentials: Option<(String, ComcCredentials)>,
+        check_existing: bool,
     ) -> Result<(), String> {
         let kind = WindowKind::ComcSignIn;
         let window = if let Some(window) = app.get_webview_window(kind.label()) {
@@ -126,7 +128,9 @@ impl WindowManager {
                 .on_navigation(|url| {
                     comc_trace::navigation(
                         url,
-                        url.as_str() == "about:blank" || allowed_sign_in(url),
+                        url.as_str() == "about:blank"
+                            || allowed_sign_in(url)
+                            || comc_verification(url),
                     )
                 })
                 .on_page_load(move |window, load| {
@@ -175,7 +179,12 @@ impl WindowManager {
             .0
             .lock()
             .map_err(|_| "The COMC sign-in is busy.")? = credentials;
-        navigate_comc_view(&window, COMC_LOGIN)
+        let destination = if check_existing {
+            COMC_HOME
+        } else {
+            COMC_LOGIN
+        };
+        navigate_comc_view(&window, destination)
             .map_err(|_| "Could not open the COMC sign-in page.".into())
     }
 
@@ -235,6 +244,15 @@ fn comc_identity_form(url: &Url) -> bool {
     allowed_sign_in(url)
         && url.host_str() == Some("signin.comc.com")
         && url.path().eq_ignore_ascii_case(COMC_IDENTITY_PATH)
+}
+
+fn comc_verification(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("challenges.cloudflare.com")
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path().starts_with("/cdn-cgi/challenge-platform/")
 }
 
 impl PendingComcCredentials {
@@ -632,10 +650,18 @@ impl PendingPage {
                     )));
                     return;
                 }
+                let response = webview.main_resource().and_then(|resource| resource.response());
+                if response.as_ref().and_then(|response| response.http_headers())
+                    .and_then(|headers| headers.one("cf-mitigated"))
+                    .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
+                {
+                    let _ = send.try_send(Err(ComcPageError::unavailable(
+                        "COMC requires security verification. Use Connect COMC to complete it before trying again.",
+                    )));
+                    return;
+                }
                 if !matches!(kind, CaptureKind::Watch(_)) {
-                    if let Some(status) = webview
-                        .main_resource()
-                        .and_then(|resource| resource.response())
+                    if let Some(status) = response
                         .map(|response| response.status_code())
                         .filter(|status| *status >= 400)
                     {

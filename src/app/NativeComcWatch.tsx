@@ -104,7 +104,11 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         case "connect":
         case "saved-login":
           setConnectionOpened(true);
-          await invoke("hockey_watch_connect", { sessionId, useSavedPassword: action === "saved-login" });
+          await invoke("hockey_watch_connect", {
+            sessionId,
+            useSavedPassword: action === "saved-login",
+            checkExisting: action === "connect" && Boolean(connected),
+          });
           break;
         case "remember":
           if (await invoke<boolean>("hockey_comc_remember_password", { sessionId })) {
