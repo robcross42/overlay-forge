@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.10 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 05:47:38 EST - Show COMC verification during a manual watch scan and resume the same page when verification completes. (#71)
+
 ## 1.8.9 - 2026-12-04
 
 ### 2026-12-04

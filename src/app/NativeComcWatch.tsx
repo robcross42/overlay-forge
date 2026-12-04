@@ -24,6 +24,7 @@ const watchUpdated = "hockey-watch-updated";
 const comcConnected = "hockey-watch-comc-connected";
 const comcInterrupted = "hockey-watch-comc-interrupted";
 const comcPasswordFill = "hockey-comc-password-fill-status";
+const comcVerification = "hockey-watch-comc-verification";
 
 export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevision }: {
   sessionId: string;
@@ -37,6 +38,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [passwordNotice, setPasswordNotice] = useState("");
+  const [verifying, setVerifying] = useState(false);
   const statusRequest = useRef(0);
   const transport = useMemo<ComcWatchTransport>(() => ({
     digest: () => invoke("hockey_watch_digest", { sessionId }),
@@ -80,6 +82,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         setError("The embedded COMC sign-in window stopped. Open it again to check your connection.");
       }),
       listen<string>(comcPasswordFill, ({ payload }) => setPasswordNotice(payload)),
+      listen<boolean>(comcVerification, ({ payload }) => setVerifying(payload)),
     ];
     update();
     window.addEventListener("focus", update);
@@ -143,7 +146,9 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
   }
   const running = status.phase === "running";
   const reconnect = status.phase === "needs_sign_in";
-  const phaseLabel = running ? `Scanning page ${Math.min(status.scannedPages + 1, watchPageCount)} of ${watchPageCount}…`
+  const phaseLabel = running ? (verifying
+    ? "Complete COMC security verification to continue the scan."
+    : `Scanning page ${Math.min(status.scannedPages + 1, watchPageCount)} of ${watchPageCount}…`)
     : reconnect ? "Sign in to COMC to continue."
     : status.phase === "paused" ? "Watch paused."
     : connected ? (status.enabled ? "Connected to COMC. Hourly watch on." : "Connected to COMC. Hourly watch off.")

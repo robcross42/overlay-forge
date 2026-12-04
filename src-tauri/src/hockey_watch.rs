@@ -51,6 +51,7 @@ struct Schedule {
     status: Status,
     due: Option<Instant>,
     cancelled: bool,
+    manual: bool,
 }
 
 struct Watch {
@@ -79,6 +80,7 @@ impl Watch {
                 },
                 due: enabled.then(Instant::now),
                 cancelled: false,
+                manual: false,
             }),
             wake: Condvar::new(),
         })
@@ -102,6 +104,7 @@ impl Watch {
             }
         } else {
             schedule.due = None;
+            schedule.manual = false;
             schedule.cancelled = schedule.status.phase == Phase::Running;
             if !schedule.cancelled {
                 schedule.status.phase = Phase::Paused;
@@ -118,11 +121,12 @@ impl Watch {
             return Err("A COMC scan is already running.".into());
         }
         schedule.due = Some(Instant::now());
+        schedule.manual = true;
         self.wake.notify_one();
         Ok(())
     }
 
-    fn wait_to_scan(&self) -> Option<()> {
+    fn wait_to_scan(&self) -> Option<bool> {
         let mut schedule = self.schedule().ok()?;
         loop {
             if let Some(due) = schedule.due {
@@ -133,7 +137,7 @@ impl Watch {
                     schedule.status.phase = Phase::Running;
                     schedule.status.scanned_pages = 0;
                     schedule.status.message = None;
-                    return Some(());
+                    return Some(std::mem::take(&mut schedule.manual));
                 }
                 schedule = self.wake.wait_timeout(schedule, wait).ok()?.0;
             } else {
@@ -144,8 +148,8 @@ impl Watch {
 
     #[cfg(target_os = "linux")]
     fn run(&self, app: &AppHandle) {
-        while self.wait_to_scan().is_some() {
-            let result = self.collect(app);
+        while let Some(manual) = self.wait_to_scan() {
+            let result = self.collect(app, manual);
             let Ok(mut schedule) = self.schedule() else {
                 break;
             };
@@ -197,6 +201,7 @@ impl Watch {
     fn collect(
         &self,
         app: &AppHandle,
+        manual: bool,
     ) -> Result<hockey_comc_inventory::watch::WatchScan, crate::windows::ComcPageError> {
         use crate::windows::ComcPageError;
         use hockey_comc_inventory::watch::WatchScan;
@@ -214,7 +219,8 @@ impl Watch {
             {
                 return Err(ComcPageError::Unavailable("Scan paused.".into()));
             }
-            pages.push(browser.read_page(page as u8)?);
+            pages.push(browser.read_page(page as u8, manual)?);
+            eprintln!("comc-watch verified page {page}/{}", WatchScan::PAGE_COUNT);
             self.schedule()
                 .map_err(ComcPageError::Unavailable)?
                 .status
