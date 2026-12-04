@@ -12,7 +12,8 @@ export function visibleText(element: Element): string;
 export function parseInventoryPage(html: Document | DocumentFragment): {
   captured: CapturedPage;
   context: string;
-  hasNextPage: boolean;
+  nextTarget: string | undefined;
+  pageSize: HTMLSelectElement;
 } | null;
 export function collectComcInventory(firstPage: Document | undefined, allowPartial: boolean): Promise<{
   messages: string[];

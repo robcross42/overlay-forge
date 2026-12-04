@@ -128,7 +128,7 @@ From **Hockey Cards**, open COMC Inventory Manager and sign in on COMC. In Brave
 
 ### Refresh inventory from the Ubuntu desktop app
 
-In native Overlay Forge, sign in as the administrator. Open **Hockey Cards**, use **Connect COMC**, and sign in on COMC if prompted. Open **Inventory** and choose **Refresh COMC inventory**. The app reads Inventory Manager through its existing COMC session and shows the count after a complete scan. It follows at most 25 verified pages. A failed read leaves the previous complete snapshot available. Use **All** with an empty Inventory Manager search.
+In native Overlay Forge, sign in as the administrator. Open **Hockey Cards**, use **Connect COMC**, and sign in on COMC if prompted. Open **Inventory** and choose **Refresh COMC inventory**. The app uses its existing COMC session and starts reading as soon as the Inventory Manager form loads. It shows the count after a complete scan of up to 25 verified pages. A page-load error or interrupted scan leaves the previous complete snapshot available. Use **All** with an empty Inventory Manager search.
 
 The desktop app saves to `comc-inventory/comc-browser-inventory.sqlite3` under its app-data directory. To reuse the browser service’s saved inventory, set `OVERLAY_FORGE_COMC_INVENTORY_DIR` to the absolute private `data_dir` from the browser service configuration. Both must run as the same Ubuntu user. This shares the browser service’s default inventory database. If the browser service uses an explicitly configured read-only `hockey_inventory_database`, the native writer uses its separate capture store.
 

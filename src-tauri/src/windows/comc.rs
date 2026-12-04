@@ -14,7 +14,10 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use webkit2gtk::{glib, HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+use webkit2gtk::{
+    glib, HardwareAccelerationPolicy, NetworkError, SettingsExt, URIResponseExt, WebResourceExt,
+    WebViewExt,
+};
 
 const COMC_HOME: &str = "https://www.comc.com/";
 const WATCH_URL: &str = "https://www.comc.com/Cards/Hockey,sr,_RC_SN";
@@ -158,18 +161,22 @@ impl WindowManager {
             .focused(false)
             .skip_taskbar(true)
             .on_navigation(move |url| navigation.allow(url))
-            .on_page_load(move |window, load| {
-                if load.event() == PageLoadEvent::Finished {
-                    finished.capture(window, load.url());
-                }
-            })
+            .on_page_load(move |window, load| finished.capture(window, load.url(), load.event()))
             .build()
             .map_err(|_| "Could not open the COMC background window.")?;
-        let crashed = pending.clone();
+        let monitor = pending.clone();
         window
             .with_webview(move |view| {
-                view.inner().connect_web_process_terminated(move |_, _| {
+                let page = view.inner();
+                let crashed = monitor.clone();
+                page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
+                });
+                page.connect_load_failed(move |_, _, uri, error| {
+                    if !error.matches(NetworkError::Cancelled) {
+                        monitor.load_failed(uri);
+                    }
+                    false
                 });
             })
             .map_err(|_| "Could not monitor the COMC background window.")?;
@@ -286,8 +293,9 @@ fn comc_site(url: &Url) -> bool {
     allowed_sign_in(url) && url.host_str() == Some("www.comc.com")
 }
 
-fn sign_in_host(url: &Url) -> bool {
-    allowed_sign_in(url) && url.host_str() == Some("signin.comc.com")
+fn sign_in_page(url: &Url) -> bool {
+    allowed_sign_in(url)
+        && (url.host_str() == Some("signin.comc.com") || url.path() == "/Account/Login")
 }
 
 impl ComcWatchBrowser {
@@ -346,11 +354,20 @@ impl ComcWatchBrowser {
         let result = navigate_comc_view(&self.window, url.as_str())
             .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
-                receive.recv_timeout(timeout).map_err(|_| {
-                    ComcPageError::unavailable(
-                        "COMC did not finish loading. Check your connection and try again.",
-                    )
-                })
+                let load_timeout = timeout.min(PAGE_TIMEOUT);
+                receive
+                    .recv_timeout(load_timeout)
+                    .or_else(|error| {
+                        if error == mpsc::RecvTimeoutError::Timeout
+                            && load_timeout < timeout
+                            && self.pending.is_evaluating()
+                        {
+                            receive.recv_timeout(timeout - load_timeout)
+                        } else {
+                            Err(error)
+                        }
+                    })
+                    .map_err(|_| self.pending.timeout(kind))
             });
         if let Ok(mut pending) = self.pending.0.lock() {
             pending.take();
@@ -361,7 +378,7 @@ impl ComcWatchBrowser {
 
 impl PendingPage {
     fn allow(&self, url: &Url) -> bool {
-        if url.as_str() == "about:blank" || sign_in_host(url) {
+        if url.as_str() == "about:blank" || sign_in_page(url) {
             return true;
         }
         // WebKit's navigation policy can also see frame navigations. Reject unfamiliar
@@ -382,14 +399,55 @@ impl PendingPage {
         }
     }
 
-    fn capture(&self, window: WebviewWindow, url: &Url) {
+    fn load_failed(&self, uri: &str) {
+        if let Ok(pending) = self.0.lock() {
+            if let Some(request) = pending.as_ref() {
+                if matches!(request.kind, CaptureKind::Inventory) && request.url.as_str() == uri {
+                    let _ = request.send.try_send(Err(ComcPageError::unavailable(
+                        "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
+                    )));
+                }
+            }
+        }
+    }
+
+    fn is_evaluating(&self) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.as_ref().is_some_and(|request| request.evaluating))
+    }
+
+    fn timeout(&self, kind: CaptureKind) -> ComcPageError {
+        let message = match kind {
+            CaptureKind::Inventory if self.is_evaluating() => {
+                "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again."
+            }
+            CaptureKind::Inventory => {
+                "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
+            }
+            CaptureKind::Watch(_) => "COMC did not finish loading. Check your connection and try again.",
+        };
+        ComcPageError::unavailable(message)
+    }
+
+    fn capture(&self, window: WebviewWindow, url: &Url, event: PageLoadEvent) {
         let Ok(mut pending) = self.0.lock() else {
             return;
         };
         let Some(request) = pending.as_mut() else {
             return;
         };
-        if sign_in_host(url) {
+        let capture_event = match request.kind {
+            // Start reading Inventory Manager when its main document commits. Images and
+            // other resources can hold up the finished event after the form is ready.
+            CaptureKind::Inventory => PageLoadEvent::Started,
+            CaptureKind::Watch(_) => PageLoadEvent::Finished,
+        };
+        if event != capture_event {
+            return;
+        }
+        if sign_in_page(url) {
             let _ = request.send.try_send(Err(ComcPageError::NeedsSignIn));
             return;
         }
@@ -410,6 +468,19 @@ impl PendingPage {
                         "COMC changed the active page.",
                     )));
                     return;
+                }
+                if matches!(kind, CaptureKind::Inventory) {
+                    if let Some(status) = webview
+                        .main_resource()
+                        .and_then(|resource| resource.response())
+                        .map(|response| response.status_code())
+                        .filter(|status| *status >= 400)
+                    {
+                        let _ = send.try_send(Err(ComcPageError::Unavailable(format!(
+                            "COMC Inventory Manager returned HTTP {status}. Try reconnecting to COMC."
+                        ))));
+                        return;
+                    }
                 }
                 let handle_result = move |result: Result<javascriptcore::Value, glib::Error>| {
                     let maximum = match kind {
@@ -461,7 +532,12 @@ impl PendingPage {
                             .rsplit_once("\nexport ")
                             .unwrap_or_default();
                         let script = format!(
-                            "{parser}\nreturn await collectComcInventory(document, false);"
+                            "{parser}\n\
+                             if (document.readyState === 'loading') {{\n\
+                               await new Promise(resolve => document.addEventListener(\n\
+                                 'DOMContentLoaded', resolve, {{ once: true }}));\n\
+                             }}\n\
+                             return await collectComcInventory(document, false);"
                         );
                         webview.call_async_javascript_function(
                             &script,

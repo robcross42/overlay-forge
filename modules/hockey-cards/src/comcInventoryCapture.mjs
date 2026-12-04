@@ -1,8 +1,9 @@
 const origin = "https://www.comc.com";
 const inventoryManagerUrl = origin + "/Manage/Inventory";
 const formPrefix = "ctl00_ContentPlaceHolder1_";
+const fieldPrefix = "ctl00$ContentPlaceHolder1$";
 const pageLink =
-  /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvInventory','Page\$(\d+)'\);?$/;
+  /^javascript:\s*__doPostBack\(\s*'ctl00\$ContentPlaceHolder1\$gvInventory'\s*,\s*'Page\$(\d+|First|Prev|Next|Last)'\s*\)\s*;?$/;
 const statuses = {
   "For Sale": "forSale",
   "Not For Sale": "notForSale",
@@ -68,14 +69,20 @@ function parseInventoryPage(html) {
   const links = [...grid.querySelectorAll("a[href]")].map(
     (a) => a.getAttribute("href")?.trim() ?? "",
   );
-  const pager = links.filter((link) => link.includes("__doPostBack"));
+  const pager = [...grid.rows]
+    .filter((row) => row.classList.contains("listPageLinks"))
+    .flatMap((row) => [...row.querySelectorAll("a[href]")])
+    .map((link) => link.getAttribute("href")?.trim() ?? "")
+    .filter((link) => link.includes("__doPostBack"));
   const targets = pager.map((link) => pageLink.exec(link)?.[1]);
-  const hasMore = targets.some((target) => Number(target) > page);
   if (targets.some((target) => target === undefined)) {
     throw new Error(
       "COMC pagination changed. This capture could not be verified.",
     );
   }
+  const hasMore = targets.some((target) => Number(target) > page || target === "Next" || target === "Last");
+  const nextTarget = targets.includes(String(page + 1)) ? String(page + 1)
+    : targets.find((target) => target === "Next");
   const ownedIds = new Set(links.flatMap((href) => {
     const match = /^(?:https:\/\/www\.comc\.com)?\/item\/(\d{1,20})$/.exec(href);
     return match ? [match[1]] : [];
@@ -119,14 +126,14 @@ function parseInventoryPage(html) {
   return {
     captured: { page, hasMore, rows },
     context,
-    hasNextPage: targets.includes(String(page + 1)),
+    nextTarget,
+    pageSize,
   };
 }
 
 const pageLimit = 25;
-const fieldPrefix = "ctl00$ContentPlaceHolder1$";
 
-function nextPageBody(html, page) {
+function inventoryPostBody(html, target, argument) {
   const form = html.getElementById("aspnetForm");
   const fields = new URLSearchParams();
   const names = [
@@ -146,8 +153,8 @@ function nextPageBody(html, page) {
   if (!fields.get("__VIEWSTATE") || !fields.get("__EVENTVALIDATION")) {
     throw new Error("COMC did not return the form state needed for pagination.");
   }
-  fields.set("__EVENTTARGET", fieldPrefix + "gvInventory");
-  fields.set("__EVENTARGUMENT", "Page$" + page);
+  fields.set("__EVENTTARGET", fieldPrefix + target);
+  fields.set("__EVENTARGUMENT", argument);
   return fields;
 }
 
@@ -163,6 +170,7 @@ async function collectComcInventory(firstPage, allowPartial) {
 
     let body;
     let context;
+    let increasePageSize = !allowPartial;
     for (let page = 1; page <= pageLimit; page += 1) {
       let html = page === 1 ? firstPage : undefined;
       if (!html) {
@@ -182,6 +190,16 @@ async function collectComcInventory(firstPage, allowPartial) {
       if (!parsed || parsed.captured.page !== page) {
         throw new Error("Expected signed-in Inventory Manager page " + page + ".");
       }
+      // COMC's default page size can exceed the scan's page limit for larger inventories.
+      if (increasePageSize && parsed.captured.hasMore && Number(parsed.pageSize.value) < 100
+          && [...parsed.pageSize.options].some((option) => option.value === "100")) {
+        body = inventoryPostBody(html, "ddItems", "");
+        body.set(fieldPrefix + "ddItems", "100");
+        increasePageSize = false;
+        page -= 1;
+        continue;
+      }
+      increasePageSize = false;
       if (context !== undefined && context !== parsed.context) {
         throw new Error("The COMC account, sort, or page size changed during the read.");
       }
@@ -199,9 +217,9 @@ async function collectComcInventory(firstPage, allowPartial) {
         messages.push(ids.size + " unique items across " + pages.length + " pages.");
         return { messages, capture: { pages } };
       }
-      if (!parsed.hasNextPage) throw new Error("COMC did not provide the expected next page.");
+      if (!parsed.nextTarget) throw new Error("COMC did not provide the expected next page.");
       if (page < pageLimit) {
-        body = nextPageBody(html, page + 1);
+        body = inventoryPostBody(html, "gvInventory", "Page$" + parsed.nextTarget);
         await new Promise((resolve) => setTimeout(resolve, 700));
       }
     }
