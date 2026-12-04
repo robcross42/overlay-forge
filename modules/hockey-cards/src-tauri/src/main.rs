@@ -623,7 +623,7 @@ resale::resale_activity_history, resale::resale_history_candidates, resale::resa
             research::research_review, research::research_sold_import, research::research_scan,
             comc::comc_connect, comc::comc_scan, comc::comc_pause, comc::comc_settings,
             comc::comc_ingest, comc::comc_snapshot, comc::comc_watch, comc::comc_link,
-            comc::comc_research_import, comc::comc_product_history, comc::comc_open_product,
+            comc::comc_product_history, comc::comc_open_product,
             snapshot,
             save_position,
             import_preview,

@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.5 - 2026-12-04
+
+### 2026-12-04
+
+#### Removed
+
+- 00:30:20 EST - Remove legacy COMC popup importing and display. Recent Sales remains the COMC completed-sales workflow. (#64)
+
 ## 1.8.4 - 2026-12-04
 
 ### 2026-12-04

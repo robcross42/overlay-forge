@@ -45,17 +45,6 @@ type History = {
     copies: number | null;
     observed_at: string;
   }[];
-  research: {
-    captured_history_points?: number | null;
-    charts?: { field: string; values: (number | null)[] }[];
-    observed_at: string;
-    suggestions: { label: string; display_price: string }[];
-    history_summaries: {
-      condition: string;
-      for_sale: string;
-      sales_history_summary: string;
-    }[];
-  }[];
 };
 export function ComcWatchEditor({
   product,
@@ -245,9 +234,6 @@ export function ComcAdditions({ visible = true }: { visible?: boolean }) {
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState<ComcProduct>(),
     [history, setHistory] = useState<History>(),
-    [capture, setCapture] = useState(""),
-    [captureFile, setCaptureFile] = useState(false),
-    [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false);
   const changed = () => setRevision((v) => v + 1);
   useEffect(() => {
@@ -402,12 +388,7 @@ export function ComcAdditions({ visible = true }: { visible?: boolean }) {
                 <td>
                   <button
                     className="text-button"
-                    onClick={() => {
-                      setSelected(p);
-                      setConfirmed(false);
-                      setCapture("");
-                      setCaptureFile(false);
-                    }}
+                    onClick={() => setSelected(p)}
                   >
                     {p.title}
                   </button>
@@ -505,21 +486,11 @@ export function ComcAdditions({ visible = true }: { visible?: boolean }) {
       {selected && (
         <DetailDialog
           title={selected.title}
-          onClose={() => {
-            setSelected(undefined);
-            setCapture("");
-          }}
+          onClose={() => setSelected(undefined)}
         >
           <div className="compact-toolbar">
             <h2>{selected.title}</h2>
-            <button
-              onClick={() => {
-                setSelected(undefined);
-                setCapture("");
-              }}
-            >
-              Close
-            </button>
+            <button onClick={() => setSelected(undefined)}>Close</button>
           </div>
           <ComcWatchEditor
             key={`${selected.product_id}:${selected.condition}`}
@@ -534,137 +505,10 @@ export function ComcAdditions({ visible = true }: { visible?: boolean }) {
           />
           <div className="compact-toolbar">
             <button onClick={() => open(selected)}>
-              Open product / request prices manually
+              Open product on COMC
             </button>
           </div>
-          <small>
-            Opening a product pauses monitoring. Clicking Sales Data in COMC may
-            consume a history point. The app never requests it automatically.
-          </small>
-          <details>
-            <summary>Import suggested prices / history</summary>
-            <label>
-              COMC response JSON or HAR
-              <input
-                type="file"
-                accept=".json,.har,application/json"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  if (file.size > 32 * 1024 * 1024) {
-                    setError("Capture exceeds 32 MB.");
-                    return;
-                  }
-                  void file
-                    .text()
-                    .then((text) => {
-                      setCapture(text);
-                      setCaptureFile(true);
-                    })
-                    .catch((e) => setError(String(e)));
-                }}
-              />
-            </label>
-            <textarea
-              aria-label="Captured COMC JSON"
-              rows={5}
-              value={captureFile ? "" : capture}
-              disabled={captureFile}
-              onChange={(e) => setCapture(e.target.value)}
-              placeholder="Paste the pricing/history JSON response, or select its HAR file."
-            />
-            {captureFile && (
-              <div className="compact-toolbar">
-                <small>
-                  Capture file loaded; its contents are hidden and never saved
-                  wholesale.
-                </small>
-                <button
-                  onClick={() => {
-                    setCapture("");
-                    setCaptureFile(false);
-                  }}
-                >
-                  Clear file
-                </button>
-              </div>
-            )}
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-              />
-              I confirm this capture belongs to product {selected.product_id},
-              condition {selected.condition}. Use a capture of one card only.
-            </label>
-            <button
-              disabled={busy || !confirmed || !capture}
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  const count = await invoke<number>("comc_research_import", {
-                    product: selected.product_id,
-                    condition: selected.condition,
-                    text: capture,
-                    confirmed,
-                  });
-                  setCapture("");
-                  setCaptureFile(false);
-                  setConfirmed(false);
-                  setNotice(`Imported ${count} research responses.`);
-                  changed();
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Import response
-            </button>
-          </details>
-          {history?.research.map((r, i) => (
-            <details key={i} open={i === 0}>
-              <summary>Imported COMC research · {r.observed_at} UTC</summary>
-              {r.suggestions.map((s, i) => (
-                <p key={i}>
-                  {s.label}: {s.display_price}
-                </p>
-              ))}
-              {r.captured_history_points != null && (
-                <small>
-                  History points shown in this capture:{" "}
-                  {r.captured_history_points}
-                </small>
-              )}
-              {!!r.charts?.length && (
-                <details>
-                  <summary>Captured chart series</summary>
-                  {r.charts.map((chart, i) => (
-                    <p key={i}>
-                      {chart.field}:{" "}
-                      {chart.values
-                        .map((v) => (v == null ? "—" : String(v)))
-                        .join(" · ")}
-                    </p>
-                  ))}
-                  <small>
-                    Captured series order; calendar dates are not inferred.
-                  </small>
-                </details>
-              )}
-              {r.history_summaries.map((s, i) => (
-                <p key={i}>
-                  {s.condition}: {s.for_sale} · {s.sales_history_summary}
-                </p>
-              ))}
-              <small>
-                Summary maxima are not individual sold-price ranges.
-              </small>
-            </details>
-          ))}
+          <small>Opening a product pauses monitoring.</small>
           <details>
             <summary>Saved COMC price snapshots</summary>
             <table className="dense-table">
