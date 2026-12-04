@@ -43,7 +43,6 @@ fn main() {
             "comc_snapshot",
             "comc_watch",
             "comc_link",
-            "comc_research_import",
             "comc_product_history",
             "comc_open_product",
             "snapshot",

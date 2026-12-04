@@ -1,4 +1,6 @@
 use crate::{profiles::ProfileService, AppState};
+#[cfg(target_os = "linux")]
+use hockey_comc_inventory::sales::{CardReference, SalesObservation};
 use hockey_comc_inventory::{
     import::InventoryImport,
     market::{MarketPage, MarketQuery, MarketSnapshot, MarketStore},
@@ -7,6 +9,13 @@ use hockey_comc_inventory::{
 };
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, WebviewWindow};
+
+#[derive(serde::Serialize)]
+pub struct RecentSalesImport {
+    read: usize,
+    pages: usize,
+    added: usize,
+}
 
 struct InventoryRefresh {
     store: Inventory,
@@ -170,6 +179,7 @@ pub struct HockeyAvailability {
     market: bool,
     sales: bool,
     inventory_refresh: bool,
+    recent_sales: bool,
 }
 
 #[tauri::command]
@@ -186,7 +196,66 @@ pub fn hockey_saved_availability(
         market: window.try_state::<MarketStore>().is_some(),
         sales: window.try_state::<SalesHistory>().is_some(),
         inventory_refresh: window.try_state::<InventoryRefresh>().is_some(),
+        recent_sales: cfg!(target_os = "linux") && window.try_state::<SalesHistory>().is_some(),
     })
+}
+
+#[tauri::command]
+pub async fn hockey_read_recent_sales(
+    window: WebviewWindow,
+    session_id: String,
+    source_url: String,
+) -> Result<RecentSalesImport, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if window.label() != "main" {
+            return Err("Hockey Cards is available in the main app only.".into());
+        }
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            drop(ProfileService::require_admin(&state, &session_id)?);
+            let source_url = source_url.trim().to_owned();
+            CardReference::from_market_url(&source_url).map_err(|error| error.to_string())?;
+            let store = app
+                .try_state::<SalesHistory>()
+                .ok_or("Saved COMC sales are unavailable.")?;
+            let browser = state.windows.open_comc_watch(&app)?;
+            let capture = browser
+                .read_recent_sales(&source_url)
+                .map_err(|error| match error {
+                    crate::windows::ComcPageError::NeedsSignIn => {
+                        "Use Connect COMC to sign in, then read Recent Sales again.".into()
+                    }
+                    crate::windows::ComcPageError::Unavailable(message) => message,
+                })?;
+            let read = capture.sales.len();
+            let _profile = ProfileService::require_admin(&state, &session_id)?;
+            let added = if read == 0 {
+                0
+            } else {
+                store
+                    .save(SalesObservation {
+                        source_url,
+                        sales: capture.sales,
+                    })
+                    .map_err(|error| error.to_string())?
+                    .added
+            };
+            Ok(RecentSalesImport {
+                read,
+                pages: capture.pages,
+                added,
+            })
+        })
+        .await
+        .map_err(|_| "COMC Recent Sales was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, session_id, source_url);
+        Err("Native COMC Recent Sales is available on Ubuntu.".into())
+    }
 }
 
 async fn query_saved<T: Send + 'static>(

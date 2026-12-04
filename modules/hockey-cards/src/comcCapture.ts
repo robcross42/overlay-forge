@@ -1,8 +1,16 @@
 import {
+  nextSalesPageArgument,
+  parseRecentSalesPage,
+  salesPageArgument,
+  salesPageLimit,
+  salesPagerControl,
+  salesRowLimit,
+  selectedSalesPage,
+} from "./comcRecentSales.mjs";
+import {
   inventoryManagerUrl,
   parseComcHtml,
   parseInventoryPage,
-  visibleText,
   type InventoryCapture,
   type CapturedPage,
 } from "./comcInventoryCapture.mjs";
@@ -13,14 +21,6 @@ export { comcSalesUrl };
 import type { SaleRow } from "./ComcSalesHistory";
 
 const origin = "https://www.comc.com";
-const formPrefix = "ctl00_ContentPlaceHolder1_";
-const salesTableId = formPrefix + "gvItemsSold";
-export const salesPagerControl = "ctl00$ContentPlaceHolder1$gvItemsSold";
-export const salesPageLimit = 100;
-export const salesRowLimit = 2_000;
-const salesPageArgument = /^Page\$(?:[1-9]\d{0,2}|Next|Prev|First|Last)$/;
-const salesPostback = /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvItemsSold','([^']+)'\);?$/;
-
 export type InventoryCaptureResult = {
   pages: number;
   items: number;
@@ -127,95 +127,6 @@ export async function readInventoryCapture(
       "This HAR has no signed-in COMC Inventory Manager responses.",
     );
   return { pages: [...pages.values()].sort((a, b) => a.page - b.page) };
-}
-
-const months = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
-export function parseRecentSalesPage(html: DocumentFragment | Document) {
-  const table = html.getElementById(salesTableId);
-  if (!(table instanceof HTMLTableElement)) return null;
-  const currency = html
-    .querySelector('meta[itemprop="priceCurrency"]')
-    ?.getAttribute("content");
-  if (currency !== "USD")
-    throw new Error("The COMC card page does not confirm USD pricing.");
-  const [header, ...rows] = [...table.rows];
-  if (
-    visibleText(header?.cells[0] ?? table) !== "Date" ||
-    visibleText(header?.cells[3] ?? table) !== "Sale Price"
-  ) {
-    throw new Error("COMC changed the Recent Sales table layout.");
-  }
-  // The GridView can render a pager in a full-width table row.
-  const pager = rows.find(
-    (row) =>
-      row.cells.length === 1 &&
-      row.cells[0].colSpan >= header.cells.length &&
-      row.cells[0].querySelector("table, a[href]"),
-  );
-  const saleRows = rows.filter((row) => row !== pager);
-  const sales = saleRows.map((row): SaleRow => {
-    const date = /^(\w{3}) (\d{1,2}), (\d{4})$/.exec(
-      visibleText(row.cells[0] ?? row),
-    );
-    const money = /^\$(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/.exec(
-      visibleText(row.cells[3] ?? row),
-    );
-    const month = date ? months.indexOf(date[1]) + 1 : 0;
-    if (!date || !money || !month)
-      throw new Error("A Recent Sales row has an unsupported date or price.");
-    return {
-      soldOn: [
-        date[3],
-        String(month).padStart(2, "0"),
-        date[2].padStart(2, "0"),
-      ].join("-"),
-      priceCents: Number(money[1].replace(/,/g, "")) * 100 + Number(money[2]),
-      currency: "USD",
-      itemUid: null,
-    };
-  });
-  return { sales, pager };
-}
-
-export function selectedSalesPage(pager: Element): number {
-  const numbers = [...pager.querySelectorAll("[aria-current='page'], span, b, strong")]
-    .filter((node) => !node.closest("a"))
-    .map(visibleText)
-    .filter((text) => /^[1-9]\d{0,2}$/.test(text));
-  const pages = [...new Set(numbers)];
-  if (pages.length !== 1)
-    throw new Error("Could not verify the current COMC Recent Sales page.");
-  return Number(pages[0]);
-}
-
-export function nextSalesPageArgument(pager: Element, page: number): string | null {
-  const argumentsByLink = [...pager.querySelectorAll("a[href]")].map((link) => {
-    const argument = salesPostback.exec(link.getAttribute("href")?.trim() ?? "")?.[1];
-    return argument && salesPageArgument.test(argument) ? argument : undefined;
-  });
-  if (argumentsByLink.some((argument) => argument === undefined))
-    throw new Error("COMC returned an unfamiliar Recent Sales pager.");
-  const next = "Page$" + (page + 1);
-  if (argumentsByLink.includes(next)) return next;
-  if (argumentsByLink.includes("Page$Next")) return "Page$Next";
-  if (argumentsByLink.some((argument) =>
-    argument === "Page$Last" || Number(argument?.slice(5)) > page))
-    throw new Error("COMC did not provide the next consecutive Recent Sales page.");
-  return null;
 }
 
 function capturedSalesPostback(request: HarRequest): string | null {

@@ -20,6 +20,38 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.5 - 2026-12-04
+
+### 2026-12-04
+
+#### Removed
+
+- 00:30:20 EST - Remove legacy COMC popup importing and display. Recent Sales remains the COMC completed-sales workflow. (#64)
+
+## 1.8.4 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 00:19:12 EST - Release the administrator-session lock during the Recent Sales read and reacquire it before saving, following the inventory refresh workflow. (#64)
+
+## 1.8.3 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 00:14:43 EST - Open the COMC card in the desktop session before reading Recent Sales and distinguish card-page errors from numbered pager errors. (#64)
+
+## 1.8.2 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 00:01:37 EST - Read and save Recent Sales for one COMC Hockey card directly from the signed-in Ubuntu desktop app. (#64)
+
 ## 1.8.1 - 2026-12-03
 
 ### 2026-12-03
