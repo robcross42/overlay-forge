@@ -1,9 +1,18 @@
+import {
+  inventoryManagerUrl,
+  parseComcHtml,
+  parseInventoryPage,
+  visibleText,
+  type InventoryCapture,
+  type CapturedPage,
+} from "./comcInventoryCapture.mjs";
+export { inventoryManagerUrl, parseComcHtml, parseInventoryPage };
+export type { InventoryCapture };
 import { comcSalesUrl } from "./comcMarketParser.mjs";
 export { comcSalesUrl };
 import type { SaleRow } from "./ComcSalesHistory";
 
 const origin = "https://www.comc.com";
-export const inventoryManagerUrl = origin + "/Manage/Inventory";
 const formPrefix = "ctl00_ContentPlaceHolder1_";
 const salesTableId = formPrefix + "gvItemsSold";
 export const salesPagerControl = "ctl00$ContentPlaceHolder1$gvItemsSold";
@@ -11,25 +20,7 @@ export const salesPageLimit = 100;
 export const salesRowLimit = 2_000;
 const salesPageArgument = /^Page\$(?:[1-9]\d{0,2}|Next|Prev|First|Last)$/;
 const salesPostback = /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvItemsSold','([^']+)'\);?$/;
-const pageLink =
-  /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvInventory','Page\$(\d+)'\);?$/;
-const statuses = {
-  "For Sale": "forSale",
-  "Not For Sale": "notForSale",
-  "Ready to Ship": "readyToShip",
-  "Asking Price Not Set": "unpriced",
-} as const;
-type Status = (typeof statuses)[keyof typeof statuses];
 
-type CapturedItem = {
-  itemId: string;
-  title: string;
-  status: Status;
-  asking: string;
-  list: string;
-};
-type CapturedPage = { page: number; hasMore: boolean; rows: CapturedItem[] };
-export type InventoryCapture = { pages: CapturedPage[] };
 export type InventoryCaptureResult = {
   pages: number;
   items: number;
@@ -98,114 +89,6 @@ async function* comcPages(
         : content.text;
     yield { url, request, html: parseComcHtml(markup) };
   }
-}
-
-export function parseComcHtml(markup: string): DocumentFragment {
-  // A template keeps captured scripts, forms, and remote assets inert.
-  const template = document.createElement("template");
-  template.innerHTML = markup;
-  return template.content;
-}
-
-function visibleText(element: Element): string {
-  const copy = element.cloneNode(true) as Element;
-  copy.querySelectorAll("br").forEach((br) => br.replaceWith(" "));
-  copy.querySelectorAll("script, style").forEach((node) => node.remove());
-  return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
-}
-
-export function parseInventoryPage(html: DocumentFragment) {
-  const grid = html.getElementById(formPrefix + "gvInventory");
-  if (!(grid instanceof HTMLTableElement)) return null;
-  const account = html
-    .getElementById("userButton")
-    ?.textContent?.match(/Hello,\s*([^!]+)!/)?.[1]
-    ?.trim();
-  const filter = html.querySelector<HTMLSelectElement>(
-    "#" + formPrefix + "ddlPriceSettings",
-  );
-  const search = html.querySelector<HTMLInputElement>(
-    "#" + formPrefix + "txtFilterResults",
-  );
-  const order = html.querySelector<HTMLSelectElement>(
-    "#" + formPrefix + "ddlOrderBy",
-  );
-  const pageSize = html.querySelector<HTMLSelectElement>(
-    "#" + formPrefix + "ddItems",
-  );
-  const pageNumber = html.querySelector<HTMLInputElement>(
-    "#" + formPrefix + "txtGoTo",
-  );
-  if (
-    !account ||
-    !order?.value ||
-    !pageSize?.value ||
-    filter?.value !== "all" ||
-    search?.value !== "" ||
-    !grid.textContent?.includes("Asking Price") ||
-    !/^\d{1,5}$/.test(pageNumber?.value ?? "")
-  ) {
-    throw new Error(
-      "Capture signed-in Inventory Manager with All selected and the search box empty.",
-    );
-  }
-  if (/\b(?:CAD|EUR)\b|C\$|€/.test(visibleText(grid))) {
-    throw new Error("Capture inventory with US dollar pricing.");
-  }
-  const context = JSON.stringify([account, order.value, pageSize.value]);
-
-  const page = Number(pageNumber?.value);
-  const links = [...grid.querySelectorAll("a[href]")].map(
-    (a) => a.getAttribute("href")?.trim() ?? "",
-  );
-  const pager = links.filter((link) => link.includes("__doPostBack"));
-  const targets = pager.map((link) => pageLink.exec(link)?.[1]);
-  const hasMore = targets.some((target) => Number(target) > page);
-  if (targets.some((target) => target === undefined)) {
-    throw new Error(
-      "COMC pagination changed. This capture could not be verified.",
-    );
-  }
-  const rows = [
-    ...grid.querySelectorAll<HTMLInputElement>("input[id^='AP']"),
-  ].map((asking) => {
-    const itemId = /^AP(\d{1,20})$/.exec(asking.id)?.[1];
-    const row = [...grid.rows].find((row) => row.contains(asking));
-    if (!itemId || !row)
-      throw new Error("A captured item has no verifiable item UID.");
-    const list = row.querySelector<HTMLInputElement>("#LP" + itemId);
-    const statusNode = row.querySelector("#IS" + itemId);
-    const itemLink = [...row.querySelectorAll("a[href]")].some((link) => {
-      const href = link.getAttribute("href");
-      return href === "/item/" + itemId || href === origin + "/item/" + itemId;
-    });
-    const title =
-      row.cells[0] && visibleText(row.cells[0]).split("[wrong?]", 1)[0].trim();
-    const statusText = statusNode && visibleText(statusNode);
-    if (
-      !title ||
-      !itemLink ||
-      !list ||
-      !statusText ||
-      !Object.prototype.hasOwnProperty.call(statuses, statusText)
-    ) {
-      throw new Error(
-        "A captured item has an unsupported title, price, or status.",
-      );
-    }
-    return {
-      itemId,
-      title,
-      status: statuses[statusText as keyof typeof statuses],
-      asking: asking.value,
-      list: list.value,
-    };
-  });
-  return {
-    captured: { page, hasMore, rows },
-    context,
-    hasNextPage: targets.includes(String(page + 1)),
-  };
 }
 
 export async function readInventoryCapture(

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ComcInventory,
   type InventoryCaptureTransport,
+  type InventoryRefresh,
   type InventoryTransport,
 } from "./ComcInventory";
 import {
@@ -26,6 +27,7 @@ export function ComcWorkspace({
   refreshMarket,
   sales,
   importInventory,
+  refreshInventory,
   importSales,
   observedCard,
   research,
@@ -35,6 +37,7 @@ export function ComcWorkspace({
   refreshMarket?: MarketRefresh;
   sales?: SalesTransport;
   importInventory?: InventoryCaptureTransport;
+  refreshInventory?: InventoryRefresh;
   importSales?: SalesCaptureTransport;
   observedCard?: CardRequest;
   research?: ResearchTransport;
@@ -86,7 +89,7 @@ export function ComcWorkspace({
       </nav>
       <div className="comc-workspace-content comc-inventory" ref={content}>
         <div hidden={active !== "inventory"}>
-          <ComcInventory load={inventory} importCapture={importInventory} />
+          <ComcInventory load={inventory} importCapture={importInventory} refresh={refreshInventory} />
         </div>
         {(market || sales) && (
           <div hidden={active !== "market"}>

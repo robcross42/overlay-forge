@@ -1,6 +1,6 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
 use super::{WindowKind, WindowManager};
-use hockey_comc_inventory::market::MarketView;
+use hockey_comc_inventory::{import::InventoryCapture, market::MarketView};
 use javascriptcore::ValueExt;
 use serde::Deserialize;
 use std::{
@@ -14,11 +14,17 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use webkit2gtk::{glib, HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+use webkit2gtk::{
+    glib, HardwareAccelerationPolicy, NetworkError, SettingsExt, URIResponseExt, WebResourceExt,
+    WebViewExt,
+};
 
 const COMC_HOME: &str = "https://www.comc.com/";
 const WATCH_URL: &str = "https://www.comc.com/Cards/Hockey,sr,_RC_SN";
 const MARKET_PARSER: &str = include_str!("../../../modules/hockey-cards/src/comcMarketParser.mjs");
+const INVENTORY_MANAGER: &str = "https://www.comc.com/Manage/Inventory";
+const INVENTORY_PARSER: &str =
+    include_str!("../../../modules/hockey-cards/src/comcInventoryCapture.mjs");
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
@@ -40,7 +46,10 @@ impl ComcPageError {
 #[serde(rename_all = "camelCase", untagged)]
 enum PageResult {
     Capture {
-        capture: MarketView,
+        capture: Capture,
+    },
+    InventoryError {
+        messages: Vec<String>,
     },
     NeedsSignIn {
         #[serde(rename = "needsSignIn")]
@@ -51,14 +60,27 @@ enum PageResult {
     },
 }
 
-type PageReply = Result<MarketView, ComcPageError>;
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Capture {
+    Inventory(InventoryCapture),
+    Market(MarketView),
+}
+
+#[derive(Clone, Copy)]
+enum CaptureKind {
+    Watch(u8),
+    Inventory,
+}
+
+type PageReply = Result<Capture, ComcPageError>;
 
 #[derive(Clone, Default)]
 pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
 
 struct PageRequest {
     url: Url,
-    number: u8,
+    kind: CaptureKind,
     evaluating: bool,
     send: mpsc::SyncSender<PageReply>,
 }
@@ -139,18 +161,22 @@ impl WindowManager {
             .focused(false)
             .skip_taskbar(true)
             .on_navigation(move |url| navigation.allow(url))
-            .on_page_load(move |window, load| {
-                if load.event() == PageLoadEvent::Finished {
-                    finished.capture(window, load.url());
-                }
-            })
+            .on_page_load(move |window, load| finished.capture(window, load.url(), load.event()))
             .build()
             .map_err(|_| "Could not open the COMC background window.")?;
-        let crashed = pending.clone();
+        let monitor = pending.clone();
         window
             .with_webview(move |view| {
-                view.inner().connect_web_process_terminated(move |_, _| {
+                let page = view.inner();
+                let crashed = monitor.clone();
+                page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
+                });
+                page.connect_load_failed(move |_, _, uri, error| {
+                    if !error.matches(NetworkError::Cancelled) {
+                        monitor.load_failed(uri);
+                    }
+                    false
                 });
             })
             .map_err(|_| "Could not monitor the COMC background window.")?;
@@ -267,13 +293,14 @@ fn comc_site(url: &Url) -> bool {
     allowed_sign_in(url) && url.host_str() == Some("www.comc.com")
 }
 
-fn sign_in_host(url: &Url) -> bool {
-    allowed_sign_in(url) && url.host_str() == Some("signin.comc.com")
+fn sign_in_page(url: &Url) -> bool {
+    allowed_sign_in(url)
+        && (url.host_str() == Some("signin.comc.com") || url.path() == "/Account/Login")
 }
 
 impl ComcWatchBrowser {
     /// Must be called on the watch worker. WebKit callbacks run on the UI thread.
-    pub fn read_page(&self, number: u8) -> PageReply {
+    pub fn read_page(&self, number: u8) -> Result<MarketView, ComcPageError> {
         if !(1..=10).contains(&number) {
             return Err(ComcPageError::unavailable("Invalid COMC watch page."));
         }
@@ -282,8 +309,31 @@ impl ComcWatchBrowser {
         } else {
             format!("{WATCH_URL},p{number}")
         };
-        let url = Url::parse(&destination)
-            .map_err(|_| ComcPageError::unavailable("Invalid COMC watch page."))?;
+        match self.read(&destination, CaptureKind::Watch(number), PAGE_TIMEOUT)? {
+            Capture::Market(market) => Ok(market),
+            Capture::Inventory(_) => {
+                Err(ComcPageError::unavailable("Invalid COMC watch response."))
+            }
+        }
+    }
+
+    pub fn read_inventory(&self) -> Result<InventoryCapture, ComcPageError> {
+        // Allow the initial page load and the existing 90-second bounded inventory scan.
+        match self.read(
+            INVENTORY_MANAGER,
+            CaptureKind::Inventory,
+            Duration::from_secs(125),
+        )? {
+            Capture::Inventory(inventory) => Ok(inventory),
+            Capture::Market(_) => Err(ComcPageError::unavailable(
+                "Invalid COMC inventory response.",
+            )),
+        }
+    }
+
+    fn read(&self, destination: &str, kind: CaptureKind, timeout: Duration) -> PageReply {
+        let url = Url::parse(destination)
+            .map_err(|_| ComcPageError::unavailable("Invalid COMC page."))?;
         let (send, receive) = mpsc::sync_channel(1);
         {
             let mut pending = self
@@ -296,17 +346,28 @@ impl ComcWatchBrowser {
             }
             *pending = Some(PageRequest {
                 url: url.clone(),
-                number,
+                kind,
                 evaluating: false,
                 send,
             });
         }
         let result = navigate_comc_view(&self.window, url.as_str())
-            .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC watch page."))
+            .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
-                receive.recv_timeout(PAGE_TIMEOUT).map_err(|_| {
-                    ComcPageError::unavailable("COMC did not finish loading the watch page.")
-                })
+                let load_timeout = timeout.min(PAGE_TIMEOUT);
+                receive
+                    .recv_timeout(load_timeout)
+                    .or_else(|error| {
+                        if error == mpsc::RecvTimeoutError::Timeout
+                            && load_timeout < timeout
+                            && self.pending.is_evaluating()
+                        {
+                            receive.recv_timeout(timeout - load_timeout)
+                        } else {
+                            Err(error)
+                        }
+                    })
+                    .map_err(|_| self.pending.timeout(kind))
             });
         if let Ok(mut pending) = self.pending.0.lock() {
             pending.take();
@@ -317,7 +378,7 @@ impl ComcWatchBrowser {
 
 impl PendingPage {
     fn allow(&self, url: &Url) -> bool {
-        if url.as_str() == "about:blank" || sign_in_host(url) {
+        if url.as_str() == "about:blank" || sign_in_page(url) {
             return true;
         }
         // WebKit's navigation policy can also see frame navigations. Reject unfamiliar
@@ -332,20 +393,61 @@ impl PendingPage {
         if let Ok(pending) = self.0.lock() {
             if let Some(request) = pending.as_ref() {
                 let _ = request.send.try_send(Err(ComcPageError::unavailable(
-                    "The COMC browser stopped during the scan. Try Scan now again.",
+                    "The COMC browser stopped during the scan. Reconnect and try again.",
                 )));
             }
         }
     }
 
-    fn capture(&self, window: WebviewWindow, url: &Url) {
+    fn load_failed(&self, uri: &str) {
+        if let Ok(pending) = self.0.lock() {
+            if let Some(request) = pending.as_ref() {
+                if matches!(request.kind, CaptureKind::Inventory) && request.url.as_str() == uri {
+                    let _ = request.send.try_send(Err(ComcPageError::unavailable(
+                        "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
+                    )));
+                }
+            }
+        }
+    }
+
+    fn is_evaluating(&self) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.as_ref().is_some_and(|request| request.evaluating))
+    }
+
+    fn timeout(&self, kind: CaptureKind) -> ComcPageError {
+        let message = match kind {
+            CaptureKind::Inventory if self.is_evaluating() => {
+                "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again."
+            }
+            CaptureKind::Inventory => {
+                "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
+            }
+            CaptureKind::Watch(_) => "COMC did not finish loading. Check your connection and try again.",
+        };
+        ComcPageError::unavailable(message)
+    }
+
+    fn capture(&self, window: WebviewWindow, url: &Url, event: PageLoadEvent) {
         let Ok(mut pending) = self.0.lock() else {
             return;
         };
         let Some(request) = pending.as_mut() else {
             return;
         };
-        if sign_in_host(url) {
+        let capture_event = match request.kind {
+            // Start reading Inventory Manager when its main document commits. Images and
+            // other resources can hold up the finished event after the form is ready.
+            CaptureKind::Inventory => PageLoadEvent::Started,
+            CaptureKind::Watch(_) => PageLoadEvent::Finished,
+        };
+        if event != capture_event {
+            return;
+        }
+        if sign_in_page(url) {
             let _ = request.send.try_send(Err(ComcPageError::NeedsSignIn));
             return;
         }
@@ -354,7 +456,7 @@ impl PendingPage {
         }
         request.evaluating = true;
         let expected_url = request.url.clone();
-        let number = request.number;
+        let kind = request.kind;
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
         drop(pending);
@@ -363,45 +465,90 @@ impl PendingPage {
                 let webview = webview.inner();
                 if webview.uri().as_deref() != Some(expected_url.as_str()) {
                     let _ = send.try_send(Err(ComcPageError::unavailable(
-                        "COMC changed the active watch page.",
+                        "COMC changed the active page.",
                     )));
                     return;
                 }
-                let Some(script) = comc_script(&format!(
-                    "readRecentlyAddedWatch(document, location, {})",
-                    number
-                )) else {
-                    let _ = send.try_send(Err(ComcPageError::unavailable(
-                        "The COMC listing parser is unavailable.",
-                    )));
-                    return;
+                if matches!(kind, CaptureKind::Inventory) {
+                    if let Some(status) = webview
+                        .main_resource()
+                        .and_then(|resource| resource.response())
+                        .map(|response| response.status_code())
+                        .filter(|status| *status >= 400)
+                    {
+                        let _ = send.try_send(Err(ComcPageError::Unavailable(format!(
+                            "COMC Inventory Manager returned HTTP {status}. Try reconnecting to COMC."
+                        ))));
+                        return;
+                    }
+                }
+                let handle_result = move |result: Result<javascriptcore::Value, glib::Error>| {
+                    let maximum = match kind {
+                        CaptureKind::Watch(_) => 1024 * 1024,
+                        CaptureKind::Inventory => 24 * 1024 * 1024,
+                    };
+                    let response = result
+                        .ok()
+                        .and_then(|value| value.to_json(0))
+                        .filter(|json| json.len() <= maximum)
+                        .and_then(|json| serde_json::from_str::<PageResult>(&json).ok());
+                    let reply = match response {
+                        Some(PageResult::Capture { capture }) => Ok(capture),
+                        Some(PageResult::NeedsSignIn {
+                            needs_sign_in: true,
+                        }) => Err(ComcPageError::NeedsSignIn),
+                        Some(PageResult::Failed { error }) => {
+                            Err(ComcPageError::Unavailable(error))
+                        }
+                        Some(PageResult::InventoryError { messages }) => {
+                            Err(ComcPageError::Unavailable(
+                                messages
+                                    .last()
+                                    .cloned()
+                                    .unwrap_or_else(|| "COMC inventory refresh failed.".into()),
+                            ))
+                        }
+                        _ => Err(ComcPageError::unavailable(
+                            "Could not read the completed COMC page.",
+                        )),
+                    };
+                    let _ = send.try_send(reply);
                 };
-                webview.evaluate_javascript(
-                    &script,
-                    Some(COMC_SCRIPT_WORLD),
-                    None,
-                    None::<&webkit2gtk::gio::Cancellable>,
-                    move |result| {
-                        let response = result
-                            .ok()
-                            .and_then(|value| value.to_json(0))
-                            .filter(|json| json.len() <= 1024 * 1024)
-                            .and_then(|json| serde_json::from_str::<PageResult>(&json).ok());
-                        let reply = match response {
-                            Some(PageResult::Capture { capture }) => Ok(capture),
-                            Some(PageResult::NeedsSignIn {
-                                needs_sign_in: true,
-                            }) => Err(ComcPageError::NeedsSignIn),
-                            Some(PageResult::Failed { error }) => {
-                                Err(ComcPageError::Unavailable(error))
-                            }
-                            _ => Err(ComcPageError::unavailable(
-                                "Could not read the completed COMC watch page.",
-                            )),
-                        };
-                        let _ = send.try_send(reply);
-                    },
-                );
+                match kind {
+                    CaptureKind::Watch(number) => {
+                        let result = comc_script(&format!(
+                            "readRecentlyAddedWatch(document, location, {number})"
+                        ));
+                        webview.evaluate_javascript(
+                            result.as_deref().unwrap_or("null"),
+                            Some(COMC_SCRIPT_WORLD),
+                            None,
+                            None::<&webkit2gtk::gio::Cancellable>,
+                            handle_result,
+                        );
+                    }
+                    CaptureKind::Inventory => {
+                        let (parser, _) = INVENTORY_PARSER
+                            .rsplit_once("\nexport ")
+                            .unwrap_or_default();
+                        let script = format!(
+                            "{parser}\n\
+                             if (document.readyState === 'loading') {{\n\
+                               await new Promise(resolve => document.addEventListener(\n\
+                                 'DOMContentLoaded', resolve, {{ once: true }}));\n\
+                             }}\n\
+                             return await collectComcInventory(document, false);"
+                        );
+                        webview.call_async_javascript_function(
+                            &script,
+                            None,
+                            Some(COMC_SCRIPT_WORLD),
+                            None,
+                            None::<&webkit2gtk::gio::Cancellable>,
+                            handle_result,
+                        );
+                    }
+                }
             })
             .is_err()
         {

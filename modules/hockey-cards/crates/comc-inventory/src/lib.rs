@@ -72,7 +72,7 @@ impl Status {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Sort {
     #[default]
@@ -99,7 +99,7 @@ impl Sort {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct InventoryQuery {
     text: String,
@@ -137,6 +137,10 @@ pub struct InventoryPage {
 }
 
 impl InventoryPage {
+    pub fn has_complete_snapshot(&self) -> bool {
+        self.snapshot_id.is_some() && !self.partial
+    }
+
     fn empty() -> Self {
         Self {
             snapshot_id: None,

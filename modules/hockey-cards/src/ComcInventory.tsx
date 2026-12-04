@@ -75,17 +75,24 @@ export type InventoryCaptureTransport = (
   capture: InventoryCapture,
 ) => Promise<InventoryCaptureResult>;
 
+export type InventoryRefresh = () => Promise<InventoryCaptureResult>;
+
 export function ComcInventory({
   load,
   importCapture,
+  refresh,
 }: {
   load: InventoryTransport;
   importCapture?: InventoryCaptureTransport;
+  refresh?: InventoryRefresh;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
   const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState<InventoryPage>();
   const [error, setError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshStatus, setRefreshStatus] = useState("");
+  const [refreshError, setRefreshError] = useState("");
 
   useEffect(() => {
     let current = true;
@@ -130,9 +137,34 @@ export function ComcInventory({
     }
   }
 
+  async function refreshInventory() {
+    if (!refresh || refreshing) return;
+    setRefreshing(true);
+    setRefreshStatus("Reading COMC Inventory Manager…");
+    setRefreshError("");
+    try {
+      const result = await refresh();
+      apply(filters);
+      setRefreshStatus(`Saved ${result.items.toLocaleString()} cards across ${result.pages} page(s).`);
+    } catch (cause) {
+      setRefreshStatus("");
+      setRefreshError(typeof cause === "string" ? cause
+        : cause instanceof Error ? cause.message : "COMC inventory refresh could not finish.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   return (
     <section className="comc-inventory" aria-label="Saved COMC inventory">
       <h2>COMC inventory</h2>
+      {refresh && <div>
+        <button type="button" disabled={refreshing} onClick={() => void refreshInventory()}>
+          Refresh COMC inventory
+        </button>
+        {refreshStatus && <p role="status">{refreshStatus}</p>}
+        {refreshError && <p role="alert">{refreshError}</p>}
+      </div>}
       {importCapture && (
         <div>
           <a href={inventoryManagerUrl} target="_blank" rel="noreferrer">
