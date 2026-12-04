@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.4 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 00:19:12 EST - Release the administrator-session lock during the Recent Sales read and reacquire it before saving, following the inventory refresh workflow. (#64)
+
 ## 1.8.3 - 2026-12-04
 
 ### 2026-12-04

@@ -208,14 +208,19 @@ pub async fn hockey_read_recent_sales(
 ) -> Result<RecentSalesImport, String> {
     #[cfg(target_os = "linux")]
     {
-        query_saved(window, session_id.clone(), move |app| {
+        if window.label() != "main" {
+            return Err("Hockey Cards is available in the main app only.".into());
+        }
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            drop(ProfileService::require_admin(&state, &session_id)?);
             let source_url = source_url.trim().to_owned();
             CardReference::from_market_url(&source_url).map_err(|error| error.to_string())?;
             let store = app
                 .try_state::<SalesHistory>()
                 .ok_or("Saved COMC sales are unavailable.")?;
-            let state = app.state::<AppState>();
-            let browser = state.windows.open_comc_watch(app)?;
+            let browser = state.windows.open_comc_watch(&app)?;
             let capture = browser
                 .read_recent_sales(&source_url)
                 .map_err(|error| match error {
@@ -244,6 +249,7 @@ pub async fn hockey_read_recent_sales(
             })
         })
         .await
+        .map_err(|_| "COMC Recent Sales was interrupted.".to_owned())?
     }
     #[cfg(not(target_os = "linux"))]
     {
