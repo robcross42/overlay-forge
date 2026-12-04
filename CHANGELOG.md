@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.7 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 00:50:33 EST - Open COMC sign-in directly and optionally fill credentials saved in the Ubuntu desktop keyring. (#68)
+
 ## 1.8.6 - 2026-12-04
 
 ### 2026-12-04

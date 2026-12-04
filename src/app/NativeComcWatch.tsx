@@ -23,6 +23,7 @@ const statusIntervalMs = 2_000;
 const watchUpdated = "hockey-watch-updated";
 const comcConnected = "hockey-watch-comc-connected";
 const comcInterrupted = "hockey-watch-comc-interrupted";
+const comcPasswordFill = "hockey-comc-password-fill-status";
 
 export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevision }: {
   sessionId: string;
@@ -35,6 +36,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
   const [signedIn, setSignedIn] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [passwordNotice, setPasswordNotice] = useState("");
   const statusRequest = useRef(0);
   const transport = useMemo<ComcWatchTransport>(() => ({
     digest: () => invoke("hockey_watch_digest", { sessionId }),
@@ -77,6 +79,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         setSignedIn(false);
         setError("The embedded COMC sign-in window stopped. Open it again to check your connection.");
       }),
+      listen<string>(comcPasswordFill, ({ payload }) => setPasswordNotice(payload)),
     ];
     update();
     window.addEventListener("focus", update);
@@ -91,15 +94,26 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
     };
   }, [pollStatus, refresh, refreshRevision]);
 
-  async function run(action: "connect" | "scan" | "toggle") {
+  async function run(action: "connect" | "saved-login" | "remember" | "forget" | "scan" | "toggle") {
     if (!status || pending) return;
     setPending(true);
     setError("");
+    setPasswordNotice("");
     try {
       switch (action) {
         case "connect":
+        case "saved-login":
           setConnectionOpened(true);
-          await invoke("hockey_watch_connect", { sessionId });
+          await invoke("hockey_watch_connect", { sessionId, useSavedPassword: action === "saved-login" });
+          break;
+        case "remember":
+          if (await invoke<boolean>("hockey_comc_remember_password", { sessionId })) {
+            setPasswordNotice("COMC password saved in GNOME Keyring.");
+          }
+          break;
+        case "forget":
+          await invoke("hockey_comc_forget_password", { sessionId });
+          setPasswordNotice("Saved COMC password removed.");
           break;
         case "scan":
           await invoke("hockey_watch_scan", { sessionId });
@@ -112,7 +126,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
       }
       await refresh();
     } catch (cause) {
-      if (action === "connect") setConnectionOpened(false);
+      if (action === "connect" || action === "saved-login") setConnectionOpened(false);
       setError(typeof cause === "string" ? cause
         : cause instanceof Error ? cause.message : "Could not update the COMC watch.");
     } finally {
@@ -144,6 +158,15 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
           {status.enabled ? "Pause hourly watch" : "Enable hourly watch"}
         </button>
       </div>
+      <details>
+        <summary>Saved COMC sign-in</summary>
+        <div className="actions">
+          <button type="button" disabled={pending || running} onClick={() => void run("remember")}>Remember COMC password</button>
+          <button type="button" disabled={pending || running} onClick={() => void run("saved-login")}>Use saved COMC password</button>
+          <button type="button" disabled={pending} onClick={() => void run("forget")}>Forget COMC password</button>
+        </div>
+      </details>
+      {passwordNotice && <p role="status">{passwordNotice}</p>}
       {connectionOpened && <p>Sign in to COMC. Overlay Forge will bring you back after sign-in.</p>}
       <p role="status">{status.message ?? phaseLabel}</p>
       {running && <progress aria-label="COMC watch pages completed" value={status.scannedPages} max={watchPageCount} />}

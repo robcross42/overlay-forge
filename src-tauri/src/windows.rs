@@ -58,6 +58,8 @@ pub struct WindowManager {
     previous_foreground: Mutex<isize>,
     #[cfg(target_os = "linux")]
     comc_watch_pending: comc::PendingPage,
+    #[cfg(target_os = "linux")]
+    comc_login_pending: comc::PendingComcCredentials,
 }
 impl WindowManager {
     pub fn preload(&self, app: &AppHandle) -> Result<(), String> {
