@@ -176,7 +176,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         </div>
       </details>
       {passwordNotice && <p role="status">{passwordNotice}</p>}
-      {connectionOpened && <p>Sign in to COMC. Overlay Forge will bring you back after sign-in.</p>}
+      {connectionOpened && <p>Sign in to COMC. Overlay Forge will check the connection before bringing you back.</p>}
       <p role="status">{status.message ?? phaseLabel}</p>
       {running && <progress aria-label="COMC watch pages completed" value={status.scannedPages} max={watchPageCount} />}
       {status.lastScanAt && <p className="muted">Last completed scan{" "}

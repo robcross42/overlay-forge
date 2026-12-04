@@ -61,7 +61,7 @@ pub struct WindowManager {
     #[cfg(target_os = "linux")]
     comc_watch_pending: comc::PendingPage,
     #[cfg(target_os = "linux")]
-    comc_login_pending: comc::PendingComcCredentials,
+    comc_sign_in: comc::ComcSignInState,
 }
 impl WindowManager {
     pub fn preload(&self, app: &AppHandle) -> Result<(), String> {

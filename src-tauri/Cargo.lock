@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge"
-version = "1.8.10"
+version = "1.8.11"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2811,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-google-identity"
-version = "1.8.10"
+version = "1.8.11"
 dependencies = [
  "jsonwebtoken",
  "reqwest 0.12.28",

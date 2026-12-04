@@ -102,7 +102,22 @@ enum PageEvent {
 pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
 
 #[derive(Clone, Default)]
-pub(super) struct PendingComcCredentials(Arc<Mutex<Option<(String, ComcCredentials)>>>);
+pub(super) struct ComcSignInState(Arc<Mutex<ComcSignInAttempt>>);
+
+#[derive(Default)]
+struct ComcSignInAttempt {
+    revision: u64,
+    phase: SignInPhase,
+    credentials: Option<(String, ComcCredentials)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SignInPhase {
+    #[default]
+    Idle,
+    SigningIn,
+    Checking,
+}
 
 struct PageRequest {
     url: Url,
@@ -130,7 +145,7 @@ impl WindowManager {
             self.show(app, kind)?;
             window
         } else {
-            let login = self.comc_login_pending.clone();
+            let login = self.comc_sign_in.clone();
             let window = comc_builder(app, kind)?
                 .visible(true)
                 .focused(true)
@@ -145,7 +160,7 @@ impl WindowManager {
                 .on_page_load(move |window, load| {
                     if load.event() == PageLoadEvent::Finished {
                         if comc_site(load.url()) {
-                            check_sign_in(window, load.url().clone());
+                            login.check(window, load.url().clone());
                         } else if comc_identity_form(load.url()) {
                             login.fill(window, load.url().clone());
                         }
@@ -162,12 +177,7 @@ impl WindowManager {
                         let window = sign_in.clone();
                         glib::idle_add_local_once(move || {
                             if window.is_visible().unwrap_or(false) {
-                                return_to_main(&window, false);
-                                let _ = window.app_handle().emit_to(
-                                    WindowKind::Main.label(),
-                                    SIGN_IN_INTERRUPTED_EVENT,
-                                    (),
-                                );
+                                interrupt_sign_in(&window);
                             }
                         });
                     });
@@ -183,22 +193,20 @@ impl WindowManager {
             });
             window
         };
-        *self
-            .comc_login_pending
-            .0
-            .lock()
-            .map_err(|_| "The COMC sign-in is busy.")? = credentials;
-        let destination = if check_existing {
-            COMC_HOME
+        let (phase, destination) = if check_existing {
+            (SignInPhase::Checking, COMC_HOME)
         } else {
-            COMC_LOGIN
+            (SignInPhase::SigningIn, COMC_LOGIN)
         };
-        navigate_comc_view(&window, destination)
-            .map_err(|_| "Could not open the COMC sign-in page.".into())
+        self.comc_sign_in.begin(phase, credentials)?;
+        navigate_comc_view(&window, destination).map_err(|_| {
+            self.comc_sign_in.reset();
+            "Could not open the COMC sign-in page.".into()
+        })
     }
 
     pub fn close_comc_sign_in(&self, app: &AppHandle) -> Result<(), String> {
-        self.clear_pending_comc_password();
+        self.comc_sign_in.reset();
         let kind = WindowKind::ComcSignIn;
         if app.get_webview_window(kind.label()).is_some() {
             self.hide(app, kind)?;
@@ -207,8 +215,8 @@ impl WindowManager {
     }
 
     pub(crate) fn clear_pending_comc_password(&self) {
-        if let Ok(mut login) = self.comc_login_pending.0.lock() {
-            login.take();
+        if let Ok(mut login) = self.comc_sign_in.0.lock() {
+            login.credentials.take();
         }
     }
 
@@ -285,13 +293,79 @@ fn comc_verification(url: &Url) -> bool {
         && url.path().starts_with("/cdn-cgi/challenge-platform/")
 }
 
-impl PendingComcCredentials {
+impl ComcSignInState {
+    fn begin(
+        &self,
+        phase: SignInPhase,
+        credentials: Option<(String, ComcCredentials)>,
+    ) -> Result<(), String> {
+        let mut attempt = self.0.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        attempt.revision += 1;
+        attempt.phase = phase;
+        attempt.credentials = credentials;
+        Ok(())
+    }
+
+    fn reset(&self) {
+        if let Ok(mut attempt) = self.0.lock() {
+            attempt.revision += 1;
+            attempt.phase = SignInPhase::Idle;
+            attempt.credentials = None;
+        }
+    }
+
+    fn check(&self, window: WebviewWindow, url: Url) {
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let Ok(attempt) = self.0.lock() else {
+            return;
+        };
+        let (phase, revision) = (attempt.phase, attempt.revision);
+        drop(attempt);
+        if phase == SignInPhase::Idle {
+            return;
+        }
+        let login = self.clone();
+        check_sign_in(window, url, move |window| login.confirm(window, revision));
+    }
+
+    fn confirm(&self, window: &WebviewWindow, revision: u64) {
+        let Ok(mut attempt) = self.0.lock() else {
+            return;
+        };
+        if attempt.revision != revision {
+            return;
+        }
+        match attempt.phase {
+            SignInPhase::SigningIn => {
+                attempt.revision += 1;
+                attempt.phase = SignInPhase::Checking;
+                attempt.credentials = None;
+                drop(attempt);
+                eprintln!("comc-wire == sign-in accepted; checking session");
+                if navigate_comc_view(window, COMC_HOME).is_err() {
+                    interrupt_sign_in(window);
+                }
+            }
+            SignInPhase::Checking => {
+                drop(attempt);
+                eprintln!("comc-wire == signed-in session confirmed");
+                return_to_main(window, true);
+            }
+            SignInPhase::Idle => {}
+        }
+    }
+
     fn fill(&self, window: WebviewWindow, url: Url) {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Some((session, credentials)) =
-            self.0.lock().ok().and_then(|mut pending| pending.take())
+        let Some((session, credentials)) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.credentials.take())
         else {
             return;
         };
@@ -360,13 +434,14 @@ fn navigate_comc_view(window: &WebviewWindow, url: &str) -> tauri::Result<()> {
     })
 }
 
-fn check_sign_in(window: WebviewWindow, url: Url) {
+fn check_sign_in(
+    window: WebviewWindow,
+    url: Url,
+    confirmed: impl FnOnce(&WebviewWindow) + Send + 'static,
+) {
     let Some(script) = comc_script("isComcSignedIn(document, location)") else {
         return;
     };
-    if !window.is_visible().unwrap_or(false) {
-        return;
-    }
     let sign_in = window.clone();
     let _ = window.with_webview(move |view| {
         let page = view.inner();
@@ -383,13 +458,20 @@ fn check_sign_in(window: WebviewWindow, url: Url) {
                 if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
                     glib::idle_add_local_once(move || {
                         if current_page.uri().as_deref() == Some(url.as_str()) {
-                            return_to_main(&sign_in, true);
+                            confirmed(&sign_in);
                         }
                     });
                 }
             },
         );
     });
+}
+
+fn interrupt_sign_in(window: &WebviewWindow) {
+    return_to_main(window, false);
+    let _ = window
+        .app_handle()
+        .emit_to(WindowKind::Main.label(), SIGN_IN_INTERRUPTED_EVENT, ());
 }
 
 fn return_to_main(window: &WebviewWindow, connected: bool) {
