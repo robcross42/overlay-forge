@@ -39,6 +39,9 @@ impl HostDatabase {
             CREATE TABLE IF NOT EXISTS obj_host_google_client (
                 id INTEGER PRIMARY KEY CHECK(id=1), protected_config BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS obj_host_google_session (
+                id INTEGER PRIMARY KEY CHECK(id=1), protected_session BLOB NOT NULL
+            );
         "#)?;
         overlay_forge_projects::repository::ProjectRepository::initialize(&connection)?;
         Ok(Self {
@@ -75,6 +78,24 @@ impl HostDatabase {
     pub fn save_google_client_config(&self, protected: &[u8]) -> rusqlite::Result<()> {
         self.connection()?.execute("INSERT INTO obj_host_google_client(id,protected_config) VALUES(1,?1)
             ON CONFLICT(id) DO UPDATE SET protected_config=excluded.protected_config", params![protected])?;
+        Ok(())
+    }
+    pub fn google_session(&self) -> rusqlite::Result<Option<Vec<u8>>> {
+        self.connection()?.query_row(
+            "SELECT protected_session FROM obj_host_google_session WHERE id=1",
+            [], |row| row.get(0),
+        ).optional()
+    }
+    pub fn save_google_session(&self, protected: &[u8]) -> rusqlite::Result<()> {
+        self.connection()?.execute(
+            "INSERT INTO obj_host_google_session(id,protected_session) VALUES(1,?1)
+             ON CONFLICT(id) DO UPDATE SET protected_session=excluded.protected_session",
+            [protected],
+        )?;
+        Ok(())
+    }
+    pub fn forget_google_session(&self) -> rusqlite::Result<()> {
+        self.connection()?.execute("DELETE FROM obj_host_google_session WHERE id=1", [])?;
         Ok(())
     }
     #[cfg(test)]

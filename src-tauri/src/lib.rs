@@ -15,6 +15,7 @@ mod windows;
 mod browser_auth;
 mod google_oauth;
 mod google_client;
+mod google_session;
 mod profiles;
 mod projects;
 use commands::{launch_product, list_products, shutdown_app};
@@ -88,6 +89,7 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
             tray.build(app)?;
             state.windows.show(app.handle(),WindowKind::Main).map_err(std::io::Error::other)?;
+            profiles::ProfileService::restore_on_startup(app.handle());
             Ok(())
         })
         .on_window_event(|window,event| {
