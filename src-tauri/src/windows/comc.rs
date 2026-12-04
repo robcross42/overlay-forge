@@ -1,5 +1,5 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
-use super::{WindowKind, WindowManager};
+use super::{comc_trace, WindowKind, WindowManager};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
 use javascriptcore::ValueExt;
@@ -21,6 +21,7 @@ use webkit2gtk::{
 };
 use zeroize::Zeroizing;
 
+const COMC_HOME: &str = "https://www.comc.com/";
 const COMC_LOGIN: &str = "https://www.comc.com/Account/Login?ReturnURL=";
 const COMC_IDENTITY_PATH: &str =
     "/comcb2c.onmicrosoft.com/b2c_1a_signup_signin/oauth2/v2.0/authorize";
@@ -36,6 +37,8 @@ const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
+const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
 
 #[derive(Debug)]
 pub enum ComcPageError {
@@ -83,24 +86,46 @@ pub struct RecentSalesCapture {
 
 #[derive(Clone, Copy)]
 enum CaptureKind {
-    Watch(u8),
+    Watch { page: u8, manual: bool },
     Inventory,
     RecentSales,
 }
 
 type PageReply = Result<Capture, ComcPageError>;
 
+enum PageEvent {
+    Complete(PageReply),
+    Verification,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
 
 #[derive(Clone, Default)]
-pub(super) struct PendingComcCredentials(Arc<Mutex<Option<(String, ComcCredentials)>>>);
+pub(super) struct ComcSignInState(Arc<Mutex<ComcSignInAttempt>>);
+
+#[derive(Default)]
+struct ComcSignInAttempt {
+    revision: u64,
+    phase: SignInPhase,
+    credentials: Option<(String, ComcCredentials)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SignInPhase {
+    #[default]
+    Idle,
+    SigningIn,
+    Checking,
+}
 
 struct PageRequest {
     url: Url,
     kind: CaptureKind,
     evaluating: bool,
-    send: mpsc::SyncSender<PageReply>,
+    verifying: bool,
+    identity: Arc<()>,
+    send: mpsc::SyncSender<PageEvent>,
 }
 
 pub struct ComcWatchBrowser {
@@ -113,21 +138,29 @@ impl WindowManager {
         &self,
         app: &AppHandle,
         credentials: Option<(String, ComcCredentials)>,
+        check_existing: bool,
     ) -> Result<(), String> {
         let kind = WindowKind::ComcSignIn;
         let window = if let Some(window) = app.get_webview_window(kind.label()) {
             self.show(app, kind)?;
             window
         } else {
-            let login = self.comc_login_pending.clone();
+            let login = self.comc_sign_in.clone();
             let window = comc_builder(app, kind)?
                 .visible(true)
                 .focused(true)
-                .on_navigation(|url| url.as_str() == "about:blank" || allowed_sign_in(url))
+                .on_navigation(|url| {
+                    comc_trace::navigation(
+                        url,
+                        url.as_str() == "about:blank"
+                            || allowed_sign_in(url)
+                            || comc_verification(url),
+                    )
+                })
                 .on_page_load(move |window, load| {
                     if load.event() == PageLoadEvent::Finished {
                         if comc_site(load.url()) {
-                            check_sign_in(window, load.url().clone());
+                            login.check(window, load.url().clone());
                         } else if comc_identity_form(load.url()) {
                             login.fill(window, load.url().clone());
                         }
@@ -138,16 +171,13 @@ impl WindowManager {
             let sign_in = window.clone();
             window
                 .with_webview(move |view| {
-                    view.inner().connect_web_process_terminated(move |_, _| {
+                    let page = view.inner();
+                    comc_trace::attach(&page);
+                    page.connect_web_process_terminated(move |_, _| {
                         let window = sign_in.clone();
                         glib::idle_add_local_once(move || {
                             if window.is_visible().unwrap_or(false) {
-                                return_to_main(&window, false);
-                                let _ = window.app_handle().emit_to(
-                                    WindowKind::Main.label(),
-                                    SIGN_IN_INTERRUPTED_EVENT,
-                                    (),
-                                );
+                                interrupt_sign_in(&window);
                             }
                         });
                     });
@@ -163,17 +193,20 @@ impl WindowManager {
             });
             window
         };
-        *self
-            .comc_login_pending
-            .0
-            .lock()
-            .map_err(|_| "The COMC sign-in is busy.")? = credentials;
-        navigate_comc_view(&window, COMC_LOGIN)
-            .map_err(|_| "Could not open the COMC sign-in page.".into())
+        let (phase, destination) = if check_existing {
+            (SignInPhase::Checking, COMC_HOME)
+        } else {
+            (SignInPhase::SigningIn, COMC_LOGIN)
+        };
+        self.comc_sign_in.begin(phase, credentials)?;
+        navigate_comc_view(&window, destination).map_err(|_| {
+            self.comc_sign_in.reset();
+            "Could not open the COMC sign-in page.".into()
+        })
     }
 
     pub fn close_comc_sign_in(&self, app: &AppHandle) -> Result<(), String> {
-        self.clear_pending_comc_password();
+        self.comc_sign_in.reset();
         let kind = WindowKind::ComcSignIn;
         if app.get_webview_window(kind.label()).is_some() {
             self.hide(app, kind)?;
@@ -182,8 +215,8 @@ impl WindowManager {
     }
 
     pub(crate) fn clear_pending_comc_password(&self) {
-        if let Ok(mut login) = self.comc_login_pending.0.lock() {
-            login.take();
+        if let Ok(mut login) = self.comc_sign_in.0.lock() {
+            login.credentials.take();
         }
     }
 
@@ -199,7 +232,7 @@ impl WindowManager {
             .visible(false)
             .focused(false)
             .skip_taskbar(true)
-            .on_navigation(move |url| navigation.allow(url))
+            .on_navigation(move |url| comc_trace::navigation(url, navigation.allow(url)))
             .on_page_load(move |window, load| finished.capture(window, load.url(), load.event()))
             .build()
             .map_err(|_| "Could not open the COMC background window.")?;
@@ -207,6 +240,7 @@ impl WindowManager {
         window
             .with_webview(move |view| {
                 let page = view.inner();
+                comc_trace::attach(&page);
                 let crashed = monitor.clone();
                 page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
@@ -219,7 +253,28 @@ impl WindowManager {
                 });
             })
             .map_err(|_| "Could not monitor the COMC background window.")?;
+        let close = pending.clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                close.cancel_verification();
+            }
+        });
         Ok(ComcWatchBrowser { window, pending })
+    }
+
+    fn show_comc_verification(&self, app: &AppHandle) -> Result<(), String> {
+        self.show(app, WindowKind::ComcWatch)?;
+        eprintln!("comc-watch waiting for user verification");
+        let _ = app.emit_to(WindowKind::Main.label(), WATCH_VERIFICATION_EVENT, true);
+        Ok(())
+    }
+
+    fn close_comc_verification(&self, app: &AppHandle) {
+        if self.hide(app, WindowKind::ComcWatch).is_ok() {
+            let _ = self.show(app, WindowKind::Main);
+        }
+        let _ = app.emit_to(WindowKind::Main.label(), WATCH_VERIFICATION_EVENT, false);
     }
 }
 
@@ -229,13 +284,88 @@ fn comc_identity_form(url: &Url) -> bool {
         && url.path().eq_ignore_ascii_case(COMC_IDENTITY_PATH)
 }
 
-impl PendingComcCredentials {
+fn comc_verification(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("challenges.cloudflare.com")
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path().starts_with("/cdn-cgi/challenge-platform/")
+}
+
+impl ComcSignInState {
+    fn begin(
+        &self,
+        phase: SignInPhase,
+        credentials: Option<(String, ComcCredentials)>,
+    ) -> Result<(), String> {
+        let mut attempt = self.0.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        attempt.revision += 1;
+        attempt.phase = phase;
+        attempt.credentials = credentials;
+        Ok(())
+    }
+
+    fn reset(&self) {
+        if let Ok(mut attempt) = self.0.lock() {
+            attempt.revision += 1;
+            attempt.phase = SignInPhase::Idle;
+            attempt.credentials = None;
+        }
+    }
+
+    fn check(&self, window: WebviewWindow, url: Url) {
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let Ok(attempt) = self.0.lock() else {
+            return;
+        };
+        let (phase, revision) = (attempt.phase, attempt.revision);
+        drop(attempt);
+        if phase == SignInPhase::Idle {
+            return;
+        }
+        let login = self.clone();
+        check_sign_in(window, url, move |window| login.confirm(window, revision));
+    }
+
+    fn confirm(&self, window: &WebviewWindow, revision: u64) {
+        let Ok(mut attempt) = self.0.lock() else {
+            return;
+        };
+        if attempt.revision != revision {
+            return;
+        }
+        match attempt.phase {
+            SignInPhase::SigningIn => {
+                attempt.revision += 1;
+                attempt.phase = SignInPhase::Checking;
+                attempt.credentials = None;
+                drop(attempt);
+                eprintln!("comc-wire == sign-in accepted; checking session");
+                if navigate_comc_view(window, COMC_HOME).is_err() {
+                    interrupt_sign_in(window);
+                }
+            }
+            SignInPhase::Checking => {
+                drop(attempt);
+                eprintln!("comc-wire == signed-in session confirmed");
+                return_to_main(window, true);
+            }
+            SignInPhase::Idle => {}
+        }
+    }
+
     fn fill(&self, window: WebviewWindow, url: Url) {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Some((session, credentials)) =
-            self.0.lock().ok().and_then(|mut pending| pending.take())
+        let Some((session, credentials)) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.credentials.take())
         else {
             return;
         };
@@ -304,13 +434,14 @@ fn navigate_comc_view(window: &WebviewWindow, url: &str) -> tauri::Result<()> {
     })
 }
 
-fn check_sign_in(window: WebviewWindow, url: Url) {
+fn check_sign_in(
+    window: WebviewWindow,
+    url: Url,
+    confirmed: impl FnOnce(&WebviewWindow) + Send + 'static,
+) {
     let Some(script) = comc_script("isComcSignedIn(document, location)") else {
         return;
     };
-    if !window.is_visible().unwrap_or(false) {
-        return;
-    }
     let sign_in = window.clone();
     let _ = window.with_webview(move |view| {
         let page = view.inner();
@@ -327,13 +458,20 @@ fn check_sign_in(window: WebviewWindow, url: Url) {
                 if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
                     glib::idle_add_local_once(move || {
                         if current_page.uri().as_deref() == Some(url.as_str()) {
-                            return_to_main(&sign_in, true);
+                            confirmed(&sign_in);
                         }
                     });
                 }
             },
         );
     });
+}
+
+fn interrupt_sign_in(window: &WebviewWindow) {
+    return_to_main(window, false);
+    let _ = window
+        .app_handle()
+        .emit_to(WindowKind::Main.label(), SIGN_IN_INTERRUPTED_EVENT, ());
 }
 
 fn return_to_main(window: &WebviewWindow, connected: bool) {
@@ -440,7 +578,7 @@ fn sign_in_page(url: &Url) -> bool {
 
 impl ComcWatchBrowser {
     /// Must be called on the watch worker. WebKit callbacks run on the UI thread.
-    pub fn read_page(&self, number: u8) -> Result<MarketView, ComcPageError> {
+    pub fn read_page(&self, number: u8, manual: bool) -> Result<MarketView, ComcPageError> {
         if !(1..=10).contains(&number) {
             return Err(ComcPageError::unavailable("Invalid COMC watch page."));
         }
@@ -449,7 +587,14 @@ impl ComcWatchBrowser {
         } else {
             format!("{WATCH_URL},p{number}")
         };
-        match self.read(&destination, CaptureKind::Watch(number), PAGE_TIMEOUT)? {
+        match self.read(
+            &destination,
+            CaptureKind::Watch {
+                page: number,
+                manual,
+            },
+            PAGE_TIMEOUT,
+        )? {
             Capture::Market(market) => Ok(market),
             _ => Err(ComcPageError::unavailable("Invalid COMC watch response.")),
         }
@@ -481,7 +626,7 @@ impl ComcWatchBrowser {
     fn read(&self, destination: &str, kind: CaptureKind, timeout: Duration) -> PageReply {
         let url = Url::parse(destination)
             .map_err(|_| ComcPageError::unavailable("Invalid COMC page."))?;
-        let (send, receive) = mpsc::sync_channel(1);
+        let (send, receive) = mpsc::sync_channel(2);
         {
             let mut pending = self
                 .pending
@@ -495,6 +640,8 @@ impl ComcWatchBrowser {
                 url: url.clone(),
                 kind,
                 evaluating: false,
+                verifying: false,
+                identity: Arc::new(()),
                 send,
             });
         }
@@ -515,11 +662,31 @@ impl ComcWatchBrowser {
                         }
                     })
                     .map_err(|_| self.pending.timeout(&kind))
+                    .and_then(|event| match event {
+                        PageEvent::Complete(reply) => reply,
+                        PageEvent::Verification => match receive.recv_timeout(VERIFICATION_TIMEOUT)
+                        {
+                            Ok(PageEvent::Complete(reply)) => reply,
+                            _ => Err(ComcPageError::unavailable(
+                                "COMC verification did not finish. Run Scan now to try again.",
+                            )),
+                        },
+                    })
             });
-        if let Ok(mut pending) = self.pending.0.lock() {
-            pending.take();
+        let verifying = self
+            .pending
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.take())
+            .is_some_and(|request| request.verifying);
+        if verifying {
+            let app = self.window.app_handle();
+            app.state::<crate::AppState>()
+                .windows
+                .close_comc_verification(app);
         }
-        result?
+        result
     }
 }
 
@@ -530,18 +697,65 @@ impl PendingPage {
         }
         // WebKit's navigation policy can also see frame navigations. Reject unfamiliar
         // URLs here and classify failures using the completed top-level load only.
-        self.0
-            .lock()
-            .ok()
-            .is_some_and(|pending| pending.as_ref().is_some_and(|request| &request.url == url))
+        self.0.lock().ok().is_some_and(|pending| {
+            pending.as_ref().is_some_and(|request| {
+                &request.url == url
+                    || (matches!(request.kind, CaptureKind::Watch { manual: true, .. })
+                        && comc_verification(url))
+            })
+        })
+    }
+
+    fn cancel_verification(&self) {
+        if let Ok(pending) = self.0.lock() {
+            if let Some(request) = pending.as_ref().filter(|request| request.verifying) {
+                let _ =
+                    request
+                        .send
+                        .try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
+                            "COMC verification was closed. The scan was stopped.",
+                        ))));
+            }
+        }
+    }
+
+    fn show_verification(&self, app: &AppHandle, identity: &Arc<()>) {
+        let Ok(mut pending) = self.0.lock() else {
+            return;
+        };
+        let Some(request) = pending
+            .as_mut()
+            .filter(|request| Arc::ptr_eq(&request.identity, identity))
+        else {
+            return;
+        };
+        request.evaluating = false;
+        if request.verifying {
+            return;
+        }
+        request.verifying = true;
+        let send = request.send.clone();
+        drop(pending);
+        let event = match app
+            .state::<crate::AppState>()
+            .windows
+            .show_comc_verification(app)
+        {
+            Ok(()) => PageEvent::Verification,
+            Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(message))),
+        };
+        let _ = send.try_send(event);
     }
 
     fn interrupt(&self) {
         if let Ok(pending) = self.0.lock() {
             if let Some(request) = pending.as_ref() {
-                let _ = request.send.try_send(Err(ComcPageError::unavailable(
-                    "The COMC browser stopped during the scan. Reconnect and try again.",
-                )));
+                let _ =
+                    request
+                        .send
+                        .try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
+                            "The COMC browser stopped during the scan. Reconnect and try again.",
+                        ))));
             }
         }
     }
@@ -553,11 +767,11 @@ impl PendingPage {
                     let message = match request.kind {
                         CaptureKind::Inventory => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
-                        CaptureKind::Watch(_) => return,
+                        CaptureKind::Watch { .. } => "The COMC watch page could not load.",
                     };
-                    let _ = request
-                        .send
-                        .try_send(Err(ComcPageError::unavailable(message)));
+                    let _ = request.send.try_send(PageEvent::Complete(Err(
+                        ComcPageError::unavailable(message),
+                    )));
                 }
             }
         }
@@ -582,7 +796,7 @@ impl PendingPage {
                 "The COMC card opened, but reading Recent Sales timed out."
             }
             CaptureKind::RecentSales => "The COMC card page did not respond in time.",
-            CaptureKind::Watch(_) => "COMC did not finish loading. Check your connection and try again.",
+            CaptureKind::Watch { .. } => "COMC did not finish loading. Check your connection and try again.",
         };
         ComcPageError::unavailable(message)
     }
@@ -597,37 +811,61 @@ impl PendingPage {
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
             CaptureKind::Inventory | CaptureKind::RecentSales => PageLoadEvent::Started,
-            CaptureKind::Watch(_) => PageLoadEvent::Finished,
+            CaptureKind::Watch { .. } => PageLoadEvent::Finished,
         };
-        if event != capture_event {
+        let can_read = event == capture_event;
+        let manual_watch = matches!(request.kind, CaptureKind::Watch { manual: true, .. });
+        if !(can_read || manual_watch && event == PageLoadEvent::Started) {
             return;
         }
         if sign_in_page(url) {
-            let _ = request.send.try_send(Err(ComcPageError::NeedsSignIn));
+            let _ = request
+                .send
+                .try_send(PageEvent::Complete(Err(ComcPageError::NeedsSignIn)));
             return;
         }
         if &request.url != url || request.evaluating {
             return;
         }
-        request.evaluating = true;
+        request.evaluating = can_read;
         let expected_url = request.url.clone();
         let kind = request.kind;
+        let identity = request.identity.clone();
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
+        let pending_page = self.clone();
+        let app = window.app_handle().clone();
         drop(pending);
         if window
             .with_webview(move |webview| {
                 let webview = webview.inner();
                 if webview.uri().as_deref() != Some(expected_url.as_str()) {
-                    let _ = send.try_send(Err(ComcPageError::unavailable(
-                        "COMC changed the active page.",
-                    )));
+                    if can_read {
+                        let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
+                            "COMC changed the active page.",
+                        ))));
+                    }
                     return;
                 }
-                if !matches!(kind, CaptureKind::Watch(_)) {
-                    if let Some(status) = webview
-                        .main_resource()
-                        .and_then(|resource| resource.response())
+                let response = webview.main_resource().and_then(|resource| resource.response());
+                if response.as_ref().and_then(|response| response.http_headers())
+                    .and_then(|headers| headers.one("cf-mitigated"))
+                    .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
+                {
+                    if manual_watch {
+                        pending_page.show_verification(&app, &identity);
+                    } else {
+                        let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
+                            "COMC requires security verification. Use Connect COMC to complete it before trying again.",
+                        ))));
+                    }
+                    return;
+                }
+                if !can_read {
+                    return;
+                }
+                if !matches!(kind, CaptureKind::Watch { .. }) {
+                    if let Some(status) = response
                         .map(|response| response.status_code())
                         .filter(|status| *status >= 400)
                     {
@@ -635,9 +873,9 @@ impl PendingPage {
                             CaptureKind::Inventory => "Inventory Manager",
                             _ => "card page (initial GET)",
                         };
-                        let _ = send.try_send(Err(ComcPageError::Unavailable(format!(
+                        let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::Unavailable(format!(
                             "COMC {page} returned HTTP {status}."
-                        ))));
+                        )))));
                         return;
                     }
                 }
@@ -672,12 +910,12 @@ impl PendingPage {
                             "Could not read the completed COMC page.",
                         )),
                     };
-                    let _ = send.try_send(reply);
+                    let _ = send.try_send(PageEvent::Complete(reply));
                 };
                 match kind {
-                    CaptureKind::Watch(number) => {
+                    CaptureKind::Watch { page, .. } => {
                         let result = comc_script(&format!(
-                            "readRecentlyAddedWatch(document, location, {number})"
+                            "readRecentlyAddedWatch(document, location, {page})"
                         ));
                         webview.evaluate_javascript(
                             result.as_deref().unwrap_or("null"),
@@ -722,9 +960,9 @@ impl PendingPage {
             })
             .is_err()
         {
-            let _ = on_dispatch_error.try_send(Err(ComcPageError::unavailable(
+            let _ = on_dispatch_error.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
                 "The COMC browser is unavailable.",
-            )));
+            ))));
         }
     }
 }

@@ -20,6 +20,38 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.11 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 05:57:20 EST - Check the COMC homepage once after interactive desktop sign-in and keep verification in the same window. (#72)
+
+## 1.8.10 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 05:47:38 EST - Show COMC verification during a manual watch scan and resume the same page when verification completes. (#71)
+
+## 1.8.9 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 05:38:20 EST - Check the existing COMC session without starting sign-in again and surface provider verification on blocked background reads. (#69)
+
+## 1.8.8 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 05:26:16 EST - Log COMC desktop HTTP headers with redaction, navigation and TLS status, and TCP snapshots by default. (#69)
+
 ## 1.8.7 - 2026-12-04
 
 ### 2026-12-04
