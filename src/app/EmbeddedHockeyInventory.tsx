@@ -2,14 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import type { InventoryRefresh, InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
 import type { MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
-import type { SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
+import type { RecentSalesTransport, SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
 import { ComcWorkspace } from "../../modules/hockey-cards/src/ComcWorkspace";
 
+type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean };
+
 export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
-  const [available, setAvailable] = useState<{ market: boolean; sales: boolean; inventoryRefresh: boolean }>();
+  const [available, setAvailable] = useState<HockeyAvailability>();
   useEffect(() => {
     let active = true;
-    void invoke<{ market: boolean; sales: boolean; inventoryRefresh: boolean }>("hockey_saved_availability", { sessionId })
+    void invoke<HockeyAvailability>("hockey_saved_availability", { sessionId })
       .then(result => { if (active) setAvailable(result); }, () => undefined);
     return () => { active = false; };
   }, [sessionId]);
@@ -31,7 +33,12 @@ export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
     () => invoke("hockey_inventory_refresh", { sessionId }),
     [sessionId],
   );
+  const readRecentSales = useCallback<RecentSalesTransport>(
+    sourceUrl => invoke("hockey_read_recent_sales", { sessionId, sourceUrl }),
+    [sessionId],
+  );
   return <ComcWorkspace inventory={load} refreshInventory={available?.inventoryRefresh ? refresh : undefined}
     market={available?.market ? market : undefined}
-    sales={available?.sales ? sales : undefined} />;
+    sales={available?.sales ? sales : undefined}
+    readRecentSales={available?.recentSales ? readRecentSales : undefined} />;
 }

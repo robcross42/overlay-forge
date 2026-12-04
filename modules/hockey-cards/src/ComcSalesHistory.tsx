@@ -16,6 +16,9 @@ export type SalesPage = {
   sales: SaleRow[];
 };
 export type SalesTransport = (card: string | null) => Promise<SalesPage>;
+export type RecentSalesTransport = (
+  sourceUrl: string,
+) => Promise<{ read: number; pages: number; added: number }>;
 
 export type SalesCaptureTransport = (
   observation: SalesObservation,
@@ -24,15 +27,20 @@ export type SalesCaptureTransport = (
 export function ComcSalesHistory({
   sales,
   importSales,
+  readRecentSales,
   requestedCard,
 }: {
   sales: SalesTransport;
   importSales?: SalesCaptureTransport;
+  readRecentSales?: RecentSalesTransport;
   requestedCard?: { url: string };
 }) {
   const [history, setHistory] = useState<SalesPage>();
   const [salesError, setSalesError] = useState("");
   const [cardInput, setCardInput] = useState("");
+  const [reading, setReading] = useState(false);
+  const [readStatus, setReadStatus] = useState("");
+  const [readError, setReadError] = useState("");
   const [selection, setSelection] = useState<{ card: string | null }>({
     card: null,
   });
@@ -70,6 +78,27 @@ export function ComcSalesHistory({
     setSelection({ card });
   }
 
+  async function readCard() {
+    if (!readRecentSales || reading) return;
+    const card = cardInput.trim();
+    setReading(true);
+    setReadError("");
+    setReadStatus("Reading COMC Recent Sales…");
+    try {
+      const result = await readRecentSales(card);
+      showHistory(card);
+      setReadStatus(result.read
+        ? `Read ${result.read} sales across ${result.pages} page(s). Saved ${result.added} new sales.`
+        : "COMC displayed no Recent Sales for this card.");
+    } catch (error) {
+      setReadStatus("");
+      setReadError(typeof error === "string" ? error :
+        error instanceof Error ? error.message : "Could not read COMC Recent Sales.");
+    } finally {
+      setReading(false);
+    }
+  }
+
   return (
     <section className="panel" aria-label="Saved COMC sales history">
       <h2>Saved sales history</h2>
@@ -88,7 +117,15 @@ export function ComcSalesHistory({
           />
         </label>
         <button type="submit">Load saved sales</button>
+        {readRecentSales && (
+          <button type="button" disabled={reading || !cardInput.trim()}
+            onClick={() => void readCard()}>
+            Read Recent Sales
+          </button>
+        )}
       </form>
+      {readStatus && <p role="status">{readStatus}</p>}
+      {readError && <p role="alert">{readError}</p>}
       {importSales && (
         <div>
           <p>

@@ -29,7 +29,7 @@ impl CardReference {
         Self::from_market_url(input)
     }
 
-    pub(crate) fn from_market_url(input: &str) -> Result<Self, InventoryError> {
+    pub fn from_market_url(input: &str) -> Result<Self, InventoryError> {
         let invalid =
             InventoryError::Invalid("Enter a COMC Hockey market card URL or a numeric catalog ID.");
         if input.len() > 2048 {
@@ -134,8 +134,8 @@ impl SaleRow {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SalesObservation {
-    source_url: String,
-    sales: Vec<SaleRow>,
+    pub source_url: String,
+    pub sales: Vec<SaleRow>,
 }
 
 #[derive(Deserialize)]

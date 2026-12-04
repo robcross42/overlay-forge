@@ -12,6 +12,7 @@ import {
 } from "./ComcMarket";
 import {
   ComcSalesHistory,
+  type RecentSalesTransport,
   type SalesCaptureTransport,
   type SalesTransport,
 } from "./ComcSalesHistory";
@@ -29,6 +30,7 @@ export function ComcWorkspace({
   importInventory,
   refreshInventory,
   importSales,
+  readRecentSales,
   observedCard,
   research,
 }: {
@@ -39,6 +41,7 @@ export function ComcWorkspace({
   importInventory?: InventoryCaptureTransport;
   refreshInventory?: InventoryRefresh;
   importSales?: SalesCaptureTransport;
+  readRecentSales?: RecentSalesTransport;
   observedCard?: CardRequest;
   research?: ResearchTransport;
 }) {
@@ -110,6 +113,7 @@ export function ComcWorkspace({
             <ComcSalesHistory
               sales={sales}
               importSales={importSales}
+              readRecentSales={readRecentSales}
               requestedCard={requestedCard}
             />
           </div>

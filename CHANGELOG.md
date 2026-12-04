@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.2 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 00:01:37 EST - Read and save Recent Sales for one COMC Hockey card directly from the signed-in Ubuntu desktop app. (#64)
+
 ## 1.8.1 - 2026-12-03
 
 ### 2026-12-03

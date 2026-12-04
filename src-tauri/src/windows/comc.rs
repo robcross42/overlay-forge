@@ -1,6 +1,6 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
 use super::{WindowKind, WindowManager};
-use hockey_comc_inventory::{import::InventoryCapture, market::MarketView};
+use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
 use javascriptcore::ValueExt;
 use serde::Deserialize;
 use std::{
@@ -25,6 +25,8 @@ const MARKET_PARSER: &str = include_str!("../../../modules/hockey-cards/src/comc
 const INVENTORY_MANAGER: &str = "https://www.comc.com/Manage/Inventory";
 const INVENTORY_PARSER: &str =
     include_str!("../../../modules/hockey-cards/src/comcInventoryCapture.mjs");
+const RECENT_SALES_READER: &str =
+    include_str!("../../../modules/hockey-cards/src/comcRecentSales.mjs");
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
@@ -65,12 +67,20 @@ enum PageResult {
 enum Capture {
     Inventory(InventoryCapture),
     Market(MarketView),
+    RecentSales(RecentSalesCapture),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Deserialize)]
+pub struct RecentSalesCapture {
+    pub sales: Vec<SaleRow>,
+    pub pages: usize,
+}
+
+#[derive(Clone)]
 enum CaptureKind {
     Watch(u8),
     Inventory,
+    RecentSales(String),
 }
 
 type PageReply = Result<Capture, ComcPageError>;
@@ -247,6 +257,37 @@ fn comc_script(expression: &str) -> Option<String> {
     Some(format!("(() => {{ {parser}\nreturn {expression}; }})()"))
 }
 
+fn recent_sales_script(source: &str) -> String {
+    let (inventory, _) = INVENTORY_PARSER
+        .rsplit_once("\nexport ")
+        .unwrap_or_default();
+    let (_, reader) = RECENT_SALES_READER.split_once('\n').unwrap_or_default();
+    let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
+    let source = serde_json::to_string(source).expect("serializing a string cannot fail");
+    let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
+    format!(
+        "const {{parseComcHtml, visibleText}} = (() => {{
+            {inventory}
+            return {{parseComcHtml, visibleText}};
+        }})();
+        {reader}
+        if (document.readyState === 'loading') {{
+            await new Promise(resolve => document.addEventListener(
+                'DOMContentLoaded', resolve, {{ once: true }}));
+        }}
+        if (!({signed_in})) {{
+            return {{needsSignIn: true}};
+        }}
+        try {{
+            return {{capture: await readAllRecentSales(undefined, {source})}};
+        }} catch (error) {{
+            return {{error: error instanceof TypeError
+                ? 'The COMC card request failed or redirected. Check its URL and sign-in.'
+                : error.message}};
+        }}"
+    )
+}
+
 fn comc_builder(
     app: &AppHandle,
     kind: WindowKind,
@@ -311,9 +352,7 @@ impl ComcWatchBrowser {
         };
         match self.read(&destination, CaptureKind::Watch(number), PAGE_TIMEOUT)? {
             Capture::Market(market) => Ok(market),
-            Capture::Inventory(_) => {
-                Err(ComcPageError::unavailable("Invalid COMC watch response."))
-            }
+            _ => Err(ComcPageError::unavailable("Invalid COMC watch response.")),
         }
     }
 
@@ -325,8 +364,21 @@ impl ComcWatchBrowser {
             Duration::from_secs(125),
         )? {
             Capture::Inventory(inventory) => Ok(inventory),
-            Capture::Market(_) => Err(ComcPageError::unavailable(
+            _ => Err(ComcPageError::unavailable(
                 "Invalid COMC inventory response.",
+            )),
+        }
+    }
+
+    pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
+        match self.read(
+            COMC_HOME,
+            CaptureKind::RecentSales(source.to_owned()),
+            Duration::from_secs(185),
+        )? {
+            Capture::RecentSales(sales) => Ok(sales),
+            _ => Err(ComcPageError::unavailable(
+                "Invalid COMC Recent Sales response.",
             )),
         }
     }
@@ -346,7 +398,7 @@ impl ComcWatchBrowser {
             }
             *pending = Some(PageRequest {
                 url: url.clone(),
-                kind,
+                kind: kind.clone(),
                 evaluating: false,
                 send,
             });
@@ -367,7 +419,7 @@ impl ComcWatchBrowser {
                             Err(error)
                         }
                     })
-                    .map_err(|_| self.pending.timeout(kind))
+                    .map_err(|_| self.pending.timeout(&kind))
             });
         if let Ok(mut pending) = self.pending.0.lock() {
             pending.take();
@@ -402,10 +454,15 @@ impl PendingPage {
     fn load_failed(&self, uri: &str) {
         if let Ok(pending) = self.0.lock() {
             if let Some(request) = pending.as_ref() {
-                if matches!(request.kind, CaptureKind::Inventory) && request.url.as_str() == uri {
-                    let _ = request.send.try_send(Err(ComcPageError::unavailable(
-                        "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
-                    )));
+                if request.url.as_str() == uri {
+                    let message = match request.kind {
+                        CaptureKind::Inventory => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
+                        CaptureKind::RecentSales(_) => "The COMC session page could not load. Try reconnecting to COMC.",
+                        CaptureKind::Watch(_) => return,
+                    };
+                    let _ = request
+                        .send
+                        .try_send(Err(ComcPageError::unavailable(message)));
                 }
             }
         }
@@ -418,7 +475,7 @@ impl PendingPage {
             .is_some_and(|pending| pending.as_ref().is_some_and(|request| request.evaluating))
     }
 
-    fn timeout(&self, kind: CaptureKind) -> ComcPageError {
+    fn timeout(&self, kind: &CaptureKind) -> ComcPageError {
         let message = match kind {
             CaptureKind::Inventory if self.is_evaluating() => {
                 "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again."
@@ -426,6 +483,7 @@ impl PendingPage {
             CaptureKind::Inventory => {
                 "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
             }
+            CaptureKind::RecentSales(_) => "COMC Recent Sales did not respond in time. Try again.",
             CaptureKind::Watch(_) => "COMC did not finish loading. Check your connection and try again.",
         };
         ComcPageError::unavailable(message)
@@ -441,7 +499,7 @@ impl PendingPage {
         let capture_event = match request.kind {
             // Start reading Inventory Manager when its main document commits. Images and
             // other resources can hold up the finished event after the form is ready.
-            CaptureKind::Inventory => PageLoadEvent::Started,
+            CaptureKind::Inventory | CaptureKind::RecentSales(_) => PageLoadEvent::Started,
             CaptureKind::Watch(_) => PageLoadEvent::Finished,
         };
         if event != capture_event {
@@ -456,7 +514,7 @@ impl PendingPage {
         }
         request.evaluating = true;
         let expected_url = request.url.clone();
-        let kind = request.kind;
+        let kind = request.kind.clone();
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
         drop(pending);
@@ -469,24 +527,29 @@ impl PendingPage {
                     )));
                     return;
                 }
-                if matches!(kind, CaptureKind::Inventory) {
+                if !matches!(kind, CaptureKind::Watch(_)) {
                     if let Some(status) = webview
                         .main_resource()
                         .and_then(|resource| resource.response())
                         .map(|response| response.status_code())
                         .filter(|status| *status >= 400)
                     {
+                        let page = match kind {
+                            CaptureKind::Inventory => "Inventory Manager",
+                            _ => "session page",
+                        };
                         let _ = send.try_send(Err(ComcPageError::Unavailable(format!(
-                            "COMC Inventory Manager returned HTTP {status}. Try reconnecting to COMC."
+                            "COMC {page} returned HTTP {status}. Try reconnecting to COMC."
                         ))));
                         return;
                     }
                 }
+                let maximum = if matches!(kind, CaptureKind::Inventory) {
+                    24 * 1024 * 1024
+                } else {
+                    1024 * 1024
+                };
                 let handle_result = move |result: Result<javascriptcore::Value, glib::Error>| {
-                    let maximum = match kind {
-                        CaptureKind::Watch(_) => 1024 * 1024,
-                        CaptureKind::Inventory => 24 * 1024 * 1024,
-                    };
                     let response = result
                         .ok()
                         .and_then(|value| value.to_json(0))
@@ -541,6 +604,16 @@ impl PendingPage {
                         );
                         webview.call_async_javascript_function(
                             &script,
+                            None,
+                            Some(COMC_SCRIPT_WORLD),
+                            None,
+                            None::<&webkit2gtk::gio::Cancellable>,
+                            handle_result,
+                        );
+                    }
+                    CaptureKind::RecentSales(source) => {
+                        webview.call_async_javascript_function(
+                            &recent_sales_script(&source),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,
