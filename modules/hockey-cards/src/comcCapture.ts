@@ -6,6 +6,11 @@ const origin = "https://www.comc.com";
 export const inventoryManagerUrl = origin + "/Manage/Inventory";
 const formPrefix = "ctl00_ContentPlaceHolder1_";
 const salesTableId = formPrefix + "gvItemsSold";
+export const salesPagerControl = "ctl00$ContentPlaceHolder1$gvItemsSold";
+export const salesPageLimit = 100;
+export const salesRowLimit = 2_000;
+const salesPageArgument = /^Page\$(?:[1-9]\d{0,2}|Next|Prev|First|Last)$/;
+const salesPostback = /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvItemsSold','([^']+)'\);?$/;
 const pageLink =
   /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvInventory','Page\$(\d+)'\);?$/;
 const statuses = {
@@ -33,16 +38,22 @@ export type InventoryCaptureResult = {
 export type SalesObservation = { sourceUrl: string; sales: SaleRow[] };
 
 type HarEntry = {
-  request?: { url?: string; method?: string };
+  request?: HarRequest;
   response?: {
     status?: number;
     content?: { text?: string; encoding?: string };
   };
 };
 
+type HarRequest = {
+  url?: string;
+  method?: string;
+  postData?: { text?: string; params?: { name?: string; value?: string }[] };
+};
+
 async function* comcPages(
   file: File,
-  matches: (url: URL, method?: string) => boolean,
+  matches: (url: URL, request: HarRequest) => boolean,
 ) {
   if (file.size > 512 * 1024 * 1024) {
     throw new Error(
@@ -57,7 +68,8 @@ async function* comcPages(
     throw new Error("Select a valid HAR file exported from Brave.");
   }
   for (const entry of entries) {
-    const address = entry?.request?.url;
+    const request = entry?.request;
+    const address = request?.url;
     const content = entry?.response?.content;
     if (
       !address ||
@@ -75,7 +87,7 @@ async function* comcPages(
       url.origin !== origin ||
       url.username ||
       url.password ||
-      !matches(url, entry.request?.method)
+      !matches(url, request)
     )
       continue;
     const markup =
@@ -84,7 +96,7 @@ async function* comcPages(
             Uint8Array.from(atob(content.text), (c) => c.charCodeAt(0)),
           )
         : content.text;
-    yield { url, html: parseComcHtml(markup) };
+    yield { url, request, html: parseComcHtml(markup) };
   }
 }
 
@@ -203,7 +215,7 @@ export async function readInventoryCapture(
   let context: string | undefined;
   const entries = comcPages(
     file,
-    (url, method) =>
+    (url, { method }) =>
       url.origin + url.pathname === inventoryManagerUrl &&
       !url.search &&
       (method === "GET" || method === "POST"),
@@ -296,25 +308,88 @@ export function parseRecentSalesPage(html: DocumentFragment | Document) {
   return { sales, pager };
 }
 
+export function selectedSalesPage(pager: Element): number {
+  const numbers = [...pager.querySelectorAll("[aria-current='page'], span, b, strong")]
+    .filter((node) => !node.closest("a"))
+    .map(visibleText)
+    .filter((text) => /^[1-9]\d{0,2}$/.test(text));
+  const pages = [...new Set(numbers)];
+  if (pages.length !== 1)
+    throw new Error("Could not verify the current COMC Recent Sales page.");
+  return Number(pages[0]);
+}
+
+export function nextSalesPageArgument(pager: Element, page: number): string | null {
+  const argumentsByLink = [...pager.querySelectorAll("a[href]")].map((link) => {
+    const argument = salesPostback.exec(link.getAttribute("href")?.trim() ?? "")?.[1];
+    return argument && salesPageArgument.test(argument) ? argument : undefined;
+  });
+  if (argumentsByLink.some((argument) => argument === undefined))
+    throw new Error("COMC returned an unfamiliar Recent Sales pager.");
+  const next = "Page$" + (page + 1);
+  if (argumentsByLink.includes(next)) return next;
+  if (argumentsByLink.includes("Page$Next")) return "Page$Next";
+  if (argumentsByLink.some((argument) =>
+    argument === "Page$Last" || Number(argument?.slice(5)) > page))
+    throw new Error("COMC did not provide the next consecutive Recent Sales page.");
+  return null;
+}
+
+function capturedSalesPostback(request: HarRequest): string | null {
+  const parameters = new URLSearchParams(request.postData?.text ?? "");
+  if (!parameters.has("__EVENTTARGET") && Array.isArray(request.postData?.params)) {
+    for (const name of ["__EVENTTARGET", "__EVENTARGUMENT"]) {
+      const value = request.postData.params.find((param) => param?.name === name)?.value;
+      if (typeof value !== "string") continue;
+      try {
+        parameters.set(name, decodeURIComponent(value));
+      } catch {
+        return null;
+      }
+    }
+  }
+  const argument = parameters.get("__EVENTARGUMENT");
+  return parameters.get("__EVENTTARGET") === salesPagerControl
+    && argument && salesPageArgument.test(argument) ? argument : null;
+}
+
 export async function readSalesCapture(
   file: File,
 ): Promise<SalesObservation[]> {
-  const observations: SalesObservation[] = [];
-  const entries = comcPages(
-    file,
-    (url, method) => method === "GET" && comcSalesUrl(url) !== null,
+  const cards = new Map<string, { sourceUrl: string; pages: Map<number, SaleRow[]> }>();
+  const entries = comcPages(file, (url, request) =>
+    comcSalesUrl(url) !== null &&
+    (request.method === "GET" || (request.method === "POST" && capturedSalesPostback(request) !== null)),
   );
-  for await (const { url, html } of entries) {
+  for await (const { url, request, html } of entries) {
     const page = parseRecentSalesPage(html);
-    if (page?.sales.length)
-      observations.push({
-        sourceUrl: origin + url.pathname,
-        sales: page.sales,
-      });
+    if (!page?.sales.length) continue;
+    const number = page.pager ? selectedSalesPage(page.pager) : 1;
+    const requested = /^Page\$(\d+)$/.exec(capturedSalesPostback(request) ?? "");
+    if (number > salesPageLimit || (requested && Number(requested[1]) !== number))
+      throw new Error("COMC returned an unexpected Recent Sales page in the HAR.");
+
+    const catalogId = url.pathname.split("/")[6];
+    const card = cards.get(catalogId) ?? { sourceUrl: origin + url.pathname, pages: new Map() };
+    const previous = card.pages.get(number);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(page.sales))
+      throw new Error("A Recent Sales page changed during capture. Capture the pages again.");
+    card.pages.set(number, page.sales);
+    cards.set(catalogId, card);
   }
-  if (!observations.length)
-    throw new Error(
-      "This HAR has no completed Recent Sales rows from a COMC Hockey card.",
-    );
-  return observations;
+  if (!cards.size)
+    throw new Error("This HAR has no completed Recent Sales rows from a COMC Hockey card.");
+
+  return [...cards.values()].map(({ sourceUrl, pages }) => {
+    const sales: SaleRow[] = [];
+    for (let number = 1; number <= pages.size; number += 1) {
+      const rows = pages.get(number);
+      if (!rows)
+        throw new Error("The HAR is missing a Recent Sales page. Capture the pages in order starting with page 1.");
+      sales.push(...rows);
+      if (sales.length > salesRowLimit)
+        throw new Error("The Recent Sales table exceeds the 2,000-sale scan limit.");
+    }
+    return { sourceUrl, sales };
+  });
 }
