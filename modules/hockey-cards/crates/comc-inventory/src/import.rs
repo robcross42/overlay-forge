@@ -104,6 +104,21 @@ impl Inventory {
         &self,
         capture: InventoryCapture,
     ) -> Result<InventoryImport, InventoryError> {
+        self.save_capture(capture, false)
+    }
+
+    pub fn save_complete_capture(
+        &self,
+        capture: InventoryCapture,
+    ) -> Result<InventoryImport, InventoryError> {
+        self.save_capture(capture, true)
+    }
+
+    fn save_capture(
+        &self,
+        capture: InventoryCapture,
+        require_complete: bool,
+    ) -> Result<InventoryImport, InventoryError> {
         if !self.accepts_captures {
             return Err(InventoryError::Invalid(
                 "The configured inventory database is read-only.",
@@ -120,6 +135,11 @@ impl Inventory {
                 .iter()
                 .enumerate()
                 .any(|(i, page)| page.page as usize != i + 1);
+        if require_complete && partial {
+            return Err(InventoryError::Invalid(
+                "COMC did not return a complete inventory. The previous snapshot is still available.",
+            ));
+        }
         let report = InventoryImport {
             pages: capture.pages.len(),
             items: items.len(),

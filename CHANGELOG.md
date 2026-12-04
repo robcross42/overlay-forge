@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.0 - 2026-12-03
+
+### 2026-12-03
+
+#### Added
+
+- 22:53:47 EST - Refresh COMC inventory through the signed-in Ubuntu desktop app and save complete observations to the same format as the browser inventory. (#62)
+
 ## 1.7.1 - 2026-12-03
 
 ### 2026-12-03

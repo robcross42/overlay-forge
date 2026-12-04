@@ -126,6 +126,12 @@ Set `hockey_inventory_owner_email` to the owner's approved Google email to enabl
 
 From **Hockey Cards**, open COMC Inventory Manager and sign in on COMC. In Brave DevTools under **Network**, record each page with **All** selected, search empty, and the same sort and page size. Export a sanitized HAR and choose **Import inventory HAR**. A partial snapshot shows the cards it captured when no complete snapshot is saved. A complete snapshot takes priority.
 
+### Refresh inventory from the Ubuntu desktop app
+
+In native Overlay Forge, sign in as the administrator. Open **Hockey Cards**, use **Connect COMC**, and sign in on COMC if prompted. Open **Inventory** and choose **Refresh COMC inventory**. The app reads Inventory Manager through its existing COMC session and shows the count after a complete scan. It follows at most 25 verified pages. A failed read leaves the previous complete snapshot available. Use **All** with an empty Inventory Manager search.
+
+The desktop app saves to `comc-inventory/comc-browser-inventory.sqlite3` under its app-data directory. To reuse the browser service’s saved inventory, set `OVERLAY_FORGE_COMC_INVENTORY_DIR` to the absolute private `data_dir` from the browser service configuration. Both must run as the same Ubuntu user. This shares the browser service’s default inventory database. If the browser service uses an explicitly configured read-only `hockey_inventory_database`, the native writer uses its separate capture store.
+
 ### Read inventory directly from Brave
 
 Sign in to Overlay Forge at `http://127.0.0.1:3000`, then sign in to COMC and switch to a `www.comc.com` tab. In the optional **Overlay Forge COMC Read-only Probe** extension, choose **Read COMC inventory**, then choose **Save to Overlay Forge**. The first save asks for local browser permission. Saving continues in the background if the permission prompt closes the extension popup. Refresh Hockey Cards to load the saved snapshot. The extension reads the Inventory Manager pager in your existing COMC session and sends only validated inventory fields to the local importer. It stops on a repeated card, unexpected page, or after 25 pages. The scan result stays in browser session memory if the popup closes. Verified pages can be saved as partial when the scan stops early.
