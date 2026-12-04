@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.8 - 2026-12-04
+
+### 2026-12-04
+
+#### Added
+
+- 05:26:16 EST - Log COMC desktop HTTP headers with redaction, navigation and TLS status, and TCP snapshots by default. (#69)
+
 ## 1.8.7 - 2026-12-04
 
 ### 2026-12-04

@@ -5,6 +5,8 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "linux")]
 mod comc;
 #[cfg(target_os = "linux")]
+mod comc_trace;
+#[cfg(target_os = "linux")]
 pub use comc::ComcPageError;
 
 #[derive(Clone, Copy)]

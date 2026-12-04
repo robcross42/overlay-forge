@@ -1,5 +1,5 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
-use super::{WindowKind, WindowManager};
+use super::{comc_trace, WindowKind, WindowManager};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
 use javascriptcore::ValueExt;
@@ -123,7 +123,12 @@ impl WindowManager {
             let window = comc_builder(app, kind)?
                 .visible(true)
                 .focused(true)
-                .on_navigation(|url| url.as_str() == "about:blank" || allowed_sign_in(url))
+                .on_navigation(|url| {
+                    comc_trace::navigation(
+                        url,
+                        url.as_str() == "about:blank" || allowed_sign_in(url),
+                    )
+                })
                 .on_page_load(move |window, load| {
                     if load.event() == PageLoadEvent::Finished {
                         if comc_site(load.url()) {
@@ -138,7 +143,9 @@ impl WindowManager {
             let sign_in = window.clone();
             window
                 .with_webview(move |view| {
-                    view.inner().connect_web_process_terminated(move |_, _| {
+                    let page = view.inner();
+                    comc_trace::attach(&page);
+                    page.connect_web_process_terminated(move |_, _| {
                         let window = sign_in.clone();
                         glib::idle_add_local_once(move || {
                             if window.is_visible().unwrap_or(false) {
@@ -199,7 +206,7 @@ impl WindowManager {
             .visible(false)
             .focused(false)
             .skip_taskbar(true)
-            .on_navigation(move |url| navigation.allow(url))
+            .on_navigation(move |url| comc_trace::navigation(url, navigation.allow(url)))
             .on_page_load(move |window, load| finished.capture(window, load.url(), load.event()))
             .build()
             .map_err(|_| "Could not open the COMC background window.")?;
@@ -207,6 +214,7 @@ impl WindowManager {
         window
             .with_webview(move |view| {
                 let page = view.inner();
+                comc_trace::attach(&page);
                 let crashed = monitor.clone();
                 page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
