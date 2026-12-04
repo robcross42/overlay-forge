@@ -76,11 +76,11 @@ pub struct RecentSalesCapture {
     pub pages: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum CaptureKind {
     Watch(u8),
     Inventory,
-    RecentSales(String),
+    RecentSales,
 }
 
 type PageReply = Result<Capture, ComcPageError>;
@@ -279,10 +279,10 @@ fn recent_sales_script(source: &str) -> String {
             return {{needsSignIn: true}};
         }}
         try {{
-            return {{capture: await readAllRecentSales(undefined, {source})}};
+            return {{capture: await readAllRecentSales(document, {source})}};
         }} catch (error) {{
             return {{error: error instanceof TypeError
-                ? 'The COMC card request failed or redirected. Check its URL and sign-in.'
+                ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'
                 : error.message}};
         }}"
     )
@@ -371,11 +371,7 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read(
-            COMC_HOME,
-            CaptureKind::RecentSales(source.to_owned()),
-            Duration::from_secs(185),
-        )? {
+        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(185))? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",
@@ -398,7 +394,7 @@ impl ComcWatchBrowser {
             }
             *pending = Some(PageRequest {
                 url: url.clone(),
-                kind: kind.clone(),
+                kind,
                 evaluating: false,
                 send,
             });
@@ -457,7 +453,7 @@ impl PendingPage {
                 if request.url.as_str() == uri {
                     let message = match request.kind {
                         CaptureKind::Inventory => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
-                        CaptureKind::RecentSales(_) => "The COMC session page could not load. Try reconnecting to COMC.",
+                        CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch(_) => return,
                     };
                     let _ = request
@@ -483,7 +479,10 @@ impl PendingPage {
             CaptureKind::Inventory => {
                 "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
             }
-            CaptureKind::RecentSales(_) => "COMC Recent Sales did not respond in time. Try again.",
+            CaptureKind::RecentSales if self.is_evaluating() => {
+                "The COMC card opened, but reading Recent Sales timed out."
+            }
+            CaptureKind::RecentSales => "The COMC card page did not respond in time.",
             CaptureKind::Watch(_) => "COMC did not finish loading. Check your connection and try again.",
         };
         ComcPageError::unavailable(message)
@@ -497,9 +496,8 @@ impl PendingPage {
             return;
         };
         let capture_event = match request.kind {
-            // Start reading Inventory Manager when its main document commits. Images and
-            // other resources can hold up the finished event after the form is ready.
-            CaptureKind::Inventory | CaptureKind::RecentSales(_) => PageLoadEvent::Started,
+            // A committed document can be read before unrelated images finish loading.
+            CaptureKind::Inventory | CaptureKind::RecentSales => PageLoadEvent::Started,
             CaptureKind::Watch(_) => PageLoadEvent::Finished,
         };
         if event != capture_event {
@@ -514,7 +512,7 @@ impl PendingPage {
         }
         request.evaluating = true;
         let expected_url = request.url.clone();
-        let kind = request.kind.clone();
+        let kind = request.kind;
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
         drop(pending);
@@ -536,10 +534,10 @@ impl PendingPage {
                     {
                         let page = match kind {
                             CaptureKind::Inventory => "Inventory Manager",
-                            _ => "session page",
+                            _ => "card page (initial GET)",
                         };
                         let _ = send.try_send(Err(ComcPageError::Unavailable(format!(
-                            "COMC {page} returned HTTP {status}. Try reconnecting to COMC."
+                            "COMC {page} returned HTTP {status}."
                         ))));
                         return;
                     }
@@ -611,9 +609,9 @@ impl PendingPage {
                             handle_result,
                         );
                     }
-                    CaptureKind::RecentSales(source) => {
+                    CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
-                            &recent_sales_script(&source),
+                            &recent_sales_script(expected_url.as_str()),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,

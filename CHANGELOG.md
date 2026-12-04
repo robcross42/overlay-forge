@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.8.3 - 2026-12-04
+
+### 2026-12-04
+
+#### Fixed
+
+- 00:14:43 EST - Open the COMC card in the desktop session before reading Recent Sales and distinguish card-page errors from numbered pager errors. (#64)
+
 ## 1.8.2 - 2026-12-04
 
 ### 2026-12-04

@@ -134,9 +134,9 @@ function pageTurn(pager, sourceUrl, argument) {
 async function readAllRecentSales(initial, sourceUrl) {
   const signal = AbortSignal.timeout(150_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
-  async function load(url, request = {}) {
+  async function load(url, step, request = {}) {
     const response = await fetch(url, { ...options, ...request });
-    if (!response.ok) throw new Error("COMC returned HTTP " + response.status + " while reading Recent Sales.");
+    if (!response.ok) throw new Error("COMC returned HTTP " + response.status + " for " + step + ".");
     const html = parseComcHtml(await response.text());
     if (!html.querySelector('meta[itemprop="priceCurrency"]')) {
       throw new Error("COMC did not return a readable hockey card page.");
@@ -144,11 +144,11 @@ async function readAllRecentSales(initial, sourceUrl) {
     return parseRecentSalesPage(html);
   }
 
-  let currentPage = initial ? parseRecentSalesPage(initial) : await load(sourceUrl);
+  let currentPage = parseRecentSalesPage(initial);
   if (!currentPage) return { sales: [], pages: 0 };
   if (currentPage.pager && selectedSalesPage(currentPage.pager) !== 1) {
     // The toolbar action can start on a page the user previously paged to.
-    currentPage = await load(sourceUrl);
+    currentPage = await load(sourceUrl, "the COMC card page (GET)");
   }
 
   const sales = [];
@@ -163,7 +163,7 @@ async function readAllRecentSales(initial, sourceUrl) {
     if (page === salesPageLimit) break;
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
     await new Promise((resolve) => setTimeout(resolve, 500));
-    currentPage = await load(url, { method: "POST", body });
+    currentPage = await load(url, "Recent Sales page " + (page + 1) + " (POST)", { method: "POST", body });
   }
   throw new Error("COMC Recent Sales exceeds the 100-page scan limit.");
 }
