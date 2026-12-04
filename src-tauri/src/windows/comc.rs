@@ -1,5 +1,6 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
 use super::{WindowKind, WindowManager};
+use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
 use javascriptcore::ValueExt;
 use serde::Deserialize;
@@ -18,8 +19,12 @@ use webkit2gtk::{
     glib, HardwareAccelerationPolicy, NetworkError, SettingsExt, URIResponseExt, WebResourceExt,
     WebViewExt,
 };
+use zeroize::Zeroizing;
 
-const COMC_HOME: &str = "https://www.comc.com/";
+const COMC_LOGIN: &str = "https://www.comc.com/Account/Login?ReturnURL=";
+const COMC_IDENTITY_PATH: &str =
+    "/comcb2c.onmicrosoft.com/b2c_1a_signup_signin/oauth2/v2.0/authorize";
+const FILL_STATUS_EVENT: &str = "hockey-comc-password-fill-status";
 const WATCH_URL: &str = "https://www.comc.com/Cards/Hockey,sr,_RC_SN";
 const MARKET_PARSER: &str = include_str!("../../../modules/hockey-cards/src/comcMarketParser.mjs");
 const INVENTORY_MANAGER: &str = "https://www.comc.com/Manage/Inventory";
@@ -88,6 +93,9 @@ type PageReply = Result<Capture, ComcPageError>;
 #[derive(Clone, Default)]
 pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
 
+#[derive(Clone, Default)]
+pub(super) struct PendingComcCredentials(Arc<Mutex<Option<(String, ComcCredentials)>>>);
+
 struct PageRequest {
     url: Url,
     kind: CaptureKind,
@@ -101,19 +109,28 @@ pub struct ComcWatchBrowser {
 }
 
 impl WindowManager {
-    pub fn show_comc(&self, app: &AppHandle) -> Result<(), String> {
+    pub(crate) fn show_comc(
+        &self,
+        app: &AppHandle,
+        credentials: Option<(String, ComcCredentials)>,
+    ) -> Result<(), String> {
         let kind = WindowKind::ComcSignIn;
         let window = if let Some(window) = app.get_webview_window(kind.label()) {
             self.show(app, kind)?;
             window
         } else {
+            let login = self.comc_login_pending.clone();
             let window = comc_builder(app, kind)?
                 .visible(true)
                 .focused(true)
                 .on_navigation(|url| url.as_str() == "about:blank" || allowed_sign_in(url))
-                .on_page_load(|window, load| {
-                    if load.event() == PageLoadEvent::Finished && comc_site(load.url()) {
-                        check_sign_in(window, load.url().clone());
+                .on_page_load(move |window, load| {
+                    if load.event() == PageLoadEvent::Finished {
+                        if comc_site(load.url()) {
+                            check_sign_in(window, load.url().clone());
+                        } else if comc_identity_form(load.url()) {
+                            login.fill(window, load.url().clone());
+                        }
                     }
                 })
                 .build()
@@ -146,16 +163,28 @@ impl WindowManager {
             });
             window
         };
-        navigate_comc_view(&window, COMC_HOME)
+        *self
+            .comc_login_pending
+            .0
+            .lock()
+            .map_err(|_| "The COMC sign-in is busy.")? = credentials;
+        navigate_comc_view(&window, COMC_LOGIN)
             .map_err(|_| "Could not open the COMC sign-in page.".into())
     }
 
     pub fn close_comc_sign_in(&self, app: &AppHandle) -> Result<(), String> {
+        self.clear_pending_comc_password();
         let kind = WindowKind::ComcSignIn;
         if app.get_webview_window(kind.label()).is_some() {
             self.hide(app, kind)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn clear_pending_comc_password(&self) {
+        if let Ok(mut login) = self.comc_login_pending.0.lock() {
+            login.take();
+        }
     }
 
     pub fn open_comc_watch(&self, app: &AppHandle) -> Result<ComcWatchBrowser, String> {
@@ -191,6 +220,76 @@ impl WindowManager {
             })
             .map_err(|_| "Could not monitor the COMC background window.")?;
         Ok(ComcWatchBrowser { window, pending })
+    }
+}
+
+fn comc_identity_form(url: &Url) -> bool {
+    allowed_sign_in(url)
+        && url.host_str() == Some("signin.comc.com")
+        && url.path().eq_ignore_ascii_case(COMC_IDENTITY_PATH)
+}
+
+impl PendingComcCredentials {
+    fn fill(&self, window: WebviewWindow, url: Url) {
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let Some((session, credentials)) =
+            self.0.lock().ok().and_then(|mut pending| pending.take())
+        else {
+            return;
+        };
+        let Ok(values) = serde_json::to_string(&credentials).map(Zeroizing::new) else {
+            return;
+        };
+        let script = Zeroizing::new(format!(
+            "if (location.origin !== 'https://signin.comc.com' ||
+                location.pathname.toLowerCase() !== '{COMC_IDENTITY_PATH}') return false;
+             const saved = {values};
+             for (let attempt = 0; attempt < 20; attempt++) {{
+                 const password = document.querySelector('input[type=password]#password, input[type=password][name=password]');
+                 const form = password?.closest('form') ?? password?.closest('.localAccount');
+                 const username = form?.querySelector('input#signInName, input#logonIdentifier, input#email, input[type=email]');
+                 if (username && password && !username.disabled && !password.disabled
+                     && username.getClientRects().length && password.getClientRects().length) {{
+                     username.value = saved.username;
+                     password.value = saved.password;
+                     for (const field of [username, password]) {{
+                         field.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                         field.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                     }}
+                     return true;
+                 }}
+                 await new Promise(resolve => setTimeout(resolve, 250));
+             }}
+             return false;",
+            values = values.as_str(),
+        ));
+        let app = window.app_handle().clone();
+        let _ = window.with_webview(move |view| {
+            let page = view.inner();
+            let state = app.state::<crate::AppState>();
+            if page.uri().as_deref() != Some(url.as_str())
+                || ProfileService::require_admin(&state, &session).is_err()
+            {
+                return;
+            }
+            page.call_async_javascript_function(
+                &script,
+                None,
+                Some(COMC_SCRIPT_WORLD),
+                None,
+                None::<&webkit2gtk::gio::Cancellable>,
+                move |result| {
+                    let message = if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
+                        "COMC sign-in fields filled. Review and submit them in the COMC window."
+                    } else {
+                        "Could not fill the COMC sign-in fields. You can enter them in the COMC window."
+                    };
+                    let _ = app.emit_to(WindowKind::Main.label(), FILL_STATUS_EVENT, message);
+                },
+            );
+        });
     }
 }
 

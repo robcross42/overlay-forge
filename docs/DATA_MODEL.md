@@ -40,6 +40,8 @@ Host-only geometry and visibility keyed by `window_key`.
 
 ## `obj_host_google_client`
 
+Desktop sign-in can optionally remember one Google account. The `obj_host_google_session` singleton holds a platform-protected BLOB with the verified subject and OAuth refresh token. The desktop checks the renewed token against Google’s account endpoint and restores only the previously verified Google profile, with administrator access determined by the current subject binding. Explicit sign-out clears the remembered session. The Linux encryption key stays in Secret Service.
+
 The companion `obj_host_google_client` singleton holds a platform-protected Google Desktop application configuration BLOB, including its client secret and exact configured client ID. Native import uses the existing SecretStore and stable host protection identity. It stores no Google user access, refresh or ID tokens. Existing ChatGPT credentials and transcripts are unchanged.
 
 ## `obj_host_ai_connection`

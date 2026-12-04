@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge-google-identity"
-version = "1.8.5"
+version = "1.8.7"
 edition = "2021"
 publish = false
 

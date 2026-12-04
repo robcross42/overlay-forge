@@ -349,15 +349,96 @@ pub fn hockey_watch_status(window: WebviewWindow, session_id: String) -> Result<
 }
 
 #[tauri::command]
-pub fn hockey_watch_connect(window: WebviewWindow, session_id: String) -> Result<(), String> {
-    owner(&window, &session_id, |app| {
-        with_watch(app, |_| {
-            #[cfg(target_os = "linux")]
-            return app.state::<AppState>().windows.show_comc(app);
-            #[cfg(not(target_os = "linux"))]
-            return Err("The native COMC watch is unavailable.".into());
+pub async fn hockey_watch_connect(
+    window: WebviewWindow,
+    session_id: String,
+    use_saved_password: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            owner(&window, &session_id, |app| with_watch(app, |_| Ok(())))?;
+            let app = window.app_handle();
+            let state = app.state::<AppState>();
+            let credentials = if use_saved_password.unwrap_or(false) {
+                let host = state
+                    .database
+                    .ai_host_id()
+                    .map_err(|_| "Could not resolve the local credential identity.")?;
+                let credentials = crate::comc_credentials::ComcCredentials::load(&host)?;
+                owner(&window, &session_id, |_| Ok(()))?;
+                Some((session_id, credentials))
+            } else {
+                None
+            };
+            state.windows.show_comc(app, credentials)
         })
-    })
+        .await
+        .map_err(|_| "Opening COMC sign-in was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, session_id, use_saved_password);
+        Err("The native COMC watch is unavailable.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn hockey_comc_remember_password(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            owner(&window, &session_id, |_| Ok(()))?;
+            let Some(credentials) = crate::comc_credentials::ComcCredentials::prompt()? else {
+                return Ok(false);
+            };
+            owner(&window, &session_id, |app| {
+                let host = app
+                    .state::<AppState>()
+                    .database
+                    .ai_host_id()
+                    .map_err(|_| "Could not resolve the local credential identity.")?;
+                credentials.save(&host)?;
+                Ok(true)
+            })
+        })
+        .await
+        .map_err(|_| "Saving the COMC password was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, session_id);
+        Err("Saved COMC passwords are available on Ubuntu.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn hockey_comc_forget_password(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        run_for_owner(window, session_id, |app| {
+            let state = app.state::<AppState>();
+            let host = state
+                .database
+                .ai_host_id()
+                .map_err(|_| "Could not resolve the local credential identity.")?;
+            crate::comc_credentials::ComcCredentials::forget(&host)?;
+            state.windows.clear_pending_comc_password();
+            Ok(())
+        })
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, session_id);
+        Err("Saved COMC passwords are available on Ubuntu.".into())
+    }
 }
 
 #[tauri::command]

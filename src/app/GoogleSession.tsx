@@ -11,6 +11,7 @@ export interface GoogleSession {
 export function GoogleSessionGate({ children }: { children: (session: GoogleSession) => ReactNode }) {
   const [session, setSession] = useState<GoogleSession>();
   const [error, setError] = useState("");
+  const [remember, setRemember] = useState(false);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("surface") !== "quick") return;
     const escape = (event: KeyboardEvent) => {
@@ -39,7 +40,10 @@ export function GoogleSessionGate({ children }: { children: (session: GoogleSess
     return () => { active = false; unlisten?.(); };
   }, []);
   const act = async (command: string) => {
-    try { await invoke(command, { sessionId: session?.sessionId }); setError(""); }
+    try {
+      await invoke(command, { sessionId: session?.sessionId, ...(command === "identity_sign_in" ? { remember } : {}) });
+      setError("");
+    }
     catch (cause) { setError(String(cause)); }
   };
   if (!session || session.busy || !session.profile) return <main className="identity-shell">
@@ -50,7 +54,8 @@ export function GoogleSessionGate({ children }: { children: (session: GoogleSess
       <p>Sign-in uses your system browser and requests your name and email. Gmail, Calendar and Drive access are separate permissions.</p>
       {session && (session.busy
         ? <button onClick={() => void act("identity_cancel")}>Cancel sign-in</button>
-        : <><button disabled={!session.configured || !session.clientConfigured} onClick={() => void act("identity_sign_in")}>Continue with Google</button>
+        : <><label><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} /> Keep me signed in on this device</label>
+          <button disabled={!session.configured || !session.clientConfigured} onClick={() => void act("identity_sign_in")}>Continue with Google</button>
           <button onClick={() => void act("identity_import_google_client")}>Import Google client JSON</button><p>Choose the JSON downloaded for the Overlay Forge Desktop OAuth client. Its client secret is imported natively into protected storage. You can reimport here to repair setup.</p></>)}
       {session && !session.configured && <div role="note">
         <p>Continue with Google also requires a local administrator Gmail address. Create <code>google-auth.json</code> with an <code>admin_email</code> field, then quit and reopen Overlay Forge.</p>
@@ -64,14 +69,19 @@ export function GoogleSessionGate({ children }: { children: (session: GoogleSess
 
 export function ProfileControls({ session, userView = false }: { session: GoogleSession; userView?: boolean }) {
   const [error, setError] = useState("");
+  const [remember, setRemember] = useState(false);
   async function act(command: string) {
-    try { await invoke(command, { sessionId: session.sessionId }); setError(""); }
+    try {
+      await invoke(command, { sessionId: session.sessionId, ...(command === "identity_sign_in" ? { remember } : {}) });
+      setError("");
+    }
     catch (cause) { setError(String(cause)); }
   }
   return <section aria-label="Google account">
     <p role="status">{session.detail}</p>
     <p>{session.profile?.name ?? session.profile?.email ?? "Google account"} · {userView ? "User view" : session.profile?.admin ? "Administrator" : "Family member"}</p>
     {session.profile?.name && session.profile.email && <p>{session.profile.email}</p>}
+    <label><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} /> Keep me signed in after the next Google sign-in</label>
     <div className="actions"><button onClick={() => void act("identity_sign_in")}>Switch Google account</button>
       {session.profile?.admin && !userView && <button onClick={() => void act("identity_import_google_client")}>Import Google client JSON</button>}
       <button onClick={() => void act("identity_sign_out")}>Sign out of Overlay Forge</button></div>

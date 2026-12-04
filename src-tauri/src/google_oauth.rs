@@ -1,4 +1,4 @@
-//! Native Google OpenID Connect. Only the verified identity leaves this module.
+//! Native Google OpenID Connect and host-only session renewal.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub use overlay_forge_google_identity::GoogleIdentity;
 use overlay_forge_google_identity::{
@@ -32,9 +32,19 @@ struct SignInAttempt<'a> {
     nonce: Zeroizing<String>,
     verifier: Zeroizing<String>,
     redirect: String,
+    remember: bool,
 }
 
-pub fn sign_in(cancel: &AtomicBool, client_secret: &str) -> Result<GoogleIdentity, String> {
+pub struct DesktopSignIn {
+    pub identity: GoogleIdentity,
+    pub refresh_token: Option<Zeroizing<String>>,
+}
+
+pub fn sign_in(
+    cancel: &AtomicBool,
+    client_secret: &str,
+    remember: bool,
+) -> Result<DesktopSignIn, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|_| "Could not bind the local Google sign-in callback.")?;
     listener
@@ -51,6 +61,7 @@ pub fn sign_in(cancel: &AtomicBool, client_secret: &str) -> Result<GoogleIdentit
         nonce: random_value(),
         verifier: random_value(),
         redirect: format!("http://{address}{CALLBACK_PATH}"),
+        remember,
     };
     attempt.check_active()?;
     crate::browser_auth::open_system_browser(&attempt.authorization_url()?)?;
@@ -96,8 +107,18 @@ impl SignInAttempt<'_> {
             ("nonce", self.nonce.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
-            ("access_type", "online"),
-            ("prompt", "select_account"),
+            (
+                "access_type",
+                if self.remember { "offline" } else { "online" },
+            ),
+            (
+                "prompt",
+                if self.remember {
+                    "consent select_account"
+                } else {
+                    "select_account"
+                },
+            ),
         ]);
         Ok(url.into())
     }
@@ -263,14 +284,8 @@ impl SignInAttempt<'_> {
         Ok(Some(code))
     }
 
-    fn exchange(&self, code: &str, client_secret: &str) -> Result<GoogleIdentity, String> {
-        let http = Client::builder()
-            .https_only(true)
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|_| "Could not create Google sign-in transport.")?;
+    fn exchange(&self, code: &str, client_secret: &str) -> Result<DesktopSignIn, String> {
+        let http = google_client()?;
         let response = http
             .post("https://oauth2.googleapis.com/token")
             .timeout(self.request_timeout()?)
@@ -287,13 +302,18 @@ impl SignInAttempt<'_> {
             .map_err(|_| "Google token exchange failed to connect. Start a fresh sign-in.")?;
         self.check_active()?;
         let bytes = read_response(response, "token exchange")?;
-        let tokens: TokenResponse = serde_json::from_slice(&bytes)
+        let mut tokens: TokenResponse = serde_json::from_slice(&bytes)
             .map_err(|_| "Google returned an invalid token response.")?;
         if tokens.id_token.is_empty() {
             return Err("Google did not return an identity token.".into());
         }
-        self.validate_identity(&http, &tokens.id_token)
-        // All token strings and the raw response are zeroized on every exit path.
+        let identity = self.validate_identity(&http, &tokens.id_token)?;
+        let refresh_token = (self.remember && valid_refresh_token(&tokens.refresh_token))
+            .then(|| Zeroizing::new(std::mem::take(&mut tokens.refresh_token)));
+        Ok(DesktopSignIn {
+            identity,
+            refresh_token,
+        })
     }
 
     fn validate_identity(&self, http: &Client, token: &str) -> Result<GoogleIdentity, String> {
@@ -311,6 +331,61 @@ impl SignInAttempt<'_> {
         self.check_active()?;
         Ok(identity)
     }
+}
+
+fn google_client() -> Result<Client, String> {
+    Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "Could not create Google sign-in transport.".into())
+}
+
+pub fn valid_refresh_token(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_BODY && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub fn refresh_session(
+    client_secret: &str,
+    refresh_token: &str,
+    expected_subject: &str,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let http = google_client()?;
+    let response = http
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("client_id", CLIENT_ID),
+            ("client_secret", client_secret),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ])
+        .send()
+        .map_err(|_| "Could not contact Google to restore your session.")?;
+    let bytes = read_response(response, "session refresh")?;
+    let mut tokens: TokenResponse = serde_json::from_slice(&bytes)
+        .map_err(|_| "Google returned an invalid session refresh response.")?;
+    if !valid_refresh_token(&tokens.access_token) {
+        return Err("Google did not return a usable access token.".into());
+    }
+    let response = http
+        .get("https://openidconnect.googleapis.com/v1/userinfo")
+        .bearer_auth(&tokens.access_token)
+        .send()
+        .map_err(|_| "Could not verify the restored Google account.")?;
+    let bytes = read_response(response, "account verification")?;
+    #[derive(Deserialize)]
+    struct Subject {
+        sub: String,
+    }
+    let subject: Subject = serde_json::from_slice(&bytes)
+        .map_err(|_| "Google returned an invalid account verification response.")?;
+    if subject.sub != expected_subject {
+        return Err("The restored Google account did not match the saved profile.".into());
+    }
+    Ok(valid_refresh_token(&tokens.refresh_token)
+        .then(|| Zeroizing::new(std::mem::take(&mut tokens.refresh_token))))
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]

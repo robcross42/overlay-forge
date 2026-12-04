@@ -1,5 +1,9 @@
 //! Google identifies the local session; only the pinned administrator can use AI.
-use crate::{google_oauth::GoogleIdentity, AppState};
+use crate::{
+    google_oauth::{DesktopSignIn, GoogleIdentity},
+    google_session::RememberedGoogle,
+    AppState,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -160,6 +164,37 @@ impl ProfileRepository {
             admin,
         })
     }
+
+    fn restore(&self, subject: &str) -> Result<Profile, String> {
+        self.connection
+            .query_row(
+                "SELECT p.id,p.email,p.display_name,
+                    COALESCE(c.admin_issuer=p.issuer AND c.admin_subject=p.subject,0)
+             FROM google_profile p CROSS JOIN identity_config c
+             WHERE c.id=1 AND p.issuer=?1 AND p.subject=?2",
+                params![overlay_forge_google_identity::GOOGLE_ISSUER, subject],
+                |row| {
+                    Ok(Profile {
+                        id: row.get(0)?,
+                        email: row.get(1)?,
+                        name: row.get(2)?,
+                        admin: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| "Could not restore the previously verified Google profile.".into())
+    }
+}
+
+enum GoogleLogin {
+    Interactive {
+        sign_in: DesktopSignIn,
+        remember: bool,
+    },
+    Restored {
+        saved: RememberedGoogle,
+        rotated: bool,
+    },
 }
 
 pub struct ProfileService {
@@ -259,7 +294,7 @@ impl ProfileService {
         let _ = app.emit("identity-changed", ());
         let _ = app.emit("hub-changed", ());
     }
-    fn finish_sign_in(app: &AppHandle, result: Result<GoogleIdentity, String>) {
+    fn finish_sign_in(app: &AppHandle, result: Result<GoogleLogin, String>) {
         let state = app.state::<AppState>();
         let Ok(mut profiles) = state.profiles.lock() else {
             return;
@@ -269,8 +304,39 @@ impl ProfileService {
                 return Err("Google sign-in cancelled. The previous profile was retained.".into());
             }
             Self::ready_to_switch(&state)?;
-            let identity = result?;
-            let profile = profiles.repository.register(identity)?;
+            let (profile, session_notice) = match result? {
+                GoogleLogin::Interactive { sign_in, remember } => {
+                    let subject = sign_in.identity.subject.clone();
+                    let profile = profiles.repository.register(sign_in.identity)?;
+                    state
+                        .database
+                        .forget_google_session()
+                        .map_err(|_| "Could not clear the previous remembered Google session.")?;
+                    let notice = if let Some(token) = sign_in.refresh_token {
+                        RememberedGoogle {
+                            subject,
+                            refresh_token: token.to_string(),
+                        }
+                        .save(&state.database)
+                        .err()
+                    } else {
+                        remember.then(|| {
+                            "Google did not return a credential for remembering this sign-in."
+                                .into()
+                        })
+                    };
+                    (profile, notice)
+                }
+                GoogleLogin::Restored { saved, rotated } => {
+                    let profile = profiles.repository.restore(&saved.subject)?;
+                    let notice = if rotated {
+                        saved.save(&state.database).err()
+                    } else {
+                        None
+                    };
+                    (profile, notice)
+                }
+            };
             *state.hub.lock().map_err(|_| "AI hub is unavailable.")? =
                 crate::ai_hub::AiHub::default();
             profiles.session_id = uuid::Uuid::new_v4().to_string();
@@ -286,6 +352,10 @@ impl ProfileService {
             }
             profiles.detail=if profile.admin { "Signed in as administrator. Your existing ChatGPT connection and saved conversations are available." }
                 else { "Signed in as a family member. Products are available; ChatGPT is administrator-only." }.into();
+            if let Some(notice) = session_notice {
+                profiles.detail.push(' ');
+                profiles.detail.push_str(&notice);
+            }
             Ok(())
         })();
         let signed_in = outcome.is_ok();
@@ -304,6 +374,57 @@ impl ProfileService {
             }
         }
     }
+
+    pub fn restore_on_startup(app: &AppHandle) {
+        let state = app.state::<AppState>();
+        let Ok(mut profiles) = state.profiles.lock() else {
+            return;
+        };
+        let protected = match state.database.google_session() {
+            Ok(Some(protected)) => protected,
+            Ok(None) => return,
+            Err(_) => {
+                profiles.detail =
+                    "Could not read the remembered Google session. Sign in again.".into();
+                return;
+            }
+        };
+        profiles.busy = true;
+        profiles.detail = "Restoring your Google session…".into();
+        profiles.revision += 1;
+        drop(profiles);
+        Self::publish(app);
+        let worker_app = app.clone();
+        if std::thread::Builder::new()
+            .name("google-session-restore".into())
+            .spawn(move || {
+                let state = worker_app.state::<AppState>();
+                let result = (|| {
+                    let mut saved = RememberedGoogle::load(&state.database, &protected)?;
+                    let client = crate::google_client::GoogleClientConfig::load(&state.database)?;
+                    let rotated = crate::google_oauth::refresh_session(
+                        client.secret(),
+                        &saved.refresh_token,
+                        &saved.subject,
+                    )?;
+                    let did_rotate = rotated.is_some();
+                    if let Some(token) = rotated {
+                        use zeroize::Zeroize;
+                        saved.refresh_token.zeroize();
+                        saved.refresh_token = token.to_string();
+                    }
+                    Ok(GoogleLogin::Restored {
+                        saved,
+                        rotated: did_rotate,
+                    })
+                })();
+                Self::finish_sign_in(&worker_app, result);
+            })
+            .is_err()
+        {
+            Self::finish_sign_in(app, Err("Could not start Google session restore.".into()));
+        }
+    }
 }
 
 #[tauri::command]
@@ -315,7 +436,11 @@ pub fn identity_snapshot(state: tauri::State<'_, AppState>) -> Result<ProfileSna
         .snapshot(&state.database)
 }
 #[tauri::command]
-pub fn identity_sign_in(app: AppHandle, session_id: String) -> Result<(), String> {
+pub fn identity_sign_in(
+    app: AppHandle,
+    session_id: String,
+    remember: Option<bool>,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut profiles = state
         .profiles
@@ -342,10 +467,12 @@ pub fn identity_sign_in(app: AppHandle, session_id: String) -> Result<(), String
     drop(profiles);
     ProfileService::publish(&app);
     let worker_app = app.clone();
+    let remember = remember.unwrap_or(false);
     if std::thread::Builder::new()
         .name("google-sign-in".into())
         .spawn(move || {
-            let result = crate::google_oauth::sign_in(&cancel, client.secret());
+            let result = crate::google_oauth::sign_in(&cancel, client.secret(), remember)
+                .map(|sign_in| GoogleLogin::Interactive { sign_in, remember });
             ProfileService::finish_sign_in(&worker_app, result);
         })
         .is_err()
@@ -384,6 +511,10 @@ pub fn identity_sign_out(app: AppHandle, session_id: String) -> Result<(), Strin
     ProfileService::ready_to_switch(&state)?;
     #[cfg(target_os = "linux")]
     state.windows.close_comc_sign_in(&app)?;
+    state
+        .database
+        .forget_google_session()
+        .map_err(|_| "Could not forget the saved Google session. Sign-out was stopped.")?;
     *state.hub.lock().map_err(|_| "AI hub is unavailable.")? = crate::ai_hub::AiHub::default();
     profiles.active = None;
     profiles.session_id = uuid::Uuid::new_v4().to_string();
@@ -443,7 +574,8 @@ pub async fn identity_import_google_client(
     let mut profiles = authorize(&state, &session_id)?;
     ProfileService::ready_to_switch(&state)?;
     crate::google_client::GoogleClientConfig::import(&state.database, &path)?;
-    profiles.detail = "Google Desktop client configuration saved to protected local storage.".into();
+    profiles.detail =
+        "Google Desktop client configuration saved to protected local storage.".into();
     profiles.revision += 1;
     drop(profiles);
     ProfileService::publish(&app);
