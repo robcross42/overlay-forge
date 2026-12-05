@@ -173,6 +173,43 @@ impl SalesHistory {
         Ok(db)
     }
 
+    /// Seed selection only. Legacy cached rows do not preserve raw grading notes,
+    /// the transaction type, or the price basis needed to qualify a flip.
+    pub fn quick_flip_seeds(
+        &self,
+        window: &crate::quick_flip::TrialWindow,
+    ) -> Result<Vec<(crate::quick_flip::YoungGun, usize)>, InventoryError> {
+        use crate::quick_flip::YoungGun;
+        let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let card_sources = if has_catalog_cards(&db)? {
+            "SELECT catalog_id, source_url FROM comc_sales_cards"
+        } else {
+            "SELECT o.catalog_id, max(c.source_url) AS source_url
+             FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
+             GROUP BY o.catalog_id"
+        };
+        let sql = format!(
+            "SELECT c.source_url, count(CASE WHEN o.sold_on BETWEEN ?1 AND ?2 THEN 1 END) recent
+             FROM ({card_sources}) c JOIN comc_sales_observations o USING(catalog_id)
+             WHERE instr(c.source_url, '/Young_Guns_-_') > 0
+             GROUP BY c.catalog_id
+             ORDER BY recent DESC, max(CASE WHEN o.sold_on <= ?2 THEN o.sold_on END) DESC,
+                      c.catalog_id",
+        );
+        let mut statement = db.prepare(&sql)?;
+        let rows = statement.query_map(params![window.since, window.day], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (url, count) = row?;
+            if let Some(card) = YoungGun::from_url(&url) {
+                result.push((card, count));
+            }
+        }
+        Ok(result)
+    }
+
     pub fn query(&self, input: SalesQuery) -> Result<SalesPage, InventoryError> {
         let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let cards_query = if has_catalog_cards(&db)? {

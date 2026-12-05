@@ -85,8 +85,9 @@ function isComcSignedIn(page, url) {
   );
 }
 
-function readRecentlyAddedWatch(page, url, pageNumber) {
-  const path = "/Cards/Hockey,sr,_RC_SN";
+function readRecentlyAddedWatch(page, url, pageNumber, quickFlip = false) {
+  const path = quickFlip ? "/Cards/Hockey,sr" : "/Cards/Hockey,sr,_RC_SN";
+  const limit = quickFlip ? 5 : 10;
   const expected = path + (pageNumber === 1 ? "" : ",p" + pageNumber);
   if (url.origin !== origin || url.pathname !== expected || url.search) {
     return { error: "COMC did not return the requested watch page." };
@@ -99,9 +100,9 @@ function readRecentlyAddedWatch(page, url, pageNumber) {
       : { error: "COMC sign-in could not be verified." };
   }
   const nextPath = path + ",p" + (pageNumber + 1);
-  const next = pageNumber < 10 && [...page.querySelectorAll("a[href]")].some((link) =>
+  const next = pageNumber < limit && [...page.querySelectorAll("a[href]")].some((link) =>
     link.origin === origin && link.pathname === nextPath && !link.search && !link.hash);
-  if (pageNumber < 10 && !next) {
+  if (pageNumber < limit && !next) {
     return { error: "COMC did not show a link to the next watch page." };
   }
   try {

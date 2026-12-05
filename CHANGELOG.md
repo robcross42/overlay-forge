@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.9.0 - 2026-12-05
+
+### 2026-12-05
+
+#### Added
+
+- 00:23:42 EST - Add an opt-in Ubuntu COMC Quick Flip trial with verified comparable sales, listing decisions, and a local paper sample. (#73)
+
 ## 1.8.11 - 2026-12-04
 
 ### 2026-12-04

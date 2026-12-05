@@ -1,7 +1,9 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
 use super::{comc_trace, WindowKind, WindowManager};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
-use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
+use hockey_comc_inventory::{
+    import::InventoryCapture, market::MarketView, quick_flip::CardEvidence, sales::SaleRow,
+};
 use javascriptcore::ValueExt;
 use serde::Deserialize;
 use std::{
@@ -76,6 +78,10 @@ enum Capture {
     Inventory(InventoryCapture),
     Market(MarketView),
     RecentSales(RecentSalesCapture),
+    TrialCard {
+        #[serde(rename = "trialCard")]
+        trial_card: CardEvidence,
+    },
 }
 
 #[derive(Deserialize)]
@@ -86,7 +92,11 @@ pub struct RecentSalesCapture {
 
 #[derive(Clone, Copy)]
 enum CaptureKind {
-    Watch { page: u8, manual: bool },
+    Watch {
+        page: u8,
+        manual: bool,
+        quick_flip: bool,
+    },
     Inventory,
     RecentSales,
 }
@@ -122,6 +132,7 @@ enum SignInPhase {
 struct PageRequest {
     url: Url,
     kind: CaptureKind,
+    trial_since: Option<String>,
     evaluating: bool,
     verifying: bool,
     identity: Arc<()>,
@@ -494,7 +505,7 @@ fn comc_script(expression: &str) -> Option<String> {
     Some(format!("(() => {{ {parser}\nreturn {expression}; }})()"))
 }
 
-fn recent_sales_script(source: &str) -> String {
+fn recent_sales_script(source: &str, trial_since: Option<&str>) -> String {
     let (inventory, _) = INVENTORY_PARSER
         .rsplit_once("\nexport ")
         .unwrap_or_default();
@@ -502,6 +513,12 @@ fn recent_sales_script(source: &str) -> String {
     let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
     let source = serde_json::to_string(source).expect("serializing a string cannot fail");
     let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
+    let read = if let Some(since) = trial_since {
+        let since = serde_json::to_string(since).expect("serializing a string cannot fail");
+        format!("readTrialCard(document, {source}, {since})")
+    } else {
+        format!("readAllRecentSales(document, {source})")
+    };
     format!(
         "const {{parseComcHtml, visibleText}} = (() => {{
             {inventory}
@@ -516,7 +533,7 @@ fn recent_sales_script(source: &str) -> String {
             return {{needsSignIn: true}};
         }}
         try {{
-            return {{capture: await readAllRecentSales(document, {source})}};
+            return {{capture: await {read}}};
         }} catch (error) {{
             return {{error: error instanceof TypeError
                 ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'
@@ -579,21 +596,44 @@ fn sign_in_page(url: &Url) -> bool {
 impl ComcWatchBrowser {
     /// Must be called on the watch worker. WebKit callbacks run on the UI thread.
     pub fn read_page(&self, number: u8, manual: bool) -> Result<MarketView, ComcPageError> {
-        if !(1..=10).contains(&number) {
+        self.read_listing_page(number, manual, false)
+    }
+
+    pub fn read_trial_page(&self, number: u8) -> Result<MarketView, ComcPageError> {
+        self.read_listing_page(number, true, true)
+    }
+
+    fn read_listing_page(
+        &self,
+        number: u8,
+        manual: bool,
+        quick_flip: bool,
+    ) -> Result<MarketView, ComcPageError> {
+        let (base, limit) = if quick_flip {
+            (
+                "https://www.comc.com/Cards/Hockey,sr",
+                hockey_comc_inventory::quick_flip::MAX_PAGES,
+            )
+        } else {
+            (WATCH_URL, 10)
+        };
+        if !(1..=limit).contains(&number) {
             return Err(ComcPageError::unavailable("Invalid COMC watch page."));
         }
         let destination = if number == 1 {
-            WATCH_URL.to_owned()
+            base.to_owned()
         } else {
-            format!("{WATCH_URL},p{number}")
+            format!("{base},p{number}")
         };
         match self.read(
             &destination,
             CaptureKind::Watch {
                 page: number,
                 manual,
+                quick_flip,
             },
             PAGE_TIMEOUT,
+            None,
         )? {
             Capture::Market(market) => Ok(market),
             _ => Err(ComcPageError::unavailable("Invalid COMC watch response.")),
@@ -606,6 +646,7 @@ impl ComcWatchBrowser {
             INVENTORY_MANAGER,
             CaptureKind::Inventory,
             Duration::from_secs(125),
+            None,
         )? {
             Capture::Inventory(inventory) => Ok(inventory),
             _ => Err(ComcPageError::unavailable(
@@ -615,7 +656,12 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(185))? {
+        match self.read(
+            source,
+            CaptureKind::RecentSales,
+            Duration::from_secs(185),
+            None,
+        )? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",
@@ -623,7 +669,31 @@ impl ComcWatchBrowser {
         }
     }
 
-    fn read(&self, destination: &str, kind: CaptureKind, timeout: Duration) -> PageReply {
+    pub fn read_trial_card(
+        &self,
+        source: &str,
+        since: &str,
+    ) -> Result<CardEvidence, ComcPageError> {
+        match self.read(
+            source,
+            CaptureKind::RecentSales,
+            Duration::from_secs(70),
+            Some(since),
+        )? {
+            Capture::TrialCard { trial_card } => Ok(trial_card),
+            _ => Err(ComcPageError::unavailable(
+                "Invalid COMC Quick Flip card response.",
+            )),
+        }
+    }
+
+    fn read(
+        &self,
+        destination: &str,
+        kind: CaptureKind,
+        timeout: Duration,
+        trial_since: Option<&str>,
+    ) -> PageReply {
         let url = Url::parse(destination)
             .map_err(|_| ComcPageError::unavailable("Invalid COMC page."))?;
         let (send, receive) = mpsc::sync_channel(2);
@@ -639,6 +709,7 @@ impl ComcWatchBrowser {
             *pending = Some(PageRequest {
                 url: url.clone(),
                 kind,
+                trial_since: trial_since.map(str::to_owned),
                 evaluating: false,
                 verifying: false,
                 identity: Arc::new(()),
@@ -830,6 +901,7 @@ impl PendingPage {
         request.evaluating = can_read;
         let expected_url = request.url.clone();
         let kind = request.kind;
+        let trial_since = request.trial_since.clone();
         let identity = request.identity.clone();
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
@@ -913,9 +985,9 @@ impl PendingPage {
                     let _ = send.try_send(PageEvent::Complete(reply));
                 };
                 match kind {
-                    CaptureKind::Watch { page, .. } => {
+                    CaptureKind::Watch { page, quick_flip, .. } => {
                         let result = comc_script(&format!(
-                            "readRecentlyAddedWatch(document, location, {page})"
+                            "readRecentlyAddedWatch(document, location, {page}, {quick_flip})"
                         ));
                         webview.evaluate_javascript(
                             result.as_deref().unwrap_or("null"),
@@ -948,7 +1020,7 @@ impl PendingPage {
                     }
                     CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
-                            &recent_sales_script(expected_url.as_str()),
+                            &recent_sales_script(expected_url.as_str(), trial_since.as_deref()),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,

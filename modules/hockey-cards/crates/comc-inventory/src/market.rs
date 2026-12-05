@@ -214,6 +214,14 @@ impl MarketStore {
             .query(query)
     }
 
+    pub fn quick_flip_catalogue(&self) -> Result<Vec<crate::quick_flip::YoungGun>, InventoryError> {
+        let snapshot = self.snapshot.read().map_err(|_| InventoryError::Unavailable)?;
+        let mut seen = HashSet::new();
+        Ok(snapshot.recently_added.cards.iter().chain(&snapshot.hockey.cards)
+            .filter_map(|card| crate::quick_flip::YoungGun::from_url(&card.source_url))
+            .filter(|card| seen.insert(card.clone())).collect())
+    }
+
     pub(crate) fn recently_added(&self) -> Result<MarketView, InventoryError> {
         self.snapshot
             .read()
