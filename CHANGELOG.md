@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.1 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 16:48:00 EST - Keep graded listing and condition labels out of COMC catalogue card titles. Existing newly indexed titles were normalized in the private database. (#75, #76)
+
 ## 1.10.0 - 2026-12-05
 
 ### 2026-12-05

@@ -9,7 +9,12 @@ function catalogCard(link) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "Cards" || parts.length < 7 || !/^\d{1,32}$/.test(parts[6]))
     return null;
-  return { sourceUrl: origin + "/" + parts.slice(0, 7).join("/"), title: visibleText(link) };
+  // Search-result links can describe a graded listing while pointing to the
+  // shared card catalogue ID. Keep the catalogue title independent of that copy.
+  const title = visibleText(link).replace(
+    /\s+\[(?:(?:PSA|BGS|SGC|CSG|CGC|TAG|HGA|KSA)\b[^\]]*|EX to NM)\]$/i, "",
+  );
+  return { sourceUrl: origin + "/" + parts.slice(0, 7).join("/"), title };
 }
 
 function readCatalogPage(doc, sourceUrl) {
