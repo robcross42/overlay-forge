@@ -30,8 +30,7 @@ impl CardReference {
     }
 
     pub fn from_market_url(input: &str) -> Result<Self, InventoryError> {
-        let invalid =
-            InventoryError::Invalid("Enter a COMC Hockey market card URL or a numeric catalog ID.");
+        let invalid = InventoryError::Invalid("Enter a COMC sports card URL or a numeric catalog ID.");
         if input.len() > 2048 {
             return Err(invalid);
         }
@@ -47,7 +46,8 @@ impl CardReference {
             return Err(invalid);
         }
         let mut path = url.path_segments().ok_or(invalid)?;
-        if path.next() != Some("Cards") || path.next() != Some("Hockey") {
+        if path.next() != Some("Cards")
+            || !matches!(path.next(), Some("Baseball" | "Basketball" | "Football" | "Hockey" | "Soccer")) {
             return Err(invalid);
         }
         let segments: Vec<_> = path.collect();

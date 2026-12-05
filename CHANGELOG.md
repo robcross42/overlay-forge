@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.0 - 2026-12-05
+
+### 2026-12-05
+
+#### Added
+
+- 01:38:44 EST - Add a resumable COMC catalogue index for recent Young Guns, rookie and numbered product families, and their dated Recent Sales in the app-owned session. (#75)
+
 ## 1.8.11 - 2026-12-04
 
 ### 2026-12-04

@@ -17,9 +17,10 @@ import {
   type SalesTransport,
 } from "./ComcSalesHistory";
 import { ComcResearchScanner, type ResearchTransport } from "./ComcResearchScanner";
+import { ComcCatalogIndex, type CatalogIndexTransport } from "./ComcCatalogIndex";
 import "./comc-inventory.css";
 
-type Section = "inventory" | "market" | "history" | "research";
+type Section = "inventory" | "market" | "history" | "research" | "index";
 type CardRequest = { url: string };
 
 export function ComcWorkspace({
@@ -33,6 +34,7 @@ export function ComcWorkspace({
   readRecentSales,
   observedCard,
   research,
+  catalogIndex,
 }: {
   inventory: InventoryTransport;
   market?: MarketTransport;
@@ -44,6 +46,7 @@ export function ComcWorkspace({
   readRecentSales?: RecentSalesTransport;
   observedCard?: CardRequest;
   research?: ResearchTransport;
+  catalogIndex?: CatalogIndexTransport;
 }) {
   const [section, setSection] = useState<Section>("inventory");
   const [requestedCard, setRequestedCard] = useState(observedCard);
@@ -55,6 +58,7 @@ export function ComcWorkspace({
   if (market || sales) sections.push({ id: "market", label: "Market" });
   if (sales) sections.push({ id: "history", label: "Sales History" });
   if (research) sections.push({ id: "research", label: "Research Scanner" });
+  if (catalogIndex) sections.push({ id: "index", label: "COMC Card Index" });
   const active = sections.some(({ id }) => id === section)
     ? section
     : "inventory";
@@ -106,6 +110,11 @@ export function ComcWorkspace({
         {research && (
           <div hidden={active !== "research"}>
             <ComcResearchScanner transport={research} savedAvailable={Boolean(market)} />
+          </div>
+        )}
+        {catalogIndex && (
+          <div hidden={active !== "index"}>
+            <ComcCatalogIndex transport={catalogIndex} />
           </div>
         )}
         {sales && (

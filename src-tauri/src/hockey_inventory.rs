@@ -2,6 +2,7 @@ use crate::{profiles::ProfileService, AppState};
 #[cfg(target_os = "linux")]
 use hockey_comc_inventory::sales::{CardReference, SalesObservation};
 use hockey_comc_inventory::{
+    catalog_index::CatalogIndex,
     import::InventoryImport,
     market::{MarketPage, MarketQuery, MarketSnapshot, MarketStore},
     sales::{SalesHistory, SalesPage, SalesQuery},
@@ -45,6 +46,7 @@ pub fn initialize(app: &AppHandle, host_root: &Path) {
         });
     }
     if let Some(path) = private_file("OVERLAY_FORGE_HOCKEY_SALES_DATABASE") {
+        app.manage(CatalogIndex::new(path.clone()));
         app.manage(SalesHistory::new(path));
     }
     if let Some(seed) = private_file("OVERLAY_FORGE_HOCKEY_MARKET_SNAPSHOT")
