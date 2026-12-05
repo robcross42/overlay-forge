@@ -182,7 +182,7 @@ export async function readSalesCapture(
         throw new Error("The HAR is missing a Recent Sales page. Capture the pages in order starting with page 1.");
       sales.push(...rows);
       if (sales.length > salesRowLimit)
-        throw new Error("The Recent Sales table exceeds the 2,000-sale scan limit.");
+        throw new Error("The Recent Sales table exceeds the 20,000-sale scan limit.");
     }
     return { sourceUrl, sales };
   });

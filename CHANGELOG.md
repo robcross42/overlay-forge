@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.2 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 16:57:35 EST - Follow COMC Recent Sales beyond 100 pages without truncating saved prices; use canonical card subjects for catalogue titles, including numbered and checklist cards. (#75, #76)
+
 ## 1.10.1 - 2026-12-05
 
 ### 2026-12-05

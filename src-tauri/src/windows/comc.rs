@@ -642,7 +642,7 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(185))? {
+        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(1230))? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",

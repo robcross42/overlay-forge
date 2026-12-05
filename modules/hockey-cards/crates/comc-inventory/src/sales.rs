@@ -8,7 +8,8 @@ use url::Url;
 use crate::InventoryError;
 
 const HOST: &str = "www.comc.com";
-const MAX_RECENT_ROWS: usize = 2_000;
+const MAX_RECENT_ROWS: usize = 20_000;
+const MAX_DISPLAY_ROWS: usize = 2_000;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,7 +222,7 @@ impl SalesHistory {
                  WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
             )?;
             sales = statement
-                .query_map(params![card.catalog_id, MAX_RECENT_ROWS], read_row)?
+                .query_map(params![card.catalog_id, MAX_DISPLAY_ROWS], read_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
         }
         Ok(SalesPage {
