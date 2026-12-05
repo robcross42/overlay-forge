@@ -23,7 +23,21 @@ const months = [
   "Dec",
 ];
 
-function parseRecentSalesPage(html) {
+function usdCents(text) {
+  const match = /^\$(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/.exec(text.trim());
+  return match ? Number(match[1].replace(/,/g, "")) * 100 + Number(match[2]) : null;
+}
+
+// Generic "Sale Price" and "View Sales Data" labels do not identify a price basis.
+function explicitPriceBasis(label) {
+  if (/^(?:seller ask|seller price|sale price excluding shipping and handling)$/i.test(label))
+    return { kind: "sellerAsk" };
+  const bundled = /^(?:buy price|sale price) including (\$[\d.,]+) shipping and handling$/i.exec(label);
+  const handlingCents = bundled ? usdCents(bundled[1]) : null;
+  return handlingCents > 0 ? { kind: "buyerFacing", handlingCents } : null;
+}
+
+function parseRecentSalesPage(html, trial = false) {
   const table = html.getElementById(salesTableId);
   if (!(table instanceof HTMLTableElement)) return null;
   const currency = html
@@ -50,11 +64,9 @@ function parseRecentSalesPage(html) {
     const date = /^(\w{3}) (\d{1,2}), (\d{4})$/.exec(
       visibleText(row.cells[0] ?? row),
     );
-    const money = /^\$(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/.exec(
-      visibleText(row.cells[3] ?? row),
-    );
+    const priceCents = usdCents(visibleText(row.cells[3] ?? row));
     const month = date ? months.indexOf(date[1]) + 1 : 0;
-    if (!date || !money || !month)
+    if (!date || priceCents === null || !month)
       throw new Error("A Recent Sales row has an unsupported date or price.");
     return {
       soldOn: [
@@ -62,9 +74,14 @@ function parseRecentSalesPage(html) {
         String(month).padStart(2, "0"),
         date[2].padStart(2, "0"),
       ].join("-"),
-      priceCents: Number(money[1].replace(/,/g, "")) * 100 + Number(money[2]),
+      priceCents,
       currency: "USD",
       itemUid: null,
+      ...(trial ? {
+        gradeNotes: visibleText(row.cells[2] ?? row),
+        transaction: visibleText(row.cells[4] ?? row),
+        basis: explicitPriceBasis((row.cells[3]?.title || header.cells[3]?.title || "").trim()),
+      } : {}),
     };
   });
   return { sales, pager };
@@ -131,8 +148,8 @@ function pageTurn(pager, sourceUrl, argument) {
   return { url: action.origin + action.pathname + action.search, body: fields };
 }
 
-async function readAllRecentSales(initial, sourceUrl) {
-  const signal = AbortSignal.timeout(150_000);
+async function readAllRecentSales(initial, sourceUrl, trialSince) {
+  const signal = AbortSignal.timeout(trialSince ? 35_000 : 150_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
     const response = await fetch(url, { ...options, ...request });
@@ -141,24 +158,32 @@ async function readAllRecentSales(initial, sourceUrl) {
     if (!html.querySelector('meta[itemprop="priceCurrency"]')) {
       throw new Error("COMC did not return a readable hockey card page.");
     }
-    return parseRecentSalesPage(html);
+    return parseRecentSalesPage(html, Boolean(trialSince));
   }
 
-  let currentPage = parseRecentSalesPage(initial);
-  if (!currentPage) return { sales: [], pages: 0 };
+  let currentPage = parseRecentSalesPage(initial, Boolean(trialSince));
+  if (!currentPage) return { sales: [], pages: 0, ...(trialSince ? { salesComplete: false } : {}) };
   if (currentPage.pager && selectedSalesPage(currentPage.pager) !== 1) {
     // The toolbar action can start on a page the user previously paged to.
     currentPage = await load(sourceUrl, "the COMC card page (GET)");
   }
 
   const sales = [];
-  for (let page = 1; page <= salesPageLimit; page += 1) {
+  const limit = trialSince ? 4 : salesPageLimit;
+  for (let page = 1; page <= limit; page += 1) {
     if (!currentPage || (currentPage.pager ? selectedSalesPage(currentPage.pager) !== page : page !== 1)) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
     }
     sales.push(...currentPage.sales);
     if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 2,000-sale scan limit.");
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
+    if (trialSince) {
+      const descending = sales.every(({ soldOn }, index) => !index || soldOn <= sales[index - 1].soldOn);
+      const covered = descending && (!argument || sales.at(-1)?.soldOn < trialSince);
+      if (covered || !argument || page === limit) {
+        return { sales, pages: page, salesComplete: covered };
+      }
+    }
     if (!argument) return { sales, pages: page };
     if (page === salesPageLimit) break;
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
@@ -168,4 +193,46 @@ async function readAllRecentSales(initial, sourceUrl) {
   throw new Error("COMC Recent Sales exceeds the 100-page scan limit.");
 }
 
-export { nextSalesPageArgument, parseRecentSalesPage, salesPageArgument, salesPageLimit, salesPagerControl, salesRowLimit, selectedSalesPage, readAllRecentSales };
+function readTrialCopies(page) {
+  const usd = page.querySelector('meta[itemprop="priceCurrency"]')?.content === "USD";
+  const panels = [...page.querySelectorAll(".cardinfo.detailsview")];
+  const copies = [];
+  if (!usd || panels.length > 100) return { copies, copiesComplete: false };
+
+  for (const panel of panels) {
+    const notes = [...panel.querySelectorAll(".carddetails")].map(visibleText).filter(Boolean);
+    if (notes.some((note) => !/^Uncirculated(?: - Stock Image)?$/i.test(note))) continue;
+    const buy = panel.querySelector(".buyitnow");
+    const own = Boolean(panel.querySelector("a[title='Edit Price'], a[title='Edit Asking Price']"));
+    if (!buy && !own) continue;
+    const owner = panel.querySelector(".ownerdetails");
+    const itemId = /\bItem:\s*(\d+)\b/.exec(visibleText(owner ?? panel))?.[1];
+    const price = panel.querySelector(".listprice a");
+    const amount = price ? usdCents(visibleText(price)) : null;
+    if (!itemId || amount === null) continue;
+    const group = price.closest(".listprice");
+    const basis = explicitPriceBasis((group?.title || price.title || "").trim());
+    const quote = buy?.title ? usdCents(buy.title.replace(/^Buy Now (?:for )?/i, "")) : null;
+    const time = panel.querySelector("time[datetime][title='Listed']");
+    const datetime = time?.getAttribute("datetime");
+    copies.push({
+      itemId,
+      displayedCents: amount,
+      acquisitionCents: quote === amount ? quote : null,
+      basis,
+      own,
+      listedAt: datetime && Number.isFinite(Date.parse(datetime)) ? datetime : null,
+    });
+  }
+  const pager = page.getElementById(formPrefix + "pnlDetails")?.nextElementSibling;
+  const singlePage = /\bPage 1 of 1\b/i.test(visibleText(pager ?? page.body));
+  return { copies, copiesComplete: singlePage && copies.length === panels.length };
+}
+
+async function readTrialCard(initial, sourceUrl, since) {
+  const result = await readAllRecentSales(initial, sourceUrl, since);
+  const sales = result.sales.map(({ currency, itemUid, ...row }) => row);
+  return { trialCard: { sales, salesComplete: result.salesComplete, ...readTrialCopies(initial) } };
+}
+
+export { nextSalesPageArgument, parseRecentSalesPage, salesPageArgument, salesPageLimit, salesPagerControl, salesRowLimit, selectedSalesPage, readAllRecentSales, readTrialCard };

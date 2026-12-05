@@ -118,6 +118,14 @@ To show the existing saved Hockey Cards data in the desktop app, set `OVERLAY_FO
 
 The desktop watch defaults to `comc-watch/comc-market-watch.sqlite3` under its app-data directory. To resume the browser watch's existing baseline and digest, start the desktop app with `OVERLAY_FORGE_COMC_WATCH_DIR` set to the browser server's absolute private `data_dir`. Both apps must run as the same Ubuntu user. Turn off the extension's hourly watch before enabling the desktop schedule against that shared store. The browser server can still read and acknowledge the shared digest. The watch only reads listing pages. A first full scan of a new store seeds a baseline and returns no alerts.
 
+### Try Quick Flip in the Ubuntu desktop app
+
+Set `OVERLAY_FORGE_COMC_QUICK_FLIP=1` in the desktop process environment to show **Hockey Cards → Quick Flip Trial** for the administrator. Connect COMC in the app, then choose **Run Quick Flip Trial**. The run checks up to five Recently Added Hockey pages in COMC order. It seeds up to 25 exact raw base Series 1, Series 2, or Extended Young Guns from the saved sales catalogue. Choose other cards from the catalogue or paste exact COMC card URLs when the cache is sparse.
+
+Cached sales help select seed cards. The trial reads up to four Recent Sales pages per seed to verify the last 30 calendar days and ranks eligible cards by sale count, then last sale date. It needs three comparable fixed-price sales in that window and one in the last 14 days. It estimates the median seller ask and 5% fixed-price fee, then checks the actual buy cost and comparable competing copies. COMC pages that lack explicit price basis, complete coverage, or a verifiable individual copy yield **Insufficient data**. Generic sale or asking price labels alone cannot verify either price basis. The trial uses neither paid Price History nor marketplace write controls.
+
+The first ten qualifying item IDs are kept in `comc-quick-flip-paper.json` under the desktop app data directory. Rerun after days 7 and 14 to compare any new exact-card sales with the original target. Demand at the target is an observation about the card. It does not establish a sale for the hypothetical copy. The trial creates no schedule and does not import those read-only observations into the saved sales database.
+
 ### Hourly COMC watch
 
 On the Ubuntu loopback browser server at `http://127.0.0.1:3000`, use version 0.6.0 or later of the unpacked **Overlay Forge COMC Read-only Probe** in your primary Brave profile. Sign in to COMC and Overlay Forge, leave the Overlay Forge tab open, and turn on **Hourly COMC watch** in the extension popup. Allow the local connection if Brave prompts. The first complete run seeds a baseline. Later runs follow the first 10 Recently Added Hockey pages filtered to Rookie Card (RC) and Serial Numbered. Keep Ubuntu awake and Brave running. The monitor can be off.

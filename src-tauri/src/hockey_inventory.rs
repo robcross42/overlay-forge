@@ -180,6 +180,7 @@ pub struct HockeyAvailability {
     sales: bool,
     inventory_refresh: bool,
     recent_sales: bool,
+    quick_flip: bool,
 }
 
 #[tauri::command]
@@ -197,6 +198,7 @@ pub fn hockey_saved_availability(
         sales: window.try_state::<SalesHistory>().is_some(),
         inventory_refresh: window.try_state::<InventoryRefresh>().is_some(),
         recent_sales: cfg!(target_os = "linux") && window.try_state::<SalesHistory>().is_some(),
+        quick_flip: crate::hockey_quick_flip::enabled(),
     })
 }
 
@@ -258,7 +260,7 @@ pub async fn hockey_read_recent_sales(
     }
 }
 
-async fn query_saved<T: Send + 'static>(
+pub(super) async fn query_saved<T: Send + 'static>(
     window: WebviewWindow,
     session_id: String,
     query: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
