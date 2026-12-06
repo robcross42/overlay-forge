@@ -152,9 +152,10 @@ impl WindowManager {
             window
         } else {
             let login = self.comc_sign_in.clone();
+            let focus_for_manual_sign_in = credentials.is_none();
             let window = comc_builder(app, kind)?
                 .visible(true)
-                .focused(true)
+                .focused(focus_for_manual_sign_in)
                 .on_navigation(|url| {
                     comc_trace::navigation(
                         url,
@@ -394,7 +395,13 @@ impl ComcSignInState {
                          field.dispatchEvent(new Event('input', {{ bubbles: true }}));
                          field.dispatchEvent(new Event('change', {{ bubbles: true }}));
                      }}
-                     return true;
+                     const submit = form.querySelector('#next, button[type=submit], input[type=submit]');
+                     if (submit && !submit.disabled && submit.getClientRects().length) {{
+                         await new Promise(resolve => setTimeout(resolve, 100));
+                         submit.click();
+                         return true;
+                     }}
+                     return false;
                  }}
                  await new Promise(resolve => setTimeout(resolve, 250));
              }}
@@ -418,9 +425,9 @@ impl ComcSignInState {
                 None::<&webkit2gtk::gio::Cancellable>,
                 move |result| {
                     let message = if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
-                        "COMC sign-in fields filled. Review and submit them in the COMC window."
+                        "Saved COMC sign-in submitted. Complete any security verification in the COMC window."
                     } else {
-                        "Could not fill the COMC sign-in fields. You can enter them in the COMC window."
+                        "Could not submit the saved COMC sign-in. Review the COMC window and continue there."
                     };
                     let _ = app.emit_to(WindowKind::Main.label(), FILL_STATUS_EVENT, message);
                 },

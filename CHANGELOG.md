@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.7 - 2026-12-06
+
+### 2026-12-06
+
+#### Changed
+
+- 01:59:47 EST - Submit the saved COMC sign-in form from the app-owned window during desktop testing, leaving security verification to the user. (#79)
+
 ## 1.10.6 - 2026-12-05
 
 ### 2026-12-05
