@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.3 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 19:12:15 EST - Accept COMC catalogue pager links that reorder the same search filters, preserving consecutive page and search validation. (#75, #76)
+
 ## 1.10.2 - 2026-12-05
 
 ### 2026-12-05

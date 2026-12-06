@@ -3,6 +3,11 @@ import { parseComcHtml, visibleText } from "./comcInventoryCapture.mjs";
 const origin = "https://www.comc.com";
 const allItemsId = "ctl00_ContentPlaceHolder1_rbSearchSoldOut_0";
 
+function searchKey(path) {
+  const [route, ...options] = path.replace(/,p\d+$/, "").split(",");
+  return route + "\0" + options.sort().join("\0");
+}
+
 function catalogCard(link) {
   const url = new URL(link.getAttribute("href"), origin);
   if (url.origin !== origin || url.search || url.hash) return null;
@@ -56,11 +61,12 @@ function readCatalogPage(doc, sourceUrl) {
     throw new Error("COMC did not show a verifiable catalogue pager.");
   const page = match ? Number(match[1]) : 1;
   const totalPages = match ? Number(match[2].replace(/,/g, "")) : 1;
-  const base = url.pathname.replace(/,p\d+$/, "");
-  const nextPath = base + ",p" + (page + 1);
+  const nextSuffix = ",p" + (page + 1);
+  const currentSearch = searchKey(url.pathname);
   const next = [...doc.querySelectorAll("a[href]")]
     .map(link => new URL(link.getAttribute("href"), origin))
-    .find(link => link.origin === origin && !link.search && !link.hash && link.pathname === nextPath);
+    .find(link => link.origin === origin && !link.search && !link.hash &&
+      link.pathname.endsWith(nextSuffix) && searchKey(link.pathname) === currentSearch);
   if (page < totalPages && !next)
     throw new Error("COMC did not show the next consecutive catalogue page.");
   if (page > totalPages || totalPages > 20000)
