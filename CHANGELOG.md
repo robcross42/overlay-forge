@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.8 - 2026-12-06
+
+### 2026-12-06
+
+#### Documentation
+
+- 02:05:18 EST - Add an agent rule to clean verified inactive Overlay Forge build caches when disk space is low, while preserving running builds and user data.
+
 ## 1.10.7 - 2026-12-06
 
 ### 2026-12-06

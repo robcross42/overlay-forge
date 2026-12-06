@@ -160,6 +160,12 @@ For broad cleanup or architecture work, run `npm run build`, `cargo build`, `car
 - Do not introduce arbitrary command execution through SQLite, scheduler rows, Lua payloads, or user-editable config.
 - Keep generated local files, screenshots, plugin binaries, third-party DLLs, and machine-specific outputs out of git unless documentation explicitly says otherwise.
 
+## Build Cache Cleanup
+
+Before a large local build, and whenever the filesystem holding the Overlay Forge checkouts has less than 20 GiB free or is at least 85% full, inspect free space and the largest build directories. Reclaim space automatically from unused, reproducible Cargo `target` directories in inactive Overlay Forge worktrees and old Overlay Forge preview/cache directories. This is an agent workflow during development work, not a background scheduled deletion job.
+
+Before removing a directory, verify its resolved path is the intended directory, it contains Cargo's `CACHEDIR.TAG`, and no running app, server, Cargo process, or Rust compiler is using it. Keep the active checkout's build output while its app or build is running. Never include source, Git metadata, SQLite databases, COMC browser profiles, credentials, current diagnostics, or deployed binaries in this cleanup. If a directory's purpose or activity is uncertain, leave it in place. Report the paths removed and free space before and after cleanup.
+
 ## Local Dev HTML Review Rules
 
 - When editing a local dev/review HTML file outside the repository, such as an exported build-guide step review file in Downloads, automatically open it in the default browser after the edit is complete so the latest saved version is visible for review.
