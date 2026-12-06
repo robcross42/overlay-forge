@@ -105,7 +105,7 @@ impl CatalogScope {
             }
             "topps-chrome" => set.contains("Topps_Chrome"),
             "panini-prizm" => set.contains("Panini_Prizm") || set.starts_with("Prizm_-"),
-            "bowman-chrome" => set.contains("Bowman_Chrome"),
+            "bowman-chrome" => set.contains("Bowman_Chrome") || set.contains("Bowman_-_Chrome"),
             "donruss-optic" => set.contains("Donruss_Optic"),
             _ => false,
         }
@@ -129,6 +129,8 @@ pub struct CatalogPage {
     pub url: String,
     pub page: u32,
     pub total_pages: u32,
+    pub page_size: u32,
+    pub sort: String,
     pub cards: Vec<CatalogCard>,
     pub next_url: Option<String>,
     pub all_items: bool,
@@ -171,6 +173,7 @@ impl CatalogIndex {
                 family TEXT NOT NULL, query TEXT NOT NULL, filter TEXT NOT NULL,
                 next_url TEXT NOT NULL, last_page INTEGER NOT NULL DEFAULT 0,
                 total_pages INTEGER, complete INTEGER NOT NULL DEFAULT 0,
+                sort_phase TEXT NOT NULL DEFAULT 'card',
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE IF NOT EXISTS comc_index_cards (
@@ -191,6 +194,12 @@ impl CatalogIndex {
             CREATE INDEX IF NOT EXISTS comc_index_sales_queue
                 ON comc_index_cards(sales_status,catalog_id);"
         )?;
+        let has_phase: i64 = tx.query_row(
+            "SELECT count(*) FROM pragma_table_info('comc_index_scopes') WHERE name='sort_phase'",
+            [], |r| r.get(0))?;
+        if has_phase == 0 {
+            tx.execute_batch("ALTER TABLE comc_index_scopes ADD COLUMN sort_phase TEXT NOT NULL DEFAULT 'card'")?;
+        }
         for scope in CatalogScope::all() {
             tx.execute(
                 "INSERT OR IGNORE INTO comc_index_scopes
@@ -199,6 +208,10 @@ impl CatalogIndex {
                 params![scope.key, scope.sport, scope.season, scope.family,
                     scope.query, scope.filter, scope.start_url()],
             )?;
+            tx.execute("UPDATE comc_index_scopes SET next_url=?2,last_page=0,total_pages=NULL
+                WHERE scope_key=?1 AND complete=0 AND sort_phase='card'
+                AND total_pages>100 AND last_page>0",
+                params![scope.key, scope.start_url()])?;
         }
         tx.commit()?;
         Ok(())
@@ -207,7 +220,8 @@ impl CatalogIndex {
     pub fn next_scope(&self) -> Result<Option<(CatalogScope, String, u32)>, InventoryError> {
         let db = self.connection()?;
         db.query_row(
-            "SELECT scope_key,sport,season,family,query,filter,next_url,last_page+1
+            "SELECT scope_key,sport,season,family,query,filter,next_url,
+                CASE sort_phase WHEN 'oldest' THEN last_page-99 ELSE last_page+1 END
              FROM comc_index_scopes WHERE complete=0
              ORDER BY CASE WHEN family='young-guns' THEN 0 ELSE 1 END,
                  season, sport, family LIMIT 1",
@@ -222,20 +236,25 @@ impl CatalogIndex {
         let invalid = InventoryError::Invalid("COMC did not return the verified catalogue page.");
         let actual = Url::parse(&page.url).map_err(|_| invalid)?;
         let expected = Url::parse(expected_url).map_err(|_| invalid)?;
+        let sort_segment = match page.sort.as_str() {
+            "c" => "sc", "n" => "sn", "o" => "so", _ => return Err(invalid),
+        };
         if actual.scheme() != "https" || actual.host_str() != Some("www.comc.com")
             || actual.port_or_known_default() != Some(443) || !actual.username().is_empty()
             || actual.password().is_some()
             || actual.query().is_some() || actual.fragment().is_some()
             || !actual.path().starts_with(&format!("/Cards/{}/{},", scope.sport,scope.season))
+            || actual.path().split(',').nth(1) != Some(sort_segment)
             || expected.scheme() != "https" || expected.host_str() != Some("www.comc.com")
             || expected.port_or_known_default() != Some(443) || !expected.username().is_empty()
             || expected.password().is_some() || expected.query().is_some()
             || expected.fragment().is_some()
             || page.page != expected_page || page.total_pages < page.page
-            || page.total_pages > 20_000 || !page.all_items
+            || page.total_pages > 200 || !page.all_items || page.page_size != 100
+            || (page.total_pages > 1 && page.cards.is_empty())
             || page.filter != scope.filter
             || !page.query.eq_ignore_ascii_case(&scope.query)
-            || page.cards.len() > 500 {
+            || page.cards.len() > page.page_size as usize {
             return Err(invalid);
         }
         if page.page < page.total_pages {
@@ -244,17 +263,27 @@ impl CatalogIndex {
                 || next.port_or_known_default() != Some(443) || !next.username().is_empty()
                 || next.password().is_some() || next.query().is_some() || next.fragment().is_some()
                 || !next.path().starts_with(&format!("/Cards/{}/{},", scope.sport,scope.season))
+                || next.path().split(',').nth(1) != Some(sort_segment)
                 || !next.path().ends_with(&format!(",p{}",page.page+1)) {
                 return Err(invalid);
             }
         }
         let mut db = self.connection()?;
         let tx = db.transaction()?;
-        let (last_page, total): (u32,Option<u32>) = tx.query_row(
-            "SELECT last_page,total_pages FROM comc_index_scopes WHERE scope_key=?1",
-            [&scope.key], |r| Ok((r.get(0)?,r.get(1)?)),
+        let (last_page, total, phase): (u32,Option<u32>,String) = tx.query_row(
+            "SELECT last_page,total_pages,sort_phase FROM comc_index_scopes WHERE scope_key=?1",
+            [&scope.key], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         )?;
-        if last_page + 1 != page.page || total.is_some_and(|n| n != page.total_pages) {
+        let expected_sort = match phase.as_str() {
+            "card" if page.total_pages <= 100 => "c",
+            "card" | "newest" => "n",
+            "oldest" => "o",
+            _ => return Err(invalid),
+        };
+        let expected_last = if phase == "oldest" { page.page + 100 } else { page.page };
+        if last_page + 1 != expected_last || page.page > 100
+            || page.sort != expected_sort
+            || total.is_some_and(|n| n != page.total_pages) {
             return Err(invalid);
         }
         let mut added = 0;
@@ -274,11 +303,21 @@ impl CatalogIndex {
             tx.execute("INSERT OR IGNORE INTO comc_index_scope_cards(scope_key,catalog_id) VALUES(?1,?2)",
                 params![scope.key,id])?;
         }
+        let (next_url, next_phase, complete) = if page.total_pages > 100 && page.page == 100
+            && phase != "oldest" {
+            let oldest = page.url.replace(",sn,", ",so,");
+            if oldest == page.url || !oldest.ends_with(",p100") { return Err(invalid); }
+            (oldest.trim_end_matches(",p100").to_string(), "oldest", false)
+        } else {
+            (page.next_url.unwrap_or_default(),
+                if phase == "card" && page.total_pages > 100 { "newest" }
+                else { phase.as_str() },
+                page.page == page.total_pages.min(100))
+        };
         tx.execute(
             "UPDATE comc_index_scopes SET next_url=?2,last_page=?3,total_pages=?4,
-             complete=?5,updated_at=CURRENT_TIMESTAMP WHERE scope_key=?1",
-            params![scope.key,page.next_url.unwrap_or_default(),page.page,page.total_pages,
-                page.page == page.total_pages],
+             complete=?5,sort_phase=?6,updated_at=CURRENT_TIMESTAMP WHERE scope_key=?1",
+            params![scope.key,next_url,expected_last,page.total_pages,complete,next_phase],
         )?;
         tx.commit()?;
         Ok(added)

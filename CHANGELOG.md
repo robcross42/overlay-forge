@@ -20,6 +20,19 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.4 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 20:07:42 EST - Cover COMC catalogue searches beyond its readable page-100 boundary with saved Newest and Oldest passes at 100 cards per page; include Bowman - Chrome set variants and reject empty result pages. (#75, #76)
+
+#### Validation
+
+- 20:07:42 EST - Built the frontend and Rust desktop app; verified COMC's 168-page Bowman search, blank page 101, the page-100 Newest-to-Oldest handoff, and 90 matching cards saved from Oldest page 1 in the app-owned session.
+
+
 ## 1.10.3 - 2026-12-05
 
 ### 2026-12-05
