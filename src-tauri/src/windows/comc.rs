@@ -42,6 +42,7 @@ const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
+const RECENT_SALES_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(60);
 const CARD_PAGE_TIMEOUT: &str = "The COMC card page did not respond in time.";
 const RECENT_SALES_TIMEOUT: &str = "The COMC card opened, but reading Recent Sales timed out.";
 const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
@@ -701,6 +702,17 @@ impl ComcWatchBrowser {
             .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
                 let load_timeout = timeout.min(PAGE_TIMEOUT);
+                let (verification_timeout, verification_error) = if matches!(kind, CaptureKind::RecentSales) {
+                    (
+                        RECENT_SALES_VERIFICATION_TIMEOUT,
+                        "COMC automatic security verification did not finish within 60 seconds. This card remains pending; retry the index later.",
+                    )
+                } else {
+                    (
+                        VERIFICATION_TIMEOUT,
+                        "COMC verification did not finish. Run Scan now to try again.",
+                    )
+                };
                 receive
                     .recv_timeout(load_timeout)
                     .or_else(|error| {
@@ -716,23 +728,21 @@ impl ComcWatchBrowser {
                     .map_err(|_| self.pending.timeout(&kind))
                     .and_then(|event| match event {
                         PageEvent::Complete(reply) => reply,
-                        PageEvent::Verification => match receive.recv_timeout(VERIFICATION_TIMEOUT)
+                        PageEvent::Verification => match receive.recv_timeout(verification_timeout)
                         {
                             Ok(PageEvent::Complete(reply)) => reply,
-                            _ => Err(ComcPageError::unavailable(
-                                "COMC verification did not finish. Run Scan now to try again.",
-                            )),
+                            _ => Err(ComcPageError::unavailable(verification_error)),
                         },
                     })
             });
-        let verifying = self
+        let verification_visible = self
             .pending
             .0
             .lock()
             .ok()
             .and_then(|mut pending| pending.take())
-            .is_some_and(|request| request.verifying);
-        if verifying {
+            .is_some_and(|request| request.verifying && !matches!(request.kind, CaptureKind::RecentSales));
+        if verification_visible {
             let app = self.window.app_handle();
             app.state::<crate::AppState>()
                 .windows
@@ -792,14 +802,19 @@ impl PendingPage {
         }
         request.verifying = true;
         let send = request.send.clone();
+        let background_verification = matches!(request.kind, CaptureKind::RecentSales);
         drop(pending);
-        let event = match app
-            .state::<crate::AppState>()
-            .windows
-            .show_comc_verification(app)
-        {
-            Ok(()) => PageEvent::Verification,
-            Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(message))),
+        let event = if background_verification {
+            PageEvent::Verification
+        } else {
+            match app
+                .state::<crate::AppState>()
+                .windows
+                .show_comc_verification(app)
+            {
+                Ok(()) => PageEvent::Verification,
+                Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(message))),
+            }
         };
         let _ = send.try_send(event);
     }

@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.11 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 03:02:42 EST - Keep automatic Recent Sales security checks in the background for up to 60 seconds; pause with the card pending if COMC does not clear them. (#76)
+
+#### Validation
+
+- 03:04:45 EST - Frontend and Rust development builds, version-field review, and scoped diff review passed. Live Recent Sales acceptance was blocked by COMC's unresolved automatic verification during saved sign-in. Tests not run (rapid-development policy).
+
 ## 1.10.10 - 2026-12-06
 
 ### 2026-12-06

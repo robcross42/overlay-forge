@@ -95,7 +95,7 @@ export function ComcCatalogIndex({ transport }: { transport: CatalogIndexTranspo
     <p>Read-only hockey indexing from your signed-in COMC window. Covers 2021–22 through 2025–26 Young Guns and their parallels, plus hockey rookies and serial-numbered cards in Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic. Uses Recent Sales, never paid History Points. Previously indexed cards from other sports remain saved but are paused.</p>
     <button type="button" disabled={running} onClick={() => void run()}>Start or resume indexing</button>{" "}
     {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
-    {running && <p role="status">Reading COMC. A timed-out card is retried once, then deferred for this run. Complete any security verification in the COMC window.</p>}
+    {running && <p role="status">Reading COMC. A timed-out card is retried once, then deferred for this run. Automatic COMC verification runs in the background; the index pauses if it does not clear.</p>}
     {error && <p role="alert">{error}</p>}
     {progress && <div>
       <p>{progress.completedScopes} of {progress.scopes} hockey searches complete · {progress.verifiedPages} verified pages · {progress.cards} exact hockey cards indexed.</p>
