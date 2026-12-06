@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.10 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 02:56:01 EST - Show the app-owned COMC verification window during a challenged Recent Sales card read, then continue the same read after verification. (#76)
+
+#### Validation
+
+- 03:00:21 EST - Rust development build and version-field review passed. The desktop index resumed after COMC verification and saved additional cards. Tests not run (rapid-development policy).
+
 ## 1.10.9 - 2026-12-06
 
 ### 2026-12-06

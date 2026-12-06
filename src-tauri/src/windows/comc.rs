@@ -754,7 +754,10 @@ impl PendingPage {
                 &request.url == url
                     || (matches!(request.kind, CaptureKind::Catalog)
                         && comc_site(url) && url.path().starts_with("/Cards/"))
-                    || (matches!(request.kind, CaptureKind::Watch { manual: true, .. } | CaptureKind::Catalog)
+                    || (matches!(request.kind,
+                        CaptureKind::Watch { manual: true, .. }
+                            | CaptureKind::Catalog
+                            | CaptureKind::RecentSales)
                         && comc_verification(url))
             })
         })
@@ -870,8 +873,11 @@ impl PendingPage {
             CaptureKind::Watch { .. } => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
-        let manual_watch = matches!(request.kind, CaptureKind::Watch { manual: true, .. } | CaptureKind::Catalog);
-        if !(can_read || manual_watch && event == PageLoadEvent::Started) {
+        let interactive_read = matches!(request.kind,
+            CaptureKind::Watch { manual: true, .. }
+                | CaptureKind::Catalog
+                | CaptureKind::RecentSales);
+        if !(can_read || interactive_read && event == PageLoadEvent::Started) {
             return;
         }
         if sign_in_page(url) {
@@ -909,7 +915,7 @@ impl PendingPage {
                     .and_then(|headers| headers.one("cf-mitigated"))
                     .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
                 {
-                    if manual_watch {
+                    if interactive_read {
                         pending_page.show_verification(&app, &identity);
                     } else {
                         let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
