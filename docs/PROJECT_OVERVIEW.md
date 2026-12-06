@@ -2,7 +2,7 @@
 
 ## Current Shape
 
-Overlay Forge 1.10.5
+Overlay Forge 1.10.6
 
 This is a private development version. A headless server now serves the Media family UI to approved Google users in normal browsers; see [Browser server setup](BROWSER_SERVER.md).
 

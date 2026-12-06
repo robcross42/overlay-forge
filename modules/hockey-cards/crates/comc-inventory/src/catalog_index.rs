@@ -5,13 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
 use url::Url;
 
-const SPORTS: &[(&str, bool)] = &[
-    ("Baseball", false),
-    ("Basketball", true),
-    ("Football", false),
-    ("Hockey", true),
-    ("Soccer", true),
-];
+const SPORTS: &[(&str, bool)] = &[("Hockey", true)];
 const FAMILIES: &[(&str, &str)] = &[
     ("topps-chrome", "Topps Chrome"),
     ("panini-prizm", "Panini Prizm"),
@@ -222,7 +216,7 @@ impl CatalogIndex {
         db.query_row(
             "SELECT scope_key,sport,season,family,query,filter,next_url,
                 CASE sort_phase WHEN 'oldest' THEN last_page-99 ELSE last_page+1 END
-             FROM comc_index_scopes WHERE complete=0
+             FROM comc_index_scopes WHERE complete=0 AND sport='Hockey'
              ORDER BY CASE WHEN family='young-guns' THEN 0 ELSE 1 END,
                  season, sport, family LIMIT 1",
             [],
@@ -326,7 +320,7 @@ impl CatalogIndex {
     pub fn next_sale(&self) -> Result<Option<(String,String)>, InventoryError> {
         let db = self.connection()?;
         db.query_row("SELECT catalog_id,source_url FROM comc_index_cards
-            WHERE sales_status='pending' ORDER BY catalog_id LIMIT 1", [],
+            WHERE sport='Hockey' AND sales_status='pending' ORDER BY catalog_id LIMIT 1", [],
             |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(Into::into)
     }
 
@@ -341,13 +335,13 @@ impl CatalogIndex {
     pub fn progress(&self) -> Result<CatalogProgress, InventoryError> {
         let db = self.connection()?;
         Ok(CatalogProgress {
-            scopes: db.query_row("SELECT count(*) FROM comc_index_scopes",[],|r|r.get(0))?,
-            completed_scopes: db.query_row("SELECT count(*) FROM comc_index_scopes WHERE complete=1",[],|r|r.get(0))?,
-            verified_pages: db.query_row("SELECT coalesce(sum(last_page),0) FROM comc_index_scopes",[],|r|r.get(0))?,
-            cards: db.query_row("SELECT count(*) FROM comc_index_cards",[],|r|r.get(0))?,
-            pending_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sales_status='pending'",[],|r|r.get(0))?,
-            completed_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sales_status='complete'",[],|r|r.get(0))?,
-            no_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sales_status='no_sales'",[],|r|r.get(0))?,
+            scopes: db.query_row("SELECT count(*) FROM comc_index_scopes WHERE sport='Hockey'",[],|r|r.get(0))?,
+            completed_scopes: db.query_row("SELECT count(*) FROM comc_index_scopes WHERE sport='Hockey' AND complete=1",[],|r|r.get(0))?,
+            verified_pages: db.query_row("SELECT coalesce(sum(last_page),0) FROM comc_index_scopes WHERE sport='Hockey'",[],|r|r.get(0))?,
+            cards: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sport='Hockey'",[],|r|r.get(0))?,
+            pending_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sport='Hockey' AND sales_status='pending'",[],|r|r.get(0))?,
+            completed_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sport='Hockey' AND sales_status='complete'",[],|r|r.get(0))?,
+            no_sales: db.query_row("SELECT count(*) FROM comc_index_cards WHERE sport='Hockey' AND sales_status='no_sales'",[],|r|r.get(0))?,
         })
     }
 }

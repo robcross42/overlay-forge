@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge"
-version = "1.10.5"
+version = "1.10.6"
 description = "Private launcher for Overlay Forge products."
 authors = ["Overlay Forge"]
 edition = "2021"

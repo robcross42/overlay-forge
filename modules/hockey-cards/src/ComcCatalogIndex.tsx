@@ -69,13 +69,13 @@ export function ComcCatalogIndex({ transport }: { transport: CatalogIndexTranspo
     && progress.pendingSales === 0;
   return <section aria-label="COMC card index">
     <h2>COMC card index</h2>
-    <p>Read-only indexing from your signed-in COMC window. Covers 2021–22 through 2025–26 Young Guns and their parallels, plus rookie and serial-numbered cards in the synced agent’s four named product families. Uses Recent Sales, never paid History Points.</p>
+    <p>Read-only hockey indexing from your signed-in COMC window. Covers 2021–22 through 2025–26 Young Guns and their parallels, plus hockey rookies and serial-numbered cards in Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic. Uses Recent Sales, never paid History Points. Previously indexed cards from other sports remain saved but are paused.</p>
     <button type="button" disabled={running} onClick={() => void run()}>Start or resume indexing</button>{" "}
     {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
     {running && <p role="status">Reading COMC. Complete any security verification in the COMC window.</p>}
     {error && <p role="alert">{error}</p>}
     {progress && <div>
-      <p>{progress.completedScopes} of {progress.scopes} searches complete · {progress.verifiedPages} verified pages · {progress.cards} exact COMC cards indexed.</p>
+      <p>{progress.completedScopes} of {progress.scopes} hockey searches complete · {progress.verifiedPages} verified pages · {progress.cards} exact hockey cards indexed.</p>
       <p>{progress.completedSales} cards with Recent Sales · {progress.noSales} with no Recent Sales · {progress.pendingSales} awaiting sales read.</p>
       {done && <p role="status">The available COMC search pages and Recent Sales reads are complete for this index.</p>}
     </div>}

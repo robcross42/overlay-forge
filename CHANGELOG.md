@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.6 - 2026-12-05
+
+### 2026-12-05
+
+#### Changed
+
+- 20:49:07 EST - Limit the COMC catalogue and Recent Sales index to hockey; preserve previously indexed other-sport cards and their saved cursors without continuing their scans. (#75, #76)
+
 ## 1.10.5 - 2026-12-05
 
 ### 2026-12-05
