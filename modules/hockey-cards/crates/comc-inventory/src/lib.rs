@@ -1,5 +1,6 @@
 //! Access to saved COMC inventory observations.
 pub mod import;
+pub mod catalog_index;
 pub mod market;
 pub mod research;
 pub mod sales;

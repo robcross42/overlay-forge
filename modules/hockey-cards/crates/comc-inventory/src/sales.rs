@@ -8,7 +8,8 @@ use url::Url;
 use crate::InventoryError;
 
 const HOST: &str = "www.comc.com";
-const MAX_RECENT_ROWS: usize = 2_000;
+const MAX_RECENT_ROWS: usize = 20_000;
+const MAX_DISPLAY_ROWS: usize = 2_000;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,8 +31,7 @@ impl CardReference {
     }
 
     pub fn from_market_url(input: &str) -> Result<Self, InventoryError> {
-        let invalid =
-            InventoryError::Invalid("Enter a COMC Hockey market card URL or a numeric catalog ID.");
+        let invalid = InventoryError::Invalid("Enter a COMC sports card URL or a numeric catalog ID.");
         if input.len() > 2048 {
             return Err(invalid);
         }
@@ -47,7 +47,8 @@ impl CardReference {
             return Err(invalid);
         }
         let mut path = url.path_segments().ok_or(invalid)?;
-        if path.next() != Some("Cards") || path.next() != Some("Hockey") {
+        if path.next() != Some("Cards")
+            || !matches!(path.next(), Some("Baseball" | "Basketball" | "Football" | "Hockey" | "Soccer")) {
             return Err(invalid);
         }
         let segments: Vec<_> = path.collect();
@@ -150,6 +151,8 @@ pub struct SalesPage {
     pub cards: Vec<CardReference>,
     pub selected: Option<CardReference>,
     pub sales: Vec<SaleRow>,
+    pub saved_cards: i64,
+    pub saved_sales: i64,
 }
 
 #[derive(Serialize)]
@@ -175,7 +178,22 @@ impl SalesHistory {
 
     pub fn query(&self, input: SalesQuery) -> Result<SalesPage, InventoryError> {
         let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let cards_query = if has_catalog_cards(&db)? {
+        let catalog_cards = has_catalog_cards(&db)?;
+        let saved_cards = db.query_row(
+            if catalog_cards {
+                "SELECT COUNT(*) FROM comc_sales_cards"
+            } else {
+                "SELECT COUNT(DISTINCT catalog_id) FROM comc_sales_observations"
+            },
+            [],
+            |row| row.get(0),
+        )?;
+        let saved_sales = db.query_row(
+            "SELECT COUNT(*) FROM comc_sales_observations",
+            [],
+            |row| row.get(0),
+        )?;
+        let cards_query = if catalog_cards {
             "SELECT card.catalog_id, card.source_url FROM comc_sales_cards card
              JOIN comc_sales_observations o USING(catalog_id)
              GROUP BY card.catalog_id ORDER BY max(o.sold_on) DESC, card.catalog_id LIMIT 50"
@@ -206,8 +224,7 @@ impl SalesHistory {
             .card
             .as_deref()
             .map(CardReference::from_input)
-            .transpose()?
-            .or_else(|| cards.first().cloned());
+            .transpose()?;
         let mut sales = Vec::new();
         if let Some(card) = selected.as_mut() {
             if card.source_url.is_none() {
@@ -221,13 +238,15 @@ impl SalesHistory {
                  WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
             )?;
             sales = statement
-                .query_map(params![card.catalog_id, MAX_RECENT_ROWS], read_row)?
+                .query_map(params![card.catalog_id, MAX_DISPLAY_ROWS], read_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
         }
         Ok(SalesPage {
             cards,
             selected,
             sales,
+            saved_cards,
+            saved_sales,
         })
     }
 

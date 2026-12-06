@@ -1,7 +1,9 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
 use super::{comc_trace, WindowKind, WindowManager};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
-use hockey_comc_inventory::{import::InventoryCapture, market::MarketView, sales::SaleRow};
+use hockey_comc_inventory::{
+    catalog_index::CatalogPage, import::InventoryCapture, market::MarketView, sales::SaleRow,
+};
 use javascriptcore::ValueExt;
 use serde::Deserialize;
 use std::{
@@ -33,11 +35,16 @@ const INVENTORY_PARSER: &str =
     include_str!("../../../modules/hockey-cards/src/comcInventoryCapture.mjs");
 const RECENT_SALES_READER: &str =
     include_str!("../../../modules/hockey-cards/src/comcRecentSales.mjs");
+const CATALOG_READER: &str =
+    include_str!("../../../modules/hockey-cards/src/comcCatalogueReader.mjs");
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
+const RECENT_SALES_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(60);
+const CARD_PAGE_TIMEOUT: &str = "The COMC card page did not respond in time.";
+const RECENT_SALES_TIMEOUT: &str = "The COMC card opened, but reading Recent Sales timed out.";
 const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
 
 #[derive(Debug)]
@@ -49,6 +56,15 @@ pub enum ComcPageError {
 impl ComcPageError {
     fn unavailable(message: &str) -> Self {
         Self::Unavailable(message.into())
+    }
+
+    pub fn is_recent_sales_timeout(&self) -> bool {
+        matches!(self, Self::Unavailable(message) if
+            message == CARD_PAGE_TIMEOUT || message == RECENT_SALES_TIMEOUT)
+    }
+
+    pub fn is_initial_card_timeout(&self) -> bool {
+        matches!(self, Self::Unavailable(message) if message == CARD_PAGE_TIMEOUT)
     }
 }
 
@@ -76,6 +92,7 @@ enum Capture {
     Inventory(InventoryCapture),
     Market(MarketView),
     RecentSales(RecentSalesCapture),
+    Catalog(CatalogPage),
 }
 
 #[derive(Deserialize)]
@@ -89,6 +106,7 @@ enum CaptureKind {
     Watch { page: u8, manual: bool },
     Inventory,
     RecentSales,
+    Catalog,
 }
 
 type PageReply = Result<Capture, ComcPageError>;
@@ -146,9 +164,10 @@ impl WindowManager {
             window
         } else {
             let login = self.comc_sign_in.clone();
+            let focus_for_manual_sign_in = credentials.is_none();
             let window = comc_builder(app, kind)?
                 .visible(true)
-                .focused(true)
+                .focused(focus_for_manual_sign_in)
                 .on_navigation(|url| {
                     comc_trace::navigation(
                         url,
@@ -388,7 +407,13 @@ impl ComcSignInState {
                          field.dispatchEvent(new Event('input', {{ bubbles: true }}));
                          field.dispatchEvent(new Event('change', {{ bubbles: true }}));
                      }}
-                     return true;
+                     const submit = form.querySelector('#next, button[type=submit], input[type=submit]');
+                     if (submit && !submit.disabled && submit.getClientRects().length) {{
+                         await new Promise(resolve => setTimeout(resolve, 100));
+                         submit.click();
+                         return true;
+                     }}
+                     return false;
                  }}
                  await new Promise(resolve => setTimeout(resolve, 250));
              }}
@@ -412,9 +437,9 @@ impl ComcSignInState {
                 None::<&webkit2gtk::gio::Cancellable>,
                 move |result| {
                     let message = if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
-                        "COMC sign-in fields filled. Review and submit them in the COMC window."
+                        "Saved COMC sign-in submitted. Complete any security verification in the COMC window."
                     } else {
-                        "Could not fill the COMC sign-in fields. You can enter them in the COMC window."
+                        "Could not submit the saved COMC sign-in. Review the COMC window and continue there."
                     };
                     let _ = app.emit_to(WindowKind::Main.label(), FILL_STATUS_EVENT, message);
                 },
@@ -525,6 +550,27 @@ fn recent_sales_script(source: &str) -> String {
     )
 }
 
+fn catalog_script() -> String {
+    let (inventory, _) = INVENTORY_PARSER
+        .rsplit_once("\nexport ")
+        .unwrap_or_default();
+    let (_, reader) = CATALOG_READER.split_once('\n').unwrap_or_default();
+    let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
+    let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
+    format!(
+        "const {{parseComcHtml, visibleText}} = (() => {{ {inventory}
+            return {{parseComcHtml, visibleText}};
+        }})();
+        {reader}
+        if (document.readyState === 'loading') {{
+            await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {{once:true}}));
+        }}
+        if (!({signed_in})) return {{needsSignIn:true}};
+        try {{ return {{capture: await readAllItemsCatalog(document, location.href)}}; }}
+        catch (error) {{ return {{error: error instanceof Error ? error.message : 'COMC catalogue read failed.'}}; }}"
+    )
+}
+
 fn comc_builder(
     app: &AppHandle,
     kind: WindowKind,
@@ -615,11 +661,18 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(185))? {
+        match self.read(source, CaptureKind::RecentSales, Duration::from_secs(1230))? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",
             )),
+        }
+    }
+
+    pub fn read_catalog_page(&self, source: &str) -> Result<CatalogPage, ComcPageError> {
+        match self.read(source, CaptureKind::Catalog, Duration::from_secs(60))? {
+            Capture::Catalog(page) => Ok(page),
+            _ => Err(ComcPageError::unavailable("Invalid COMC catalogue response.")),
         }
     }
 
@@ -649,6 +702,17 @@ impl ComcWatchBrowser {
             .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
                 let load_timeout = timeout.min(PAGE_TIMEOUT);
+                let (verification_timeout, verification_error) = if matches!(kind, CaptureKind::RecentSales) {
+                    (
+                        RECENT_SALES_VERIFICATION_TIMEOUT,
+                        "COMC automatic security verification did not finish within 60 seconds. This card remains pending; retry the index later.",
+                    )
+                } else {
+                    (
+                        VERIFICATION_TIMEOUT,
+                        "COMC verification did not finish. Run Scan now to try again.",
+                    )
+                };
                 receive
                     .recv_timeout(load_timeout)
                     .or_else(|error| {
@@ -664,23 +728,21 @@ impl ComcWatchBrowser {
                     .map_err(|_| self.pending.timeout(&kind))
                     .and_then(|event| match event {
                         PageEvent::Complete(reply) => reply,
-                        PageEvent::Verification => match receive.recv_timeout(VERIFICATION_TIMEOUT)
+                        PageEvent::Verification => match receive.recv_timeout(verification_timeout)
                         {
                             Ok(PageEvent::Complete(reply)) => reply,
-                            _ => Err(ComcPageError::unavailable(
-                                "COMC verification did not finish. Run Scan now to try again.",
-                            )),
+                            _ => Err(ComcPageError::unavailable(verification_error)),
                         },
                     })
             });
-        let verifying = self
+        let verification_visible = self
             .pending
             .0
             .lock()
             .ok()
             .and_then(|mut pending| pending.take())
-            .is_some_and(|request| request.verifying);
-        if verifying {
+            .is_some_and(|request| request.verifying && !matches!(request.kind, CaptureKind::RecentSales));
+        if verification_visible {
             let app = self.window.app_handle();
             app.state::<crate::AppState>()
                 .windows
@@ -700,7 +762,12 @@ impl PendingPage {
         self.0.lock().ok().is_some_and(|pending| {
             pending.as_ref().is_some_and(|request| {
                 &request.url == url
-                    || (matches!(request.kind, CaptureKind::Watch { manual: true, .. })
+                    || (matches!(request.kind, CaptureKind::Catalog)
+                        && comc_site(url) && url.path().starts_with("/Cards/"))
+                    || (matches!(request.kind,
+                        CaptureKind::Watch { manual: true, .. }
+                            | CaptureKind::Catalog
+                            | CaptureKind::RecentSales)
                         && comc_verification(url))
             })
         })
@@ -735,14 +802,19 @@ impl PendingPage {
         }
         request.verifying = true;
         let send = request.send.clone();
+        let background_verification = matches!(request.kind, CaptureKind::RecentSales);
         drop(pending);
-        let event = match app
-            .state::<crate::AppState>()
-            .windows
-            .show_comc_verification(app)
-        {
-            Ok(()) => PageEvent::Verification,
-            Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(message))),
+        let event = if background_verification {
+            PageEvent::Verification
+        } else {
+            match app
+                .state::<crate::AppState>()
+                .windows
+                .show_comc_verification(app)
+            {
+                Ok(()) => PageEvent::Verification,
+                Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(message))),
+            }
         };
         let _ = send.try_send(event);
     }
@@ -768,6 +840,7 @@ impl PendingPage {
                         CaptureKind::Inventory => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch { .. } => "The COMC watch page could not load.",
+                        CaptureKind::Catalog => "The COMC catalogue page could not load.",
                     };
                     let _ = request.send.try_send(PageEvent::Complete(Err(
                         ComcPageError::unavailable(message),
@@ -793,10 +866,11 @@ impl PendingPage {
                 "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
             }
             CaptureKind::RecentSales if self.is_evaluating() => {
-                "The COMC card opened, but reading Recent Sales timed out."
+                RECENT_SALES_TIMEOUT
             }
-            CaptureKind::RecentSales => "The COMC card page did not respond in time.",
+            CaptureKind::RecentSales => CARD_PAGE_TIMEOUT,
             CaptureKind::Watch { .. } => "COMC did not finish loading. Check your connection and try again.",
+            CaptureKind::Catalog => "COMC catalogue did not finish loading. Check your connection and try again.",
         };
         ComcPageError::unavailable(message)
     }
@@ -810,12 +884,15 @@ impl PendingPage {
         };
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
-            CaptureKind::Inventory | CaptureKind::RecentSales => PageLoadEvent::Started,
+            CaptureKind::Inventory | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
             CaptureKind::Watch { .. } => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
-        let manual_watch = matches!(request.kind, CaptureKind::Watch { manual: true, .. });
-        if !(can_read || manual_watch && event == PageLoadEvent::Started) {
+        let interactive_read = matches!(request.kind,
+            CaptureKind::Watch { manual: true, .. }
+                | CaptureKind::Catalog
+                | CaptureKind::RecentSales);
+        if !(can_read || interactive_read && event == PageLoadEvent::Started) {
             return;
         }
         if sign_in_page(url) {
@@ -824,11 +901,12 @@ impl PendingPage {
                 .try_send(PageEvent::Complete(Err(ComcPageError::NeedsSignIn)));
             return;
         }
-        if &request.url != url || request.evaluating {
+        if (&request.url != url && !(matches!(request.kind, CaptureKind::Catalog)
+            && comc_site(url) && url.path().starts_with("/Cards/"))) || request.evaluating {
             return;
         }
         request.evaluating = can_read;
-        let expected_url = request.url.clone();
+        let expected_url = url.clone();
         let kind = request.kind;
         let identity = request.identity.clone();
         let send = request.send.clone();
@@ -852,7 +930,7 @@ impl PendingPage {
                     .and_then(|headers| headers.one("cf-mitigated"))
                     .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
                 {
-                    if manual_watch {
+                    if interactive_read {
                         pending_page.show_verification(&app, &identity);
                     } else {
                         let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
@@ -871,6 +949,7 @@ impl PendingPage {
                     {
                         let page = match kind {
                             CaptureKind::Inventory => "Inventory Manager",
+                            CaptureKind::Catalog => "catalogue page (initial GET)",
                             _ => "card page (initial GET)",
                         };
                         let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::Unavailable(format!(
@@ -949,6 +1028,16 @@ impl PendingPage {
                     CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
                             &recent_sales_script(expected_url.as_str()),
+                            None,
+                            Some(COMC_SCRIPT_WORLD),
+                            None,
+                            None::<&webkit2gtk::gio::Cancellable>,
+                            handle_result,
+                        );
+                    }
+                    CaptureKind::Catalog => {
+                        webview.call_async_javascript_function(
+                            &catalog_script(),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,

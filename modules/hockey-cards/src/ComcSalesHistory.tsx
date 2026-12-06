@@ -14,6 +14,8 @@ export type SalesPage = {
   cards: CardReference[];
   selected: CardReference | null;
   sales: SaleRow[];
+  savedCards: number;
+  savedSales: number;
 };
 export type SalesTransport = (card: string | null) => Promise<SalesPage>;
 export type RecentSalesTransport = (
@@ -29,13 +31,17 @@ export function ComcSalesHistory({
   importSales,
   readRecentSales,
   requestedCard,
+  visible,
 }: {
   sales: SalesTransport;
   importSales?: SalesCaptureTransport;
   readRecentSales?: RecentSalesTransport;
   requestedCard?: { url: string };
+  visible: boolean;
 }) {
   const [history, setHistory] = useState<SalesPage>();
+  const [summary, setSummary] = useState<{ savedCards: number; savedSales: number }>();
+  const [summaryError, setSummaryError] = useState("");
   const [salesError, setSalesError] = useState("");
   const [cardInput, setCardInput] = useState("");
   const [reading, setReading] = useState(false);
@@ -46,12 +52,16 @@ export function ComcSalesHistory({
   });
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     setHistory(undefined);
     setSalesError("");
     void sales(selection.card).then(
       (result) => {
-        if (active) setHistory(result);
+        if (active) {
+          setHistory(result);
+          setSummary({ savedCards: result.savedCards, savedSales: result.savedSales });
+        }
       },
       (error: unknown) => {
         if (active)
@@ -65,7 +75,25 @@ export function ComcSalesHistory({
     return () => {
       active = false;
     };
-  }, [selection, sales]);
+  }, [selection, sales, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void sales(null).then(
+        (result) => {
+          if (!active) return;
+          setSummary((previous) =>
+            previous?.savedCards === result.savedCards && previous.savedSales === result.savedSales
+              ? previous : { savedCards: result.savedCards, savedSales: result.savedSales });
+          setSummaryError("");
+        },
+        () => { if (active) setSummaryError("Saved sales count could not refresh."); },
+      );
+    }, 5_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [sales, visible]);
 
   useEffect(() => {
     if (!requestedCard) return;
@@ -102,6 +130,10 @@ export function ComcSalesHistory({
   return (
     <section className="panel" aria-label="Saved COMC sales history">
       <h2>Saved sales history</h2>
+      {summary && <p role="status">
+        {summary.savedSales.toLocaleString("en-US")} saved sale rows across {summary.savedCards.toLocaleString("en-US")} cards.
+      </p>}
+      {summaryError && <p role="alert">{summaryError}</p>}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -117,6 +149,10 @@ export function ComcSalesHistory({
           />
         </label>
         <button type="submit">Load saved sales</button>
+        {selection.card && <button type="button" onClick={() => {
+          setCardInput("");
+          setSelection({ card: null });
+        }}>Show totals</button>}
         {readRecentSales && (
           <button type="button" disabled={reading || !cardInput.trim()}
             onClick={() => void readCard()}>
@@ -151,7 +187,7 @@ export function ComcSalesHistory({
       )}
       {history && history.cards.length > 0 && (
         <label>
-          Saved cards
+          Recently sold cards (up to 50 shown)
           <select
             value={
               history.cards.some(
@@ -198,7 +234,10 @@ export function ComcSalesHistory({
           )}
         </p>
       )}
-      {history && history.sales.length === 0 && (
+      {history && !history.selected && history.savedCards > 0 && (
+        <p>Select a card to view its sale dates and prices.</p>
+      )}
+      {history && history.sales.length === 0 && (history.selected || history.savedCards === 0) && (
         <p role="status">
           {history.selected
             ? `No saved sales for catalog ID ${history.selected.catalogId}.`
