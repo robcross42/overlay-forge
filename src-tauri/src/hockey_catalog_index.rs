@@ -5,7 +5,7 @@ use hockey_comc_inventory::{
     sales::{SalesHistory, SalesObservation},
 };
 use serde::Serialize;
-use std::{sync::Mutex, thread, time::Duration};
+use std::{collections::HashSet, sync::Mutex, thread, time::Duration};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 static RUN: Mutex<()> = Mutex::new(());
@@ -19,6 +19,8 @@ pub struct IndexStep {
     sales_checked: usize,
     sales_added: usize,
     interruption: Option<String>,
+    timed_out_card: Option<String>,
+    retryable_card: Option<String>,
     more: bool,
 }
 
@@ -51,17 +53,25 @@ pub async fn hockey_catalog_index_progress(
 pub async fn hockey_catalog_index_step(
     window: WebviewWindow,
     session_id: String,
+    skip_card_ids: Option<Vec<String>>,
 ) -> Result<IndexStep, String> {
     if window.label() != "main" {
         return Err("COMC indexing is available in the main app only.".into());
     }
+    let skip_card_ids = skip_card_ids.unwrap_or_default();
+    if skip_card_ids.len() > 100 || skip_card_ids.iter().any(|id| {
+        id.is_empty() || id.len() > 32 || !id.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err("Invalid deferred COMC card IDs.".into());
+    }
+    let skipped: HashSet<String> = skip_card_ids.into_iter().collect();
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || run(&app, &session_id))
+    tauri::async_runtime::spawn_blocking(move || run(&app, &session_id, &skipped))
         .await
         .map_err(|_| "COMC indexing was interrupted.".to_owned())?
 }
 
-fn run(app: &AppHandle, session_id: &str) -> Result<IndexStep, String> {
+fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<IndexStep, String> {
     let state = app.state::<AppState>();
     drop(ProfileService::require_admin(&state, session_id)?);
     let _running = RUN
@@ -78,6 +88,8 @@ fn run(app: &AppHandle, session_id: &str) -> Result<IndexStep, String> {
     let mut sales_checked = 0;
     let mut sales_added = 0;
     let mut interruption = None;
+    let mut timed_out_card = None;
+    let mut retryable_card = None;
 
     for _ in 0..1 {
         let Some((scope, url, page_number)) = store.next_scope().map_err(|error| error.to_string())? else {
@@ -105,7 +117,7 @@ fn run(app: &AppHandle, session_id: &str) -> Result<IndexStep, String> {
 
     if interruption.is_none() {
         for _ in 0..1 {
-            let Some((id, url)) = store.next_sale().map_err(|error| error.to_string())? else {
+            let Some((id, url)) = store.next_sale(skipped).map_err(|error| error.to_string())? else {
                 break;
             };
             drop(ProfileService::require_admin(&state, session_id)?);
@@ -126,6 +138,12 @@ fn run(app: &AppHandle, session_id: &str) -> Result<IndexStep, String> {
                     sales_checked += 1;
                 }
                 Err(error) => {
+                    if error.is_recent_sales_timeout() {
+                        timed_out_card = Some(id.clone());
+                        if error.is_initial_card_timeout() {
+                            retryable_card = Some(id.clone());
+                        }
+                    }
                     interruption = Some(format!("COMC card {id}: {}", page_error(error)));
                     break;
                 }
@@ -134,8 +152,9 @@ fn run(app: &AppHandle, session_id: &str) -> Result<IndexStep, String> {
         }
     }
     let progress = store.progress().map_err(|error| error.to_string())?;
-    let more = progress.completed_scopes < progress.scopes || progress.pending_sales > 0;
-    Ok(IndexStep { progress, pages, cards_added, sales_checked, sales_added, interruption, more })
+    let more = progress.completed_scopes < progress.scopes
+        || store.next_sale(skipped).map_err(|error| error.to_string())?.is_some();
+    Ok(IndexStep { progress, pages, cards_added, sales_checked, sales_added, interruption, timed_out_card, retryable_card, more })
 }
 
 fn page_error(error: crate::windows::ComcPageError) -> String {

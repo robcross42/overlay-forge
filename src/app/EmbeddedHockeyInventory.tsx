@@ -40,7 +40,7 @@ export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
   );
   const catalogIndex = useMemo<CatalogIndexTransport>(() => ({
     progress: () => invoke("hockey_catalog_index_progress", { sessionId }),
-    step: () => invoke("hockey_catalog_index_step", { sessionId }),
+    step: skipCardIds => invoke("hockey_catalog_index_step", { sessionId, skipCardIds }),
   }), [sessionId]);
   return <ComcWorkspace inventory={load} refreshInventory={available?.inventoryRefresh ? refresh : undefined}
     market={available?.market ? market : undefined}

@@ -42,6 +42,8 @@ const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
+const CARD_PAGE_TIMEOUT: &str = "The COMC card page did not respond in time.";
+const RECENT_SALES_TIMEOUT: &str = "The COMC card opened, but reading Recent Sales timed out.";
 const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
 
 #[derive(Debug)]
@@ -53,6 +55,15 @@ pub enum ComcPageError {
 impl ComcPageError {
     fn unavailable(message: &str) -> Self {
         Self::Unavailable(message.into())
+    }
+
+    pub fn is_recent_sales_timeout(&self) -> bool {
+        matches!(self, Self::Unavailable(message) if
+            message == CARD_PAGE_TIMEOUT || message == RECENT_SALES_TIMEOUT)
+    }
+
+    pub fn is_initial_card_timeout(&self) -> bool {
+        matches!(self, Self::Unavailable(message) if message == CARD_PAGE_TIMEOUT)
     }
 }
 
@@ -837,9 +848,9 @@ impl PendingPage {
                 "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
             }
             CaptureKind::RecentSales if self.is_evaluating() => {
-                "The COMC card opened, but reading Recent Sales timed out."
+                RECENT_SALES_TIMEOUT
             }
-            CaptureKind::RecentSales => "The COMC card page did not respond in time.",
+            CaptureKind::RecentSales => CARD_PAGE_TIMEOUT,
             CaptureKind::Watch { .. } => "COMC did not finish loading. Check your connection and try again.",
             CaptureKind::Catalog => "COMC catalogue did not finish loading. Check your connection and try again.",
         };

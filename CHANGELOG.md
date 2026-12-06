@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.9 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 02:20:45 EST - Retry an initial COMC Recent Sales page timeout once, then defer only that pending card for the current index run so other hockey cards continue. A full-read timeout defers without an immediate retry. (#75, #76)
+
 ## 1.10.8 - 2026-12-06
 
 ### 2026-12-06

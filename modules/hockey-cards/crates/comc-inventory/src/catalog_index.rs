@@ -2,7 +2,7 @@
 use crate::InventoryError;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 use url::Url;
 
 const SPORTS: &[(&str, bool)] = &[("Hockey", true)];
@@ -317,11 +317,18 @@ impl CatalogIndex {
         Ok(added)
     }
 
-    pub fn next_sale(&self) -> Result<Option<(String,String)>, InventoryError> {
+    pub fn next_sale(&self, skipped: &HashSet<String>) -> Result<Option<(String,String)>, InventoryError> {
         let db = self.connection()?;
-        db.query_row("SELECT catalog_id,source_url FROM comc_index_cards
-            WHERE sport='Hockey' AND sales_status='pending' ORDER BY catalog_id LIMIT 1", [],
-            |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(Into::into)
+        let mut statement = db.prepare("SELECT catalog_id,source_url FROM comc_index_cards
+            WHERE sport='Hockey' AND sales_status='pending' ORDER BY catalog_id")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if !skipped.contains(&id) {
+                return Ok(Some((id, row.get(1)?)));
+            }
+        }
+        Ok(None)
     }
 
     pub fn mark_sale(&self, catalog_id: &str, rows: usize) -> Result<(), InventoryError> {
