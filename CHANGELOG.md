@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.5 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 20:25:00 EST - Select COMC All Items before validating catalogue results and recognize its verified empty page-one search layout, while still rejecting blank later pages. (#75, #76)
+
 ## 1.10.4 - 2026-12-05
 
 ### 2026-12-05

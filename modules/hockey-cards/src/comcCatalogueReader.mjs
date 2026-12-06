@@ -58,8 +58,14 @@ function readCatalogPage(doc, sourceUrl) {
   const pagerNode = doc.querySelector(".currentPage");
   const pageText = pagerNode ? visibleText(pagerNode) : "";
   const match = /^Page\s+(\d{1,5})\s+of\s+([\d,]{1,6})$/i.exec(pageText);
+  const query = doc.getElementById("ctl00_txtSearch")?.value?.trim() ?? "";
+  const bodyText = visibleText(doc.querySelector("body") ?? doc);
+  const emptySearch = !match && results.length === 0 && !doc.querySelector(".results") &&
+    !/,p\d+$/.test(url.pathname) && allItems.checked && query &&
+    doc.querySelector("title")?.textContent?.includes("matching: " + query) &&
+    bodyText.includes("You can also browse items by:");
   if (!match && results.length === 0 &&
-      !/\b(?:no items|no results|no cards)\b/i.test(visibleText(doc.querySelector("body") ?? doc)))
+      !emptySearch && !/\b(?:no items|no results|no cards)\b/i.test(bodyText))
     throw new Error("COMC did not show a readable catalogue result page.");
   if (!match && results.length > 0 && doc.querySelector(".pagenum,.pgnext"))
     throw new Error("COMC did not show a verifiable catalogue pager.");
@@ -83,7 +89,7 @@ function readCatalogPage(doc, sourceUrl) {
     allItems: allItems.checked, pageSize: Number(pageSize), sort,
     filter: /(?:^|,)_RC(?:,|$)/.test(url.pathname) ? "rookie"
       : /(?:^|,)_SN(?:,|$)/.test(url.pathname) ? "numbered" : "all",
-    query: doc.getElementById("ctl00_txtSearch")?.value?.trim() ?? "",
+    query,
   };
 }
 
@@ -134,15 +140,17 @@ async function postbackCatalog(doc, sourceUrl, target, selections) {
 }
 
 async function readAllItemsCatalog(doc, sourceUrl) {
-  let page = readCatalogPage(doc, sourceUrl);
-  if (!page.allItems) {
+  const allItems = doc.getElementById(allItemsId);
+  if (!(allItems instanceof HTMLInputElement))
+    throw new Error("COMC did not show the All Items availability control.");
+  if (!allItems.checked) {
     ({ doc, url: sourceUrl } = await postbackCatalog(doc, sourceUrl,
       "ctl00$ContentPlaceHolder1$rbSearchSoldOut$0",
       { "ctl00$ContentPlaceHolder1$rbSearchSoldOut": "t" }));
-    page = readCatalogPage(doc, sourceUrl);
-    if (!page.allItems || page.page !== 1)
-      throw new Error("COMC did not activate All Items.");
   }
+  let page = readCatalogPage(doc, sourceUrl);
+  if (!page.allItems || (!allItems.checked && page.page !== 1))
+    throw new Error("COMC did not activate All Items.");
   if (page.pageSize !== 100) {
     if (page.page !== 1)
       throw new Error("COMC changed the catalogue page size during pagination.");
