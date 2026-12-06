@@ -151,6 +151,8 @@ pub struct SalesPage {
     pub cards: Vec<CardReference>,
     pub selected: Option<CardReference>,
     pub sales: Vec<SaleRow>,
+    pub saved_cards: i64,
+    pub saved_sales: i64,
 }
 
 #[derive(Serialize)]
@@ -176,7 +178,22 @@ impl SalesHistory {
 
     pub fn query(&self, input: SalesQuery) -> Result<SalesPage, InventoryError> {
         let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let cards_query = if has_catalog_cards(&db)? {
+        let catalog_cards = has_catalog_cards(&db)?;
+        let saved_cards = db.query_row(
+            if catalog_cards {
+                "SELECT COUNT(*) FROM comc_sales_cards"
+            } else {
+                "SELECT COUNT(DISTINCT catalog_id) FROM comc_sales_observations"
+            },
+            [],
+            |row| row.get(0),
+        )?;
+        let saved_sales = db.query_row(
+            "SELECT COUNT(*) FROM comc_sales_observations",
+            [],
+            |row| row.get(0),
+        )?;
+        let cards_query = if catalog_cards {
             "SELECT card.catalog_id, card.source_url FROM comc_sales_cards card
              JOIN comc_sales_observations o USING(catalog_id)
              GROUP BY card.catalog_id ORDER BY max(o.sold_on) DESC, card.catalog_id LIMIT 50"
@@ -207,8 +224,7 @@ impl SalesHistory {
             .card
             .as_deref()
             .map(CardReference::from_input)
-            .transpose()?
-            .or_else(|| cards.first().cloned());
+            .transpose()?;
         let mut sales = Vec::new();
         if let Some(card) = selected.as_mut() {
             if card.source_url.is_none() {
@@ -229,6 +245,8 @@ impl SalesHistory {
             cards,
             selected,
             sales,
+            saved_cards,
+            saved_sales,
         })
     }
 

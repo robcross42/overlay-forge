@@ -152,7 +152,7 @@ In `brave://extensions`, enable **Developer mode** and choose **Load unpacked**.
 
 ### Saved sales
 
-On Ubuntu desktop, sign in to the app as administrator and connect COMC. In **Hockey Cards → Sales History**, paste a COMC Hockey card URL and choose **Read Recent Sales**. The app opens that card in its private COMC session and reads the Recent Sales table from the page. It follows the table’s pager, then saves dated USD prices to the configured `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. Later pages are parsed without running their scripts. The button reads one card at a time. Errors distinguish the card page from pagination.
+On Ubuntu desktop, sign in to the app as administrator and connect COMC. **Hockey Cards → Sales History** opens with the database-wide saved sale-row and card counts, which refresh while the view is open. Select a card to see its individual dated prices; the dropdown shows the 50 most recently sold cards, and a COMC card URL or catalog ID can retrieve any saved card. Choose **Read Recent Sales** to open that card in the app's private COMC session. It follows the table's pager, then saves dated USD prices to the configured `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. Later pages are parsed without running their scripts. The button reads one card at a time. Errors distinguish the card page from pagination.
 
 ### COMC card index
 

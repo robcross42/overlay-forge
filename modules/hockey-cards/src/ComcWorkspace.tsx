@@ -124,6 +124,7 @@ export function ComcWorkspace({
               importSales={importSales}
               readRecentSales={readRecentSales}
               requestedCard={requestedCard}
+              visible={active === "history"}
             />
           </div>
         )}

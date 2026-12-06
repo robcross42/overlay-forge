@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.12 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 03:31:39 EST - Restore collection-wide saved sale-row and card counts in Sales History, refresh them while the view is open, and wait for a card selection before showing individual sales. (#76)
+
+#### Validation
+
+- 03:33:15 EST - Frontend and Rust development builds, version-field review, and scoped diff review passed. The desktop app displayed the database-wide totals without selecting a card. Live count increments were not observed because indexing remained paused. Tests not run (rapid-development policy).
+
 ## 1.10.11 - 2026-12-06
 
 ### 2026-12-06
