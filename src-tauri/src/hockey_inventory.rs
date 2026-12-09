@@ -18,8 +18,8 @@ pub struct RecentSalesImport {
     added: usize,
 }
 
-struct InventoryRefresh {
-    store: Inventory,
+pub(crate) struct InventoryRefresh {
+    pub(crate) store: Inventory,
     #[cfg(target_os = "linux")]
     running: std::sync::Mutex<()>,
 }

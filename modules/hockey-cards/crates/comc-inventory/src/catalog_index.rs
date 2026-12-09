@@ -151,7 +151,7 @@ pub struct CatalogIndex {
 impl CatalogIndex {
     pub fn new(database: PathBuf) -> Self { Self { database } }
 
-    fn connection(&self) -> Result<Connection, InventoryError> {
+    pub(crate) fn connection(&self) -> Result<Connection, InventoryError> {
         let db = Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;

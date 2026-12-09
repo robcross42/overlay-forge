@@ -131,7 +131,7 @@ function pageTurn(pager, sourceUrl, argument) {
   return { url: action.origin + action.pathname + action.search, body: fields };
 }
 
-async function readAllRecentSales(initial, sourceUrl) {
+async function readAllRecentSales(initial, sourceUrl, previousHead = null) {
   const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
@@ -152,6 +152,7 @@ async function readAllRecentSales(initial, sourceUrl) {
   }
 
   const sales = [];
+  let head;
   for (let page = 1; page <= salesPageLimit; page += 1) {
     if (!currentPage || (currentPage.pager ? selectedSalesPage(currentPage.pager) !== page : page !== 1)) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
@@ -159,7 +160,15 @@ async function readAllRecentSales(initial, sourceUrl) {
     sales.push(...currentPage.sales);
     if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 20,000-sale scan limit.");
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
-    if (!argument) return { sales, pages: page };
+    if (page === 1 && currentPage.sales.length > 0) {
+      const newestFirst = currentPage.sales.every((sale, i, rows) =>
+        i === 0 || rows[i - 1].soldOn >= sale.soldOn);
+      if (newestFirst && (!argument || currentPage.sales[0].soldOn > currentPage.sales.at(-1).soldOn)) {
+        head = JSON.stringify([Boolean(argument), currentPage.sales]);
+        if (head === previousHead) return { sales: [], pages: page, head, unchanged: true };
+      }
+    }
+    if (!argument) return { sales, pages: page, head };
     if (page === salesPageLimit) break;
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
     await new Promise((resolve) => setTimeout(resolve, 500));

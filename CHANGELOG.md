@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.0 - 2026-12-09
+
+### 2026-12-09
+
+#### Added
+
+- 03:29:41 EST - Add a resumable manual COMC sync for owned inventory, Recently Added hockey listings, and saved-card Recent Sales. Retain owned copy IDs, market checkpoints, and verified sales progress. (#89)
+
+#### Validation
+
+- 03:31:02 EST - Frontend build, Rust development check, JavaScript syntax checks, an in-memory SQLite migration check, version-field review, and diff review passed. PowerShell was unavailable. Automated tests and a live COMC sync were not run.
+
 ## 1.10.12 - 2026-12-06
 
 ### 2026-12-06

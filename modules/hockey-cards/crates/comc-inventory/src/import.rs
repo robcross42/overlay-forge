@@ -41,6 +41,10 @@ const INVALID_CAPTURE: InventoryError = InventoryError::Invalid(
 );
 
 impl InventoryCapture {
+    pub fn owned_item_ids(&self) -> Result<Vec<String>, InventoryError> {
+        Ok(self.items()?.into_iter().map(|item| item.item_id.clone()).collect())
+    }
+
     fn items(&self) -> Result<Vec<&CapturedItem>, InventoryError> {
         if self.pages.is_empty() || self.pages.len() > 600 {
             return Err(INVALID_CAPTURE);
