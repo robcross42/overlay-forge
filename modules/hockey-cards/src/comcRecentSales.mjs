@@ -3,8 +3,8 @@ import { parseComcHtml, visibleText } from "./comcInventoryCapture.mjs";
 const formPrefix = "ctl00_ContentPlaceHolder1_";
 const salesTableId = formPrefix + "gvItemsSold";
 const salesPagerControl = "ctl00$ContentPlaceHolder1$gvItemsSold";
-const salesPageLimit = 100;
-const salesRowLimit = 2_000;
+const salesPageLimit = 999;
+const salesRowLimit = 20_000;
 const salesPageArgument = /^Page\$(?:[1-9]\d{0,2}|Next|Prev|First|Last)$/;
 const salesPostback = /^javascript:__doPostBack\('ctl00\$ContentPlaceHolder1\$gvItemsSold','([^']+)'\);?$/;
 
@@ -132,7 +132,7 @@ function pageTurn(pager, sourceUrl, argument) {
 }
 
 async function readAllRecentSales(initial, sourceUrl) {
-  const signal = AbortSignal.timeout(150_000);
+  const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
     const response = await fetch(url, { ...options, ...request });
@@ -157,7 +157,7 @@ async function readAllRecentSales(initial, sourceUrl) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
     }
     sales.push(...currentPage.sales);
-    if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 2,000-sale scan limit.");
+    if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 20,000-sale scan limit.");
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
     if (!argument) return { sales, pages: page };
     if (page === salesPageLimit) break;
@@ -165,7 +165,7 @@ async function readAllRecentSales(initial, sourceUrl) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     currentPage = await load(url, "Recent Sales page " + (page + 1) + " (POST)", { method: "POST", body });
   }
-  throw new Error("COMC Recent Sales exceeds the 100-page scan limit.");
+  throw new Error("COMC Recent Sales exceeds the 999-page scan limit.");
 }
 
 export { nextSalesPageArgument, parseRecentSalesPage, salesPageArgument, salesPageLimit, salesPagerControl, salesRowLimit, selectedSalesPage, readAllRecentSales };

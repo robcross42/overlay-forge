@@ -20,6 +20,127 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.10.12 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 03:31:39 EST - Restore collection-wide saved sale-row and card counts in Sales History, refresh them while the view is open, and wait for a card selection before showing individual sales. (#76)
+
+#### Validation
+
+- 03:33:15 EST - Frontend and Rust development builds, version-field review, and scoped diff review passed. The desktop app displayed the database-wide totals without selecting a card. Live count increments were not observed because indexing remained paused. Tests not run (rapid-development policy).
+
+## 1.10.11 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 03:02:42 EST - Keep automatic Recent Sales security checks in the background for up to 60 seconds; pause with the card pending if COMC does not clear them. (#76)
+
+#### Validation
+
+- 03:04:45 EST - Frontend and Rust development builds, version-field review, and scoped diff review passed. Live Recent Sales acceptance was blocked by COMC's unresolved automatic verification during saved sign-in. Tests not run (rapid-development policy).
+
+## 1.10.10 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 02:56:01 EST - Show the app-owned COMC verification window during a challenged Recent Sales card read, then continue the same read after verification. (#76)
+
+#### Validation
+
+- 03:00:21 EST - Rust development build and version-field review passed. The desktop index resumed after COMC verification and saved additional cards. Tests not run (rapid-development policy).
+
+## 1.10.9 - 2026-12-06
+
+### 2026-12-06
+
+#### Fixed
+
+- 02:20:45 EST - Retry an initial COMC Recent Sales page timeout once, then defer only that pending card for the current index run so other hockey cards continue. A full-read timeout defers without an immediate retry. (#75, #76)
+
+## 1.10.8 - 2026-12-06
+
+### 2026-12-06
+
+#### Documentation
+
+- 02:05:18 EST - Add an agent rule to clean verified inactive Overlay Forge build caches when disk space is low, while preserving running builds and user data.
+
+## 1.10.7 - 2026-12-06
+
+### 2026-12-06
+
+#### Changed
+
+- 01:59:47 EST - Submit the saved COMC sign-in form from the app-owned window during desktop testing, leaving security verification to the user. (#79)
+
+## 1.10.6 - 2026-12-05
+
+### 2026-12-05
+
+#### Changed
+
+- 20:49:07 EST - Limit the COMC catalogue and Recent Sales index to hockey; preserve previously indexed other-sport cards and their saved cursors without continuing their scans. (#75, #76)
+
+## 1.10.5 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 20:25:00 EST - Select COMC All Items before validating catalogue results and recognize its verified empty page-one search layout, while still rejecting blank later pages. (#75, #76)
+
+## 1.10.4 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 20:07:42 EST - Cover COMC catalogue searches beyond its readable page-100 boundary with saved Newest and Oldest passes at 100 cards per page; include Bowman - Chrome set variants and reject empty result pages. (#75, #76)
+
+#### Validation
+
+- 20:07:42 EST - Built the frontend and Rust desktop app; verified COMC's 168-page Bowman search, blank page 101, the page-100 Newest-to-Oldest handoff, and 90 matching cards saved from Oldest page 1 in the app-owned session.
+
+
+## 1.10.3 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 19:12:15 EST - Accept COMC catalogue pager links that reorder the same search filters, preserving consecutive page and search validation. (#75, #76)
+
+## 1.10.2 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 16:57:35 EST - Follow COMC Recent Sales beyond 100 pages without truncating saved prices; use canonical card subjects for catalogue titles, including numbered and checklist cards. (#75, #76)
+
+## 1.10.1 - 2026-12-05
+
+### 2026-12-05
+
+#### Fixed
+
+- 16:48:00 EST - Keep graded listing and condition labels out of COMC catalogue card titles. Existing newly indexed titles were normalized in the private database. (#75, #76)
+
+## 1.10.0 - 2026-12-05
+
+### 2026-12-05
+
+#### Added
+
+- 01:38:44 EST - Add a resumable COMC catalogue index for recent Young Guns, rookie and numbered product families, and their dated Recent Sales in the app-owned session. (#75)
+
 ## 1.8.11 - 2026-12-04
 
 ### 2026-12-04
