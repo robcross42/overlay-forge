@@ -49,7 +49,11 @@ async fn sync(
 }
 
 fn storage_error(error: hockey_comc_inventory::InventoryError) -> String {
-    error.to_string()
+    use hockey_comc_inventory::InventoryError;
+    match error {
+        InventoryError::Unavailable => "Saved COMC sync data could not be read or updated.".into(),
+        InventoryError::Invalid(message) => message.into(),
+    }
 }
 
 #[cfg(target_os = "linux")]

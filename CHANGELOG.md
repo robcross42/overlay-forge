@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.2 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:15:45 EST - Prevent concurrent Card Index and COMC Sync startup from failing to load the saved run. Report sync storage failures with sync-specific wording. (#89)
+
 ## 1.11.1 - 2026-12-09
 
 ### 2026-12-09
