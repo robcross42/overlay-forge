@@ -2,7 +2,8 @@
 use super::{comc_trace, WindowKind, WindowManager};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
-    catalog_index::CatalogPage, import::InventoryCapture, market::MarketView, sales::SaleRow,
+    catalog_index::CatalogPage, import::InventoryCapture, market::MarketView,
+    sales::{SaleRow, SalesReadCheckpoint},
 };
 use javascriptcore::ValueExt;
 use serde::Deserialize;
@@ -105,6 +106,8 @@ pub struct RecentSalesCapture {
     pub head: Option<String>,
     #[serde(default)]
     pub unchanged: bool,
+    #[serde(default)]
+    pub incremental: bool,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +164,7 @@ enum SignInPhase {
 struct PageRequest {
     url: Url,
     kind: CaptureKind,
-    sales_head: Option<String>,
+    sales_checkpoint: Option<SalesReadCheckpoint>,
     evaluating: bool,
     verifying: bool,
     identity: Arc<()>,
@@ -541,14 +544,14 @@ fn comc_script(expression: &str) -> Option<String> {
     Some(format!("(() => {{ {parser}\nreturn {expression}; }})()"))
 }
 
-fn recent_sales_script(source: &str, head: Option<&str>) -> String {
+fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -> String {
     let (inventory, _) = INVENTORY_PARSER
         .rsplit_once("\nexport ")
         .unwrap_or_default();
     let (_, reader) = RECENT_SALES_READER.split_once('\n').unwrap_or_default();
     let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
     let source = serde_json::to_string(source).expect("serializing a string cannot fail");
-    let head = serde_json::to_string(&head).expect("serializing an optional string cannot fail");
+    let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
     let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
     format!(
         "const {{parseComcHtml, visibleText}} = (() => {{
@@ -564,7 +567,7 @@ fn recent_sales_script(source: &str, head: Option<&str>) -> String {
             return {{needsSignIn: true}};
         }}
         try {{
-            return {{capture: await readAllRecentSales(document, {source}, {head})}};
+            return {{capture: await readAllRecentSales(document, {source}, {checkpoint})}};
         }} catch (error) {{
             return {{error: error instanceof TypeError
                 ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'
@@ -687,8 +690,17 @@ impl ComcWatchBrowser {
         self.refresh_recent_sales(source, None)
     }
 
-    pub fn refresh_recent_sales(&self, source: &str, head: Option<String>) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read_with_head(source, CaptureKind::RecentSales, Duration::from_secs(1230), head)? {
+    pub fn refresh_recent_sales(
+        &self,
+        source: &str,
+        checkpoint: Option<SalesReadCheckpoint>,
+    ) -> Result<RecentSalesCapture, ComcPageError> {
+        match self.read_with_checkpoint(
+            source,
+            CaptureKind::RecentSales,
+            Duration::from_secs(1230),
+            checkpoint,
+        )? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",
@@ -726,10 +738,16 @@ impl ComcWatchBrowser {
     }
 
     fn read(&self, destination: &str, kind: CaptureKind, timeout: Duration) -> PageReply {
-        self.read_with_head(destination, kind, timeout, None)
+        self.read_with_checkpoint(destination, kind, timeout, None)
     }
 
-    fn read_with_head(&self, destination: &str, kind: CaptureKind, timeout: Duration, sales_head: Option<String>) -> PageReply {
+    fn read_with_checkpoint(
+        &self,
+        destination: &str,
+        kind: CaptureKind,
+        timeout: Duration,
+        sales_checkpoint: Option<SalesReadCheckpoint>,
+    ) -> PageReply {
         let url = Url::parse(destination)
             .map_err(|_| ComcPageError::unavailable("Invalid COMC page."))?;
         let (send, receive) = mpsc::sync_channel(2);
@@ -745,7 +763,7 @@ impl ComcWatchBrowser {
             *pending = Some(PageRequest {
                 url: url.clone(),
                 kind,
-                sales_head,
+                sales_checkpoint,
                 evaluating: false,
                 verifying: false,
                 identity: Arc::new(()),
@@ -966,7 +984,7 @@ impl PendingPage {
         request.evaluating = can_read;
         let expected_url = url.clone();
         let kind = request.kind;
-        let sales_head = request.sales_head.clone();
+        let sales_checkpoint = request.sales_checkpoint.clone();
         let identity = request.identity.clone();
         let send = request.send.clone();
         let on_dispatch_error = send.clone();
@@ -1090,7 +1108,7 @@ impl PendingPage {
                     }
                     CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
-                            &recent_sales_script(expected_url.as_str(), sales_head.as_deref()),
+                            &recent_sales_script(expected_url.as_str(), sales_checkpoint.as_ref()),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,

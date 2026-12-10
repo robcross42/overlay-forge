@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.3 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:28:59 EST - Stop COMC Recent Sales pagination at verified overlap with saved sales, including completed Card Index reads, while preserving duplicate sale counts. (#89)
+
 ## 1.11.2 - 2026-12-09
 
 ### 2026-12-09

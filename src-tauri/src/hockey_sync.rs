@@ -130,11 +130,12 @@ fn run_step(
                 .map_err(storage_error)?;
         }
         SyncStep::Sales { id, url, head } => {
+            let checkpoint = sales.sync_checkpoint(&url, head).map_err(storage_error)?;
             let data = browser
-                .refresh_recent_sales(&url, head)
+                .refresh_recent_sales(&url, Some(checkpoint))
                 .map_err(|error| format!("COMC catalogue ID {id}: {}", page_error(error)))?;
             let _profile = authorize()?;
-            let no_sales = data.sales.is_empty() && !data.unchanged;
+            let no_sales = data.sales.is_empty() && !data.unchanged && !data.incremental;
             let added = if data.sales.is_empty() {
                 0
             } else {
@@ -146,7 +147,8 @@ fn run_step(
                     .map_err(storage_error)?
                     .added
             };
-            sync.save_sales(&id, data.head, data.unchanged, no_sales, added)
+            let unchanged = data.unchanged || (data.incremental && added == 0);
+            sync.save_sales(&id, data.head, unchanged, no_sales, added)
                 .map_err(storage_error)?;
         }
         SyncStep::Finished => {}
