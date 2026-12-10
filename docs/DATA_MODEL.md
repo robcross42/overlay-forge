@@ -32,7 +32,7 @@ The private COMC sales database also holds `comc_index_scopes` (search filter, n
 
 ## Manual COMC sync
 
-The COMC sales database also stores the current manual sync phase, listing checkpoint and observed market records, owned Item ID mappings, and the per-run sales queue and newest-page comparisons. A copy receives one stable local `id_card` (starting at 0) keyed by its unique COMC Item ID. Catalogue ID is an indexed, nullable, non-unique association used to share Recent Sales evidence across matching copies. Only observed marketplace IDs are stored. The inventory snapshot and historical sales remain in their existing stores. Sync adds tables without replacing indexed cards, owned snapshots, or sale rows.
+The COMC sales database also stores the current manual sync phase, listing checkpoint and observed market records, owned Item ID mappings, and the per-run sales queue and newest-page comparisons. A copy receives one stable local `id_card` (starting at 0) keyed by its unique COMC Item ID. Catalogue ID is an indexed, nullable, non-unique association used to share Recent Sales evidence across matching copies. The sync uses a card-variant URL observed alongside the Item ID or resolved from its item page. Multiple owned copies can share a catalogue ID. An absent link on a later capture preserves the existing association. The inventory snapshot and historical sales remain in their existing stores. Sync adds tables without replacing indexed cards, owned snapshots, or sale rows.
 
 ## `obj_host_ui_preferences`
 

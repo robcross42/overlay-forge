@@ -95,9 +95,9 @@ fn run_step(
     let browser = state.windows.open_comc_watch(app)?;
     match work {
         SyncStep::Inventory => {
-            let capture = browser.read_inventory().map_err(page_error)?;
+            let capture = browser.read_inventory(true).map_err(page_error)?;
             let _profile = authorize()?;
-            let items = capture.owned_item_ids().map_err(storage_error)?;
+            let items = capture.owned_cards().map_err(storage_error)?;
             inventory
                 .store
                 .save_complete_capture(capture)

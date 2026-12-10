@@ -123,7 +123,7 @@ struct OwnedCard {
 #[derive(Clone, Copy)]
 enum CaptureKind {
     Watch { page: u8, manual: bool },
-    Inventory,
+    Inventory { include_catalogue_links: bool },
     RecentSales,
     Catalog,
     MarketSync(u16),
@@ -669,11 +669,11 @@ impl ComcWatchBrowser {
         }
     }
 
-    pub fn read_inventory(&self) -> Result<InventoryCapture, ComcPageError> {
+    pub fn read_inventory(&self, include_catalogue_links: bool) -> Result<InventoryCapture, ComcPageError> {
         // Allow the initial page load and the existing 90-second bounded inventory scan.
         match self.read(
             INVENTORY_MANAGER,
-            CaptureKind::Inventory,
+            CaptureKind::Inventory { include_catalogue_links },
             Duration::from_secs(125),
         )? {
             Capture::Inventory(inventory) => Ok(inventory),
@@ -891,7 +891,7 @@ impl PendingPage {
             if let Some(request) = pending.as_ref() {
                 if request.url.as_str() == uri {
                     let message = match request.kind {
-                        CaptureKind::Inventory => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
+                        CaptureKind::Inventory { .. } => "The COMC Inventory Manager page could not load. Try reconnecting to COMC.",
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch { .. } => "The COMC watch page could not load.",
                         CaptureKind::Catalog => "The COMC catalogue page could not load.",
@@ -915,10 +915,10 @@ impl PendingPage {
 
     fn timeout(&self, kind: &CaptureKind) -> ComcPageError {
         let message = match kind {
-            CaptureKind::Inventory if self.is_evaluating() => {
+            CaptureKind::Inventory { .. } if self.is_evaluating() => {
                 "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again."
             }
-            CaptureKind::Inventory => {
+            CaptureKind::Inventory { .. } => {
                 "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
             }
             CaptureKind::RecentSales if self.is_evaluating() => {
@@ -942,7 +942,7 @@ impl PendingPage {
         };
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
-            CaptureKind::Inventory | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
+            CaptureKind::Inventory { .. } | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
             CaptureKind::Watch { .. } | CaptureKind::MarketSync(_) | CaptureKind::OwnedCard => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
@@ -1011,7 +1011,7 @@ impl PendingPage {
                             return;
                         }
                         let page = match kind {
-                            CaptureKind::Inventory => "Inventory Manager",
+                            CaptureKind::Inventory { .. } => "Inventory Manager",
                             CaptureKind::Catalog => "catalogue page (initial GET)",
                             _ => "card page (initial GET)",
                         };
@@ -1021,7 +1021,7 @@ impl PendingPage {
                         return;
                     }
                 }
-                let maximum = if matches!(kind, CaptureKind::Inventory) {
+                let maximum = if matches!(kind, CaptureKind::Inventory { .. }) {
                     24 * 1024 * 1024
                 } else {
                     1024 * 1024
@@ -1067,7 +1067,7 @@ impl PendingPage {
                             handle_result,
                         );
                     }
-                    CaptureKind::Inventory => {
+                    CaptureKind::Inventory { include_catalogue_links } => {
                         let (parser, _) = INVENTORY_PARSER
                             .rsplit_once("\nexport ")
                             .unwrap_or_default();
@@ -1077,7 +1077,7 @@ impl PendingPage {
                                await new Promise(resolve => document.addEventListener(\n\
                                  'DOMContentLoaded', resolve, {{ once: true }}));\n\
                              }}\n\
-                             return await collectComcInventory(document, false);"
+                             return await collectComcInventory(document, false, {include_catalogue_links});"
                         );
                         webview.call_async_javascript_function(
                             &script,

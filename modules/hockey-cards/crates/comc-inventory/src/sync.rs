@@ -1,9 +1,15 @@
 //! Durable checkpoints for manual COMC synchronization.
 use crate::{
-    catalog_index::CatalogIndex, market::MarketView, sales::CardReference, InventoryError,
+    catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
+    sales::CardReference, InventoryError,
 };
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
+
+// Existing runs saved phase 2 before inventory captures included catalogue links.
+// Phase 5 records that the inventory has been read with the new matcher.
+const LEGACY_MATCH_PHASE: u8 = 2;
+const MATCH_PHASE: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +38,8 @@ pub struct SyncProgress {
     pub sales_added: usize,
     pub started_at: String,
     pub updated_at: String,
+    #[serde(skip)]
+    refresh_owned_links: bool,
 }
 
 pub enum SyncStep {
@@ -130,11 +138,12 @@ impl ComcSync<'_> {
              FROM comc_sync_run WHERE id = 1",
             [],
             |row| {
+                let phase = row.get::<_, u8>(0)?;
                 Ok(SyncProgress {
-                    phase: match row.get::<_, u8>(0)? {
+                    phase: match phase {
                         0 => Phase::Inventory,
                         1 => Phase::Market,
-                        2 => Phase::MatchOwned,
+                        LEGACY_MATCH_PHASE | MATCH_PHASE => Phase::MatchOwned,
                         3 => Phase::Sales,
                         _ => Phase::Finished,
                     },
@@ -144,6 +153,7 @@ impl ComcSync<'_> {
                     market_baseline: row.get(4)?,
                     started_at: row.get(5)?,
                     updated_at: row.get(6)?,
+                    refresh_owned_links: phase == LEGACY_MATCH_PHASE,
                     unmatched: 0,
                     unmatched_items: Vec::new(),
                     sales_pending: 0,
@@ -203,6 +213,7 @@ impl ComcSync<'_> {
         match progress.phase {
             Phase::Inventory => Ok(SyncStep::Inventory),
             Phase::Market => Ok(SyncStep::Market(progress.market_pages + 1)),
+            Phase::MatchOwned if progress.refresh_owned_links => Ok(SyncStep::Inventory),
             Phase::MatchOwned => {
                 let item = db.query_row(
                     "SELECT o.item_id FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
@@ -256,28 +267,38 @@ impl ComcSync<'_> {
         }
     }
 
-    pub fn save_inventory(&self, items: &[String]) -> Result<(), InventoryError> {
+    pub fn save_inventory(&self, items: &[OwnedCardReference]) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        let mut update = tx.prepare(
-            "UPDATE comc_sync_owned SET seen_generation = (SELECT generation FROM comc_sync_run)
-             WHERE item_id = ?1",
-        )?;
-        let mut insert = tx.prepare(
-            "INSERT INTO comc_sync_owned(id_card, item_id, seen_generation)
+        let mut save = tx.prepare(
+            "INSERT INTO comc_sync_owned(id_card, item_id, catalog_id, source_url, seen_generation)
              SELECT CASE WHEN EXISTS(SELECT 1 FROM comc_sync_owned) THEN NULL ELSE 0 END,
-                    ?1, generation FROM comc_sync_run WHERE id = 1",
+                    ?1, ?2, ?3, generation FROM comc_sync_run WHERE id = 1
+             ON CONFLICT(item_id) DO UPDATE SET
+                 seen_generation = excluded.seen_generation,
+                 catalog_id = coalesce(excluded.catalog_id, comc_sync_owned.catalog_id),
+                 source_url = coalesce(excluded.source_url, comc_sync_owned.source_url)",
         )?;
         for item in items {
-            if update.execute([item])? == 0 {
-                insert.execute([item])?;
-            }
+            save.execute(params![
+                item.item_id,
+                item.card.as_ref().map(|card| &card.catalog_id),
+                item.card.as_ref().and_then(|card| card.source_url.as_deref()),
+            ])?;
         }
-        drop(insert);
-        drop(update);
+        drop(save);
+        // Retry misses recorded by the older matcher once, when the upgraded
+        // run reads inventory again. Keep the existing market checkpoint.
         tx.execute(
-            "UPDATE comc_sync_run SET phase = 1, owned = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-            [items.len()],
+            "UPDATE comc_sync_owned SET attempted_generation = NULL
+             WHERE catalog_id IS NULL
+               AND attempted_generation = (SELECT generation FROM comc_sync_run WHERE phase = ?1)",
+            [LEGACY_MATCH_PHASE],
+        )?;
+        tx.execute(
+            "UPDATE comc_sync_run SET phase = CASE WHEN phase = ?1 THEN ?2 ELSE 1 END,
+                 owned = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+            params![LEGACY_MATCH_PHASE, MATCH_PHASE, items.len()],
         )?;
         tx.commit()?;
         Ok(())
@@ -330,7 +351,7 @@ impl ComcSync<'_> {
         tx.execute(
             "UPDATE comc_sync_run SET phase = ?1, market_pages = ?2, market_gap = ?3,
                  market_baseline = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-            params![if done { 2 } else { 1 }, number, gap, baseline == 0],
+            params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline == 0],
         )?;
         tx.commit()?;
         Ok(())

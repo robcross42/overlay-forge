@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.1 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:03:02 EST - Use verified COMC card links to map owned item IDs to catalogue IDs during sync. Resuming an older matching pass refreshes those links before retrying unmatched copies. (#89)
+
 ## 1.11.0 - 2026-12-09
 
 ### 2026-12-09

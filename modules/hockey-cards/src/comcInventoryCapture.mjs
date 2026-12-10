@@ -25,7 +25,68 @@ function visibleText(element) {
   return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-function parseInventoryPage(html) {
+function itemIdFromLink(link) {
+  return /^(?:https:\/\/www\.comc\.com)?\/item\/(\d{1,20})$/
+    .exec(link.getAttribute("href")?.trim() ?? "")?.[1];
+}
+
+function catalogueUrl(links) {
+  const urls = new Set();
+  for (const link of links) {
+    const href = link.getAttribute("href")?.trim() ?? "";
+    if (href.length > 2048 || !URL.canParse(href, inventoryManagerUrl)) continue;
+    const url = new URL(href, inventoryManagerUrl);
+    if (url.origin !== origin || url.username || url.password) continue;
+    const segments = url.pathname.split("/");
+    if (segments[1] !== "Cards" || !/^\d{1,32}$/.test(segments[7] ?? "")) continue;
+    urls.add(origin + url.pathname);
+  }
+  return urls.size === 1 ? urls.values().next().value : undefined;
+}
+
+async function fillDashboardCatalogueUrls(rows) {
+  const missing = new Map(rows.filter((row) => !row.catalogueUrl).map((row) => [row.itemId, row]));
+  if (!missing.size) return;
+  // A dashboard failure leaves the existing per-item lookup available.
+  let html;
+  try {
+    const response = await fetch(origin + "/Manage/", {
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return;
+    html = parseComcHtml(await response.text());
+  } catch {
+    return;
+  }
+
+  const matches = new Map();
+  for (const link of html.querySelectorAll('a[href*="/item/"]')) {
+    const itemId = itemIdFromLink(link);
+    if (!missing.has(itemId)) continue;
+    for (let entry = link.parentElement; entry; entry = entry.parentElement) {
+      const links = [...entry.querySelectorAll("a[href]")];
+      if (links.some((candidate) => {
+        const otherId = itemIdFromLink(candidate);
+        return otherId && otherId !== itemId;
+      })) break;
+
+      const url = catalogueUrl(links);
+      if (url) {
+        if (!matches.has(itemId)) matches.set(itemId, new Set());
+        matches.get(itemId).add(url);
+        break;
+      }
+    }
+  }
+  for (const [itemId, urls] of matches) {
+    if (urls.size === 1) missing.get(itemId).catalogueUrl = urls.values().next().value;
+  }
+}
+
+function parseInventoryPage(html, includeCatalogueLinks = false) {
   const grid = html.getElementById(formPrefix + "gvInventory");
   if (!(grid instanceof HTMLTableElement)) return null;
   const account = html
@@ -94,10 +155,8 @@ function parseInventoryPage(html) {
       throw new Error("A captured item has no verifiable item UID.");
     const list = row.querySelector("#LP" + itemId);
     const statusNode = row.querySelector("#IS" + itemId);
-    const itemLink = [...row.querySelectorAll("a[href]")].some((link) => {
-      const href = link.getAttribute("href");
-      return href === "/item/" + itemId || href === origin + "/item/" + itemId;
-    });
+    const rowLinks = [...row.querySelectorAll("a[href]")];
+    const itemLink = rowLinks.some((link) => itemIdFromLink(link) === itemId);
     const title =
       row.cells[0] && visibleText(row.cells[0]).split("[wrong?]", 1)[0].trim();
     const statusText = statusNode && visibleText(statusNode);
@@ -114,6 +173,7 @@ function parseInventoryPage(html) {
     }
     return {
       itemId,
+      ...(includeCatalogueLinks ? { catalogueUrl: catalogueUrl(rowLinks) } : {}),
       title,
       status: statuses[statusText],
       asking: asking.value,
@@ -158,7 +218,7 @@ function inventoryPostBody(html, target, argument) {
   return fields;
 }
 
-async function collectComcInventory(firstPage, allowPartial) {
+async function collectComcInventory(firstPage, allowPartial, includeCatalogueLinks = false) {
   const messages = [];
   const pages = [];
   const ids = new Set();
@@ -186,7 +246,7 @@ async function collectComcInventory(firstPage, allowPartial) {
           throw new Error("Page " + page + " returned HTTP " + response.status + ".");
         html = parseComcHtml(await response.text());
       }
-      const parsed = parseInventoryPage(html);
+      const parsed = parseInventoryPage(html, includeCatalogueLinks);
       if (!parsed || parsed.captured.page !== page) {
         throw new Error("Expected signed-in Inventory Manager page " + page + ".");
       }
@@ -214,6 +274,7 @@ async function collectComcInventory(firstPage, allowPartial) {
       if (!captured.hasMore) {
         if (!allowPartial && !ids.size)
           throw new Error("COMC returned no verifiable inventory cards. The previous snapshot is still available.");
+        if (includeCatalogueLinks) await fillDashboardCatalogueUrls(pages.flatMap((page) => page.rows));
         messages.push(ids.size + " unique items across " + pages.length + " pages.");
         return { messages, capture: { pages } };
       }
