@@ -20,6 +20,42 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.3 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:28:59 EST - Stop COMC Recent Sales pagination at verified overlap with saved sales, including completed Card Index reads, while preserving duplicate sale counts. (#89)
+
+## 1.11.2 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:15:45 EST - Prevent concurrent Card Index and COMC Sync startup from failing to load the saved run. Report sync storage failures with sync-specific wording. (#89)
+
+## 1.11.1 - 2026-12-09
+
+### 2026-12-09
+
+#### Fixed
+
+- 20:03:02 EST - Use verified COMC card links to map owned item IDs to catalogue IDs during sync. Resuming an older matching pass refreshes those links before retrying unmatched copies. (#89)
+
+## 1.11.0 - 2026-12-09
+
+### 2026-12-09
+
+#### Added
+
+- 03:29:41 EST - Add a resumable manual COMC sync for owned inventory, Recently Added hockey listings, and saved-card Recent Sales. Retain owned copy IDs, market checkpoints, and verified sales progress. (#89)
+
+#### Validation
+
+- 03:31:02 EST - Frontend build, Rust development check, JavaScript syntax checks, an in-memory SQLite migration check, version-field review, and diff review passed. PowerShell was unavailable. Automated tests and a live COMC sync were not run.
+
 ## 1.10.12 - 2026-12-06
 
 ### 2026-12-06

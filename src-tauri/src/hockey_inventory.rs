@@ -18,8 +18,8 @@ pub struct RecentSalesImport {
     added: usize,
 }
 
-struct InventoryRefresh {
-    store: Inventory,
+pub(crate) struct InventoryRefresh {
+    pub(crate) store: Inventory,
     #[cfg(target_os = "linux")]
     running: std::sync::Mutex<()>,
 }
@@ -153,7 +153,7 @@ pub async fn hockey_inventory_refresh(
                 .try_lock()
                 .map_err(|_| "A COMC inventory refresh is already running.")?;
             let browser = state.windows.open_comc_watch(&app)?;
-            let capture = browser.read_inventory().map_err(|error| match error {
+            let capture = browser.read_inventory(false).map_err(|error| match error {
                 crate::windows::ComcPageError::NeedsSignIn => {
                     "Use Connect COMC to sign in, then refresh inventory again.".into()
                 }

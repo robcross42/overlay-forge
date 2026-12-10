@@ -3,7 +3,7 @@ use std::{collections::HashSet, fs::OpenOptions};
 use rusqlite::{params, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use super::*;
+use super::{sales::CardReference, *};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -23,10 +23,17 @@ struct CapturedPage {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct CapturedItem {
     item_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalogue_url: Option<String>,
     title: String,
     status: Status,
     asking: String,
     list: String,
+}
+
+pub struct OwnedCardReference {
+    pub(crate) item_id: String,
+    pub(crate) card: Option<CardReference>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +48,20 @@ const INVALID_CAPTURE: InventoryError = InventoryError::Invalid(
 );
 
 impl InventoryCapture {
+    pub fn owned_cards(&self) -> Result<Vec<OwnedCardReference>, InventoryError> {
+        Ok(self
+            .items()?
+            .into_iter()
+            .map(|item| OwnedCardReference {
+                item_id: item.item_id.clone(),
+                card: item
+                    .catalogue_url
+                    .as_deref()
+                    .and_then(|url| CardReference::from_market_url(url).ok()),
+            })
+            .collect())
+    }
+
     fn items(&self) -> Result<Vec<&CapturedItem>, InventoryError> {
         if self.pages.is_empty() || self.pages.len() > 600 {
             return Err(INVALID_CAPTURE);
@@ -65,6 +86,7 @@ impl InventoryCapture {
                     || item.title.trim().is_empty()
                     || item.title.len() > 1024
                     || item.title.chars().any(char::is_control)
+                    || item.catalogue_url.as_ref().is_some_and(|url| url.len() > 2048)
                     || item.asking.len() > 40
                     || item.list.len() > 40
                 {

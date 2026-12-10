@@ -10,6 +10,7 @@ use crate::InventoryError;
 const HOST: &str = "www.comc.com";
 const MAX_RECENT_ROWS: usize = 20_000;
 const MAX_DISPLAY_ROWS: usize = 2_000;
+const MAX_OVERLAP_ROWS: usize = 512;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +133,13 @@ impl SaleRow {
     }
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesReadCheckpoint {
+    previous_head: Option<String>,
+    saved_rows: Vec<SaleRow>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SalesObservation {
@@ -250,6 +258,64 @@ impl SalesHistory {
         })
     }
 
+    /// Supply recent complete date groups only when this card has a verified
+    /// history from the catalogue index or a completed unified sales read.
+    pub fn sync_checkpoint(
+        &self,
+        source: &str,
+        previous_head: Option<String>,
+    ) -> Result<SalesReadCheckpoint, InventoryError> {
+        let card = CardReference::from_market_url(source)?;
+        let mut checkpoint = SalesReadCheckpoint {
+            previous_head,
+            saved_rows: Vec::new(),
+        };
+        // Older history pools conditions under the same catalogue ID. Keep
+        // condition-specific URLs on the full-read path.
+        if card.condition().is_some() {
+            checkpoint.previous_head = None;
+            return Ok(checkpoint);
+        }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if checkpoint.previous_head.is_none() {
+            let indexed: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM comc_index_cards
+                 WHERE catalog_id = ?1 AND source_url = ?2 AND sales_status = 'complete')",
+                params![card.catalog_id, source],
+                |row| row.get(0),
+            )?;
+            if !indexed {
+                return Ok(checkpoint);
+            }
+        }
+        let mut statement = db.prepare(
+            "SELECT sold_on, price_cents, currency, item_uid
+             FROM comc_sales_observations JOIN comc_sales_captures USING(capture_sha256)
+             WHERE catalog_id = ?1 AND source_file = ?2
+             ORDER BY sold_on DESC LIMIT ?3",
+        )?;
+        let mut rows = statement
+            .query_map(
+                params![card.catalog_id, web_sale_evidence(source), MAX_OVERLAP_ROWS + 1],
+                read_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.len() > MAX_OVERLAP_ROWS {
+            // The last day can straddle the local row limit.
+            let truncated_day = &rows[MAX_OVERLAP_ROWS].sold_on;
+            let complete_rows = rows.partition_point(|row| row.sold_on > *truncated_day);
+            rows.truncate(complete_rows);
+        }
+        if rows.iter().all(SaleRow::valid) {
+            checkpoint.saved_rows = rows;
+        }
+        if checkpoint.saved_rows.is_empty() {
+            checkpoint.previous_head = None;
+        }
+        Ok(checkpoint)
+    }
+
     /// Legacy history pools rows by catalog ID. Reuse a browser capture only
     /// when its complete row set survived that pooling and its evidence names
     /// this exact card URL. Older or mixed-condition rows remain in History.
@@ -261,7 +327,7 @@ impl SalesHistory {
             return Ok(None);
         };
         let db = self.connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let evidence = format!("COMC Recent Sales displayed on {source}");
+        let evidence = web_sale_evidence(source);
         let mut captures = db.prepare(
             "SELECT capture_sha256, captured_at FROM comc_sales_captures
              WHERE source_file = ?1 ORDER BY captured_at DESC",
@@ -327,7 +393,7 @@ impl SalesHistory {
         let evidence = if transcribed {
             format!("User-provided COMC Recent Sales transcription from {source}")
         } else {
-            format!("COMC Recent Sales displayed on {source}")
+            web_sale_evidence(source)
         };
         let currency_basis = if transcribed {
             "USD card prices transcribed from the user’s COMC Recent Sales table."
@@ -404,6 +470,10 @@ impl SalesHistory {
         tx.commit()?;
         Ok(SalesImport { added })
     }
+}
+
+fn web_sale_evidence(source: &str) -> String {
+    format!("COMC Recent Sales displayed on {source}")
 }
 
 fn has_catalog_cards(db: &Connection) -> rusqlite::Result<bool> {

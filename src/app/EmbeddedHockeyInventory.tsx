@@ -1,3 +1,4 @@
+import { ComcSync } from "./ComcSync";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { InventoryRefresh, InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
@@ -9,6 +10,7 @@ import { ComcWorkspace } from "../../modules/hockey-cards/src/ComcWorkspace";
 type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean };
 
 export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
+  const [revision, setRevision] = useState(0);
   const [available, setAvailable] = useState<HockeyAvailability>();
   useEffect(() => {
     let active = true;
@@ -42,9 +44,13 @@ export function EmbeddedHockeyInventory({ sessionId }: { sessionId: string }) {
     progress: () => invoke("hockey_catalog_index_progress", { sessionId }),
     step: skipCardIds => invoke("hockey_catalog_index_step", { sessionId, skipCardIds }),
   }), [sessionId]);
-  return <ComcWorkspace inventory={load} refreshInventory={available?.inventoryRefresh ? refresh : undefined}
+  return <>
+    {available?.inventoryRefresh && available.sales && <ComcSync sessionId={sessionId}
+      onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />}
+    <ComcWorkspace key={revision} inventory={load} refreshInventory={available?.inventoryRefresh ? refresh : undefined}
     market={available?.market ? market : undefined}
     sales={available?.sales ? sales : undefined}
     readRecentSales={available?.recentSales ? readRecentSales : undefined}
-    catalogIndex={available?.sales ? catalogIndex : undefined} />;
+    catalogIndex={available?.sales ? catalogIndex : undefined} />
+  </>;
 }
