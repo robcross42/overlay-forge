@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.4 - 2026-12-11
+
+### 2026-12-11
+
+#### Changed
+
+- 05:30:53 EST - Capture one opt-in Ubuntu COMC sign-in timeline with request outcomes, pending snapshots, and sanitized challenge diagnostics. (#93)
+
 ## 1.10.12 - 2026-12-06
 
 ### 2026-12-06
