@@ -1,224 +1,521 @@
-//! Metadata-only wire diagnostics for the app-owned COMC WebKit views.
+//! Opt-in, sanitized diagnostics for one interactive COMC sign-in.
 use std::{
-    collections::HashSet,
-    fs,
-    process::Command,
+    collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use tauri::Url;
 use webkit2gtk::{
-    glib::prelude::ObjectExt, LoadEvent, URIRequest, URIRequestExt, URIResponse, URIResponseExt,
-    WebResourceExt, WebView, WebViewExt,
+    gio, glib, glib::prelude::ObjectExt, LoadEvent, NetworkError, URIRequest, URIRequestExt,
+    URIResponse, URIResponseExt, WebResource, WebResourceExt, WebView, WebViewExt,
 };
 
-static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-static LAST_TCP: Mutex<Option<Instant>> = Mutex::new(None);
+static TRACE_USED: AtomicBool = AtomicBool::new(false);
+const STALL_INTERVAL: Duration = Duration::from_secs(30);
+const BODY_LIMIT: usize = 128 * 1024;
 
-pub(super) fn navigation(uri: &Url, allowed: bool) -> bool {
-    if !allowed {
-        eprintln!(
-            "comc-wire !! navigation blocked by app policy: {}",
-            endpoint(uri.as_str())
-        );
-    }
-    allowed
+#[derive(Clone, Default)]
+pub(super) struct SignInTrace(Arc<Mutex<Option<Timeline>>>);
+
+struct Timeline {
+    started: Instant,
+    next_id: u64,
+    pending: BTreeMap<u64, RequestHop>,
 }
 
-pub(super) fn attach(view: &WebView) {
-    view.connect_resource_load_started(|_, resource, _| {
-        let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-        // The redirect response is nullable for the initial send. The generated
-        // binding treats it as non-null, so read the signal through GLib values.
+struct RequestHop {
+    started: Instant,
+    number: u32,
+    method: &'static str,
+    target: String,
+    sent: bool,
+    response_seen: bool,
+}
+
+impl RequestHop {
+    fn new(request: &URIRequest, number: u32) -> Self {
+        let method = match request.http_method().as_deref() {
+            Some("GET") => "GET",
+            Some("POST") => "POST",
+            Some("OPTIONS") => "OPTIONS",
+            Some("HEAD") => "HEAD",
+            _ => "OTHER",
+        };
+        Self {
+            started: Instant::now(),
+            number,
+            method,
+            target: endpoint(request.uri().as_deref().unwrap_or_default()),
+            sent: false,
+            response_seen: false,
+        }
+    }
+}
+
+impl SignInTrace {
+    pub(super) fn begin(&self) {
+        if std::env::var("OVERLAY_FORGE_COMC_TRACE").as_deref() != Ok("1")
+            || TRACE_USED.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        if let Ok(mut active) = self.0.lock() {
+            let timeline = Timeline {
+                started: Instant::now(),
+                next_id: 1,
+                pending: BTreeMap::new(),
+            };
+            timeline.log(format_args!("== sign-in trace started"));
+            *active = Some(timeline);
+        }
+    }
+
+    pub(super) fn end(&self, reason: &'static str) {
+        if let Ok(mut active) = self.0.lock() {
+            if let Some(timeline) = active.take() {
+                timeline.snapshot("end");
+                timeline.log(format_args!("== sign-in trace ended ({reason})"));
+            }
+        }
+    }
+
+    pub(super) fn mark(&self, event: &'static str) {
+        self.record(|timeline| timeline.log(format_args!("== {event}")));
+    }
+
+    pub(super) fn navigation(&self, url: &Url, allowed: bool) -> bool {
+        if !allowed {
+            self.record(|timeline| {
+                timeline.log(format_args!("!! navigation blocked {}", target(url)));
+            });
+        }
+        allowed
+    }
+
+    fn record<T>(&self, event: impl FnOnce(&mut Timeline) -> T) -> Option<T> {
+        let mut active = self.0.lock().ok()?;
+        Some(event(active.as_mut()?))
+    }
+
+    pub(super) fn attach(&self, view: &WebView) {
+        let trace = self.clone();
+        view.connect_resource_load_started(move |_, resource, request| {
+            if request.http_method().is_none() {
+                return;
+            }
+            let Some(id) = trace.record(|timeline| timeline.start_request(request)) else {
+                return;
+            };
+            if id == 1 {
+                let trace = trace.clone();
+                glib::timeout_add_local(STALL_INTERVAL, move || {
+                    match trace.record(|timeline| timeline.snapshot("interval")) {
+                        Some(()) => glib::ControlFlow::Continue,
+                        None => glib::ControlFlow::Break,
+                    }
+                });
+            }
+            trace.attach_resource(resource, id);
+        });
+
+        let trace = self.clone();
+        view.connect_load_changed(move |view, phase| {
+            let state = match phase {
+                LoadEvent::Committed => "committed",
+                LoadEvent::Finished => "finished",
+                _ => return,
+            };
+            trace.record(|timeline| {
+                let uri = view.uri().unwrap_or_default();
+                timeline.log(format_args!("== document {state} {}", endpoint(&uri)));
+            });
+        });
+
+        let trace = self.clone();
+        view.connect_load_failed_with_tls_errors(move |_, uri, _, errors| {
+            trace.record(|timeline| {
+                timeline.log(format_args!(
+                    "!! TLS {} certificate-flags={:#x}",
+                    endpoint(uri),
+                    errors.bits()
+                ));
+            });
+            false
+        });
+    }
+
+    fn attach_resource(&self, resource: &WebResource, id: u64) {
+        let trace = self.clone();
+        // The initial send has no redirect response. Read the nullable signal
+        // argument through GLib because the generated binding expects a response.
         resource.connect_local("sent-request", false, move |values| {
-            if let (Ok(request), Ok(response)) = (
+            if let (Ok(request), Ok(redirect)) = (
                 values[1].get::<URIRequest>(),
                 values[2].get::<Option<URIResponse>>(),
             ) {
-                if let Some(response) = response {
-                    inbound(id, &response);
-                }
-                outbound(id, &request);
+                trace.record(|timeline| timeline.sent(id, &request, redirect.as_ref()));
             }
             None
         });
+
+        let trace = self.clone();
         resource.connect_response_notify(move |resource| {
             if let Some(response) = resource.response() {
-                inbound(id, &response);
+                trace.record(|timeline| timeline.response(id, &response));
             }
         });
+
+        let trace = self.clone();
         resource.connect_failed(move |resource, error| {
-            eprintln!(
-                "comc-wire !! #{id} resource failed domain={:?} {}",
-                error.domain(),
-                endpoint(resource.uri().as_deref().unwrap_or_default())
-            );
+            let outcome = if error.matches(NetworkError::Cancelled) {
+                "cancelled"
+            } else if error.matches(NetworkError::Transport) {
+                "failed (transport)"
+            } else {
+                "failed (load)"
+            };
+            trace.record(|timeline| {
+                if let Some(response) = resource.response() {
+                    timeline.response(id, &response);
+                }
+                timeline.finish_request(id, outcome);
+            });
         });
-    });
-    view.connect_load_changed(|view, phase| {
-        let uri = view.uri().unwrap_or_default();
-        if !uri.starts_with("https://") {
+
+        let trace = self.clone();
+        resource.connect_finished(move |resource| {
+            let response = resource.response();
+            let hop = trace
+                .record(|timeline| {
+                    if let Some(response) = response.as_ref() {
+                        timeline.response(id, response);
+                    }
+                    // WebKit also emits finished after failed, which already removed this request.
+                    timeline.finish_request(id, "completed")
+                })
+                .flatten();
+            if let (Some(hop), Some(response)) = (hop, response) {
+                trace.summarize_body(resource, &response, id, hop.number);
+            }
+        });
+    }
+
+    fn summarize_body(&self, resource: &WebResource, response: &URIResponse, id: u64, hop: u32) {
+        if !should_summarize(response) {
             return;
         }
-        match phase {
-            LoadEvent::Committed => {
-                if let Some((_, errors)) = view.tls_info() {
-                    eprintln!(
-                        "comc-wire TLS {} certificate flags={:#x}",
-                        endpoint(&uri),
-                        errors.bits()
-                    );
-                }
-                tcp_snapshot();
-            }
-            LoadEvent::Finished => eprintln!("comc-wire == document finished {}", endpoint(&uri)),
-            _ => {}
-        }
-    });
-    view.connect_load_failed_with_tls_errors(|_, uri, _, errors| {
+        let trace = self.clone();
+        WebResourceExt::data(resource, None::<&gio::Cancellable>, move |result| {
+            let marker = match result.as_deref() {
+                Ok(bytes) => body_marker(&bytes[..bytes.len().min(BODY_LIMIT)]),
+                Err(_) => "unavailable",
+            };
+            trace.record(|timeline| {
+                timeline.log(format_args!("== #{id}.{hop} body-marker={marker}"));
+            });
+        });
+    }
+}
+
+impl Timeline {
+    fn log(&self, event: std::fmt::Arguments<'_>) {
         eprintln!(
-            "comc-wire TLS !! {} certificate flags={:#x}",
-            endpoint(uri),
-            errors.bits()
+            "comc-wire +{}ms {event}",
+            self.started.elapsed().as_millis()
         );
-        tcp_snapshot();
-        false
-    });
-    view.connect_web_process_terminated(|_, reason| {
-        eprintln!("comc-wire !! WebKit process terminated: {reason:?}");
-    });
-}
+    }
 
-fn outbound(id: u64, request: &URIRequest) {
-    let method = request.http_method().unwrap_or_default();
-    let url = request.uri().unwrap_or_default();
-    eprintln!("comc-wire >> #{id} {method} {}", endpoint(&url));
-    if let Some(headers) = request.http_headers() {
-        headers.foreach(|name, value| header(">>", id, name, value));
+    fn start_request(&mut self, request: &URIRequest) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let hop = RequestHop::new(request, 1);
+        self.log(format_args!(
+            ">> #{id}.1 started {} {}",
+            hop.method, hop.target
+        ));
+        self.pending.insert(id, hop);
+        id
+    }
+
+    fn sent(&mut self, id: u64, request: &URIRequest, redirect: Option<&URIResponse>) {
+        let Some(previous) = self.pending.remove(&id) else {
+            return;
+        };
+        let number = if let Some(response) = redirect {
+            if !previous.response_seen {
+                self.log_response(id, previous.number, response);
+            }
+            self.log(format_args!(
+                "<< #{id}.{} redirected HTTP {} after {}ms to {}",
+                previous.number,
+                response.status_code(),
+                previous.started.elapsed().as_millis(),
+                endpoint(request.uri().as_deref().unwrap_or_default())
+            ));
+            previous.number + 1
+        } else {
+            previous.number
+        };
+        let mut hop = RequestHop::new(request, number);
+        if redirect.is_none() {
+            hop.started = previous.started;
+            hop.response_seen = previous.response_seen;
+        }
+        hop.sent = true;
+        self.log(format_args!(
+            ">> #{id}.{number} sent {} {}",
+            hop.method, hop.target
+        ));
+        if let Some(headers) = request.http_headers() {
+            log_headers(self, ">>", id, number, |name| headers.one(name));
+        }
+        self.pending.insert(id, hop);
+    }
+
+    fn response(&mut self, id: u64, response: &URIResponse) {
+        let Some(hop) = self.pending.get_mut(&id) else {
+            return;
+        };
+        if hop.response_seen {
+            return;
+        }
+        hop.response_seen = true;
+        let number = hop.number;
+        self.log_response(id, number, response);
+    }
+
+    fn log_response(&self, id: u64, number: u32, response: &URIResponse) {
+        let uri = response.uri().unwrap_or_default();
+        let status = response.status_code();
+        self.log(format_args!(
+            "<< #{id}.{number} HTTP {status} {}",
+            endpoint(&uri)
+        ));
+        if let Some(headers) = response.http_headers() {
+            log_headers(self, "<<", id, number, |name| headers.one(name));
+            if (300..400).contains(&status) {
+                if let Some(location) = headers.one("location") {
+                    let destination = Url::parse(&uri)
+                        .and_then(|base| base.join(&location))
+                        .map_or_else(|_| "[unknown target]".into(), |url| target(&url));
+                    self.log(format_args!("<< #{id}.{number} location: {destination}"));
+                }
+            }
+        }
+    }
+
+    fn finish_request(&mut self, id: u64, outcome: &str) -> Option<RequestHop> {
+        let hop = self.pending.remove(&id)?;
+        self.log(format_args!(
+            "== #{id}.{} {outcome} after {}ms {} {}",
+            hop.number,
+            hop.started.elapsed().as_millis(),
+            hop.method,
+            hop.target
+        ));
+        Some(hop)
+    }
+
+    fn snapshot(&self, reason: &str) {
+        self.log(format_args!(
+            "== {reason} snapshot pending={}",
+            self.pending.len()
+        ));
+        for (id, hop) in &self.pending {
+            let state = if hop.response_seen {
+                "response-received"
+            } else if hop.sent {
+                "sent"
+            } else {
+                "started"
+            };
+            self.log(format_args!(
+                "== #{id}.{} pending after {}ms {state} {} {}",
+                hop.number,
+                hop.started.elapsed().as_millis(),
+                hop.method,
+                hop.target
+            ));
+        }
     }
 }
 
-fn inbound(id: u64, response: &URIResponse) {
-    let url = response.uri().unwrap_or_default();
-    eprintln!(
-        "comc-wire << #{id} HTTP {} {}",
-        response.status_code(),
-        endpoint(&url)
-    );
-    if let Some(headers) = response.http_headers() {
-        headers.foreach(|name, value| header("<<", id, name, value));
+fn log_headers(
+    timeline: &Timeline,
+    direction: &str,
+    id: u64,
+    hop: u32,
+    get: impl Fn(&str) -> Option<glib::GString>,
+) {
+    for name in [
+        "content-type",
+        "content-length",
+        "cf-ray",
+        "cf-mitigated",
+        "sec-fetch-dest",
+    ] {
+        if let Some(value) = get(name)
+            .as_deref()
+            .and_then(|value| header_value(name, value))
+        {
+            timeline.log(format_args!("{direction} #{id}.{hop} {name}: {value}"));
+        }
     }
 }
 
-fn header(direction: &str, id: u64, name: &str, value: &str) {
-    let value = match name.to_ascii_lowercase().as_str() {
-        "accept"
-        | "accept-encoding"
-        | "cache-control"
-        | "cf-cache-status"
-        | "cf-mitigated"
-        | "cf-ray"
-        | "connection"
-        | "content-encoding"
-        | "content-length"
-        | "content-type"
-        | "date"
-        | "retry-after"
-        | "server"
-        | "sec-fetch-dest"
-        | "sec-fetch-mode"
-        | "sec-fetch-site"
-        | "strict-transport-security"
-        | "transfer-encoding" => value
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(512)
-            .collect(),
-        "location" | "origin" | "referer" => endpoint(value),
-        _ => "[redacted]".into(),
-    };
-    eprintln!("comc-wire {direction} #{id} {name}: {value}");
+fn header_value<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    match name {
+        "content-type" => {
+            // Parameters may include arbitrary values such as multipart boundaries.
+            let mime = value.split(';').next()?.trim();
+            match mime {
+                "text/html"
+                | "text/plain"
+                | "text/css"
+                | "text/javascript"
+                | "application/javascript"
+                | "application/json"
+                | "application/wasm"
+                | "application/octet-stream"
+                | "application/x-www-form-urlencoded"
+                | "multipart/form-data"
+                | "image/svg+xml"
+                | "image/png"
+                | "image/jpeg"
+                | "image/gif"
+                | "image/webp"
+                | "image/x-icon"
+                | "font/woff"
+                | "font/woff2" => Some(mime),
+                _ => Some("other"),
+            }
+        }
+        "content-length" => (value.len() <= 20 && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(value)
+            .filter(|value| value.parse::<u64>().is_ok()),
+        "cf-ray" => {
+            let (id, datacenter) = value.split_once('-').unwrap_or((value, ""));
+            (id.len() == 16
+                && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && (datacenter.is_empty()
+                    || (datacenter.len() == 3
+                        && datacenter.bytes().all(|byte| byte.is_ascii_uppercase()))))
+            .then_some(value)
+        }
+        "cf-mitigated" if value == "challenge" => Some(value),
+        "sec-fetch-dest"
+            if matches!(
+                value,
+                "document" | "empty" | "font" | "iframe" | "image" | "script" | "style" | "worker"
+            ) =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
 }
 
 fn endpoint(raw: &str) -> String {
-    let Ok(url) = Url::parse(raw) else {
-        return "[redacted target]".into();
-    };
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return "[non-HTTPS target]".into();
-    }
-    let path = match url.path() {
-        path @ ("/" | "/Account/Login" | "/Manage/" | "/Manage/Inventory" | "/signin-oidc") => path,
-        path if path.starts_with("/cdn-cgi/challenge-platform/") => {
-            "/cdn-cgi/challenge-platform/[redacted]"
-        }
-        path if path.starts_with("/Cards/Hockey,sr") => "/Cards/Hockey,sr/[redacted]",
-        path if path.starts_with("/Cards/Hockey/") => "/Cards/Hockey/[redacted]",
-        path if path.ends_with("/oauth2/v2.0/authorize") => "/[redacted]/oauth2/v2.0/authorize",
-        _ => "/[redacted]",
-    };
-    format!("{}{path}", url.origin().ascii_serialization())
+    Url::parse(raw).map_or_else(|_| "[unknown target]".into(), |url| target(&url))
 }
 
-fn tcp_snapshot() {
-    let now = Instant::now();
-    let Ok(mut last) = LAST_TCP.lock() else {
-        return;
+fn target(url: &Url) -> String {
+    let Some(host) = known_host(url) else {
+        return if url.scheme() == "https" {
+            "[other HTTPS host]"
+        } else {
+            "[non-HTTPS target]"
+        }
+        .into();
     };
-    if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(10)) {
-        return;
+    let path = url.path();
+    let route = match path {
+        "/" | "/Account/Login" | "/Manage/" | "/Manage/Inventory" | "/signin-oidc" => path,
+        "/turnstile/v0/api.js" if host == "challenges.cloudflare.com" => path,
+        _ if path.starts_with("/cdn-cgi/challenge-platform/") => challenge_route(path),
+        _ if host == "signin.comc.com" && path.ends_with("/oauth2/v2.0/authorize") => {
+            "/[redacted]/oauth2/v2.0/authorize"
+        }
+        _ if host == "signin.comc.com" && path.ends_with("/SelfAsserted") => {
+            "/[redacted]/SelfAsserted"
+        }
+        _ if host == "signin.comc.com"
+            && path.ends_with("/api/CombinedSigninAndSignup/confirmed") =>
+        {
+            "/[redacted]/api/CombinedSigninAndSignup/confirmed"
+        }
+        _ => "/[redacted]",
+    };
+    format!("{host}{route}")
+}
+
+fn known_host(url: &Url) -> Option<&'static str> {
+    if url.scheme() != "https" {
+        return None;
     }
-    *last = Some(now);
-    drop(last);
-    let _ = std::thread::Builder::new()
-        .name("comc-tcp-trace".into())
-        .spawn(|| {
-            let mut child_pids = HashSet::new();
-            if let Ok(tasks) = fs::read_dir("/proc/self/task") {
-                for task in tasks.flatten() {
-                    if let Ok(children) = fs::read_to_string(task.path().join("children")) {
-                        for pid in children
-                            .split_whitespace()
-                            .filter_map(|pid| pid.parse::<u32>().ok())
-                        {
-                            if fs::read_to_string(format!("/proc/{pid}/comm"))
-                                .is_ok_and(|name| name.trim() == "WebKitNetworkPr")
-                            {
-                                child_pids.insert(pid);
-                            }
-                        }
-                    }
-                }
-            }
-            let Ok(output) = Command::new("/usr/bin/ss")
-                .args(["-Htnpi", "( dport = :443 )"])
-                .output()
-            else {
-                eprintln!("comc-wire TCP snapshot unavailable");
-                return;
-            };
-            let mut count = 0;
-            let mut selected = false;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                if line.starts_with(char::is_whitespace) {
-                    if selected {
-                        eprintln!("comc-wire TCP {}", line.trim());
-                    }
-                    continue;
-                }
-                selected = child_pids
-                    .iter()
-                    .any(|pid| line.contains(&format!("pid={pid},")));
-                if selected {
-                    count += 1;
-                    eprintln!("comc-wire TCP {line}");
-                }
-            }
-            eprintln!(
-                "comc-wire TCP snapshot: {count} HTTPS sockets in this app's WebKit processes"
-            );
-        });
+    match url.host_str()? {
+        "www.comc.com" => Some("www.comc.com"),
+        "signin.comc.com" => Some("signin.comc.com"),
+        "challenges.cloudflare.com" => Some("challenges.cloudflare.com"),
+        _ => None,
+    }
+}
+
+fn challenge_route(path: &str) -> &'static str {
+    let mut parts = path
+        .trim_start_matches("/cdn-cgi/challenge-platform/")
+        .split('/');
+    let first = parts.next();
+    let family = if first == Some("h") {
+        parts.nth(1)
+    } else {
+        first
+    };
+    match family {
+        Some("orchestrate") => "/cdn-cgi/challenge-platform/[redacted]/orchestrate",
+        Some("flow") => "/cdn-cgi/challenge-platform/[redacted]/flow",
+        Some("jsd") => "/cdn-cgi/challenge-platform/[redacted]/jsd",
+        Some("turnstile") => "/cdn-cgi/challenge-platform/[redacted]/turnstile",
+        _ => "/cdn-cgi/challenge-platform/[redacted]",
+    }
+}
+
+fn should_summarize(response: &URIResponse) -> bool {
+    if response.content_length() > BODY_LIMIT as u64
+        || response.mime_type().as_deref() != Some("text/html")
+        || response
+            .uri()
+            .and_then(|uri| Url::parse(&uri).ok())
+            .and_then(|url| known_host(&url))
+            .is_none()
+    {
+        return false;
+    }
+    response.status_code() >= 400
+        || response
+            .http_headers()
+            .and_then(|headers| headers.one("cf-mitigated"))
+            .as_deref()
+            == Some("challenge")
+}
+
+fn body_marker(bytes: &[u8]) -> &'static str {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    for (needle, marker) in [
+        ("error code: 1020", "cloudflare-1020"),
+        ("error code: 1015", "cloudflare-1015"),
+        ("verifying you are human", "verifying-human"),
+        ("verifying", "verifying"),
+        ("<title>just a moment", "just-a-moment"),
+        ("<title>attention required", "attention-required"),
+        ("access denied", "access-denied"),
+    ] {
+        if text.contains(needle) {
+            return marker;
+        }
+    }
+    "none-recognized"
 }
