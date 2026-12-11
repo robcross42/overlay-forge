@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { GoogleSession } from "./GoogleSession";
 import { useNavigationPreference } from "./useNavigationPreference";
 import { EmbeddedMedia } from "./EmbeddedMedia";
@@ -93,12 +93,42 @@ export function AppShell({
           sessionId={session.sessionId} showControls={page === "Hockey Cards"}
           onStatus={onComcStatus} refreshRevision={statusRevision} />}
         {content}
-        {confirmQuit && <section className="panel" role="alertdialog" aria-label="Quit Overlay Forge">
-          <p>Quit Overlay Forge? Unsent drafts will be cleared.</p>
-          <div className="actions"><button onClick={() => void invoke("shutdown_app").catch(() => setError("Could not quit the app."))}>Quit</button>
-          <button onClick={() => setConfirmQuit(false)}>Keep running</button></div>
-        </section>}
       </section>
     </div>
+    {confirmQuit && <QuitDialog onClose={() => setConfirmQuit(false)} />}
   </main>;
+}
+
+function QuitDialog({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [quitting, setQuitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+  }, []);
+
+  async function quit() {
+    setQuitting(true);
+    setError("");
+    try {
+      await invoke("shutdown_app");
+    } catch (cause) {
+      setError(typeof cause === "string" ? cause : "Could not quit the app.");
+      setQuitting(false);
+    }
+  }
+
+  return <dialog className="quit-dialog" ref={dialog} role="alertdialog"
+    aria-labelledby="quit-title" aria-describedby="quit-description"
+    onClose={onClose} onCancel={event => { if (quitting) event.preventDefault(); }}>
+    <h2 id="quit-title">Quit Overlay Forge?</h2>
+    <p id="quit-description">Unsent drafts will be cleared.</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="actions">
+      <button disabled={quitting} onClick={() => dialog.current?.close()}>Keep running</button>
+      <button disabled={quitting} onClick={() => void quit()}>{quitting ? "Quitting…" : "Quit"}</button>
+    </div>
+  </dialog>;
 }

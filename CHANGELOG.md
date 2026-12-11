@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.5 - 2026-12-11
+
+### 2026-12-11
+
+#### Fixed
+
+- 05:34:22 EST - Open the desktop Quit confirmation over the current workspace and show any shutdown blocker in the dialog. Require the running development preview to use the latest intended app revision.
+
 ## 1.10.12 - 2026-12-06
 
 ### 2026-12-06
