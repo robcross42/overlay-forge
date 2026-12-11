@@ -1,6 +1,6 @@
 //! Read-only COMC catalogue discovery, kept separate from owned inventory.
 use crate::InventoryError;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 use url::Url;
@@ -151,7 +151,7 @@ pub struct CatalogIndex {
 impl CatalogIndex {
     pub fn new(database: PathBuf) -> Self { Self { database } }
 
-    fn connection(&self) -> Result<Connection, InventoryError> {
+    pub(crate) fn connection(&self) -> Result<Connection, InventoryError> {
         let db = Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
@@ -160,7 +160,8 @@ impl CatalogIndex {
 
     pub fn initialize(&self) -> Result<(), InventoryError> {
         let mut db = self.connection()?;
-        let tx = db.transaction()?;
+        // Sync and Card Index can initialize concurrently when Hockey Cards opens.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS comc_index_scopes (
                 scope_key TEXT PRIMARY KEY, sport TEXT NOT NULL, season TEXT NOT NULL,

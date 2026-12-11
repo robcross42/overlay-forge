@@ -131,7 +131,49 @@ function pageTurn(pager, sourceUrl, argument) {
   return { url: action.origin + action.pathname + action.search, body: fields };
 }
 
-async function readAllRecentSales(initial, sourceUrl) {
+function saleCounts(sales) {
+  const counts = new Map();
+  for (const { priceCents, currency, itemUid } of sales) {
+    const key = JSON.stringify([priceCents, currency, itemUid]);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function trackVerifiedOverlap(savedRows) {
+  const savedDays = new Map();
+  for (const sale of savedRows) {
+    if (!savedDays.has(sale.soldOn)) savedDays.set(sale.soldOn, []);
+    savedDays.get(sale.soldOn).push(sale);
+  }
+  if (savedDays.size < 2) return null;
+  const days = new Map();
+  for (const [date, rows] of savedDays) {
+    days.set(date, { index: days.size, counts: saleCounts(rows) });
+  }
+  let start = 0;
+  let next = 1;
+  let previousMatch = -2;
+
+  return (sales) => {
+    for (; next < sales.length; next += 1) {
+      const date = sales[start].soldOn;
+      if (sales[next].soldOn === date) continue;
+      const known = days.get(date);
+      const observed = saleCounts(sales.slice(start, next));
+      const matches = known && observed.size === known.counts.size &&
+        [...observed].every(([key, count]) => known.counts.get(key) === count);
+      // Seeing an older date closes this entire day's group, even if it
+      // crossed a page boundary. Require two consecutive matching days.
+      if (matches && known.index === previousMatch + 1) return next;
+      previousMatch = matches ? known.index : -2;
+      start = next;
+    }
+    return 0;
+  };
+}
+
+async function readAllRecentSales(initial, sourceUrl, checkpoint = null) {
   const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
@@ -152,14 +194,31 @@ async function readAllRecentSales(initial, sourceUrl) {
   }
 
   const sales = [];
+  let overlap = trackVerifiedOverlap(checkpoint?.savedRows ?? []);
+  let head;
   for (let page = 1; page <= salesPageLimit; page += 1) {
     if (!currentPage || (currentPage.pager ? selectedSalesPage(currentPage.pager) !== page : page !== 1)) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
     }
+    const newestFirst = currentPage.sales.every((sale, i, rows) => {
+      const preceding = i ? rows[i - 1] : sales.at(-1);
+      return !preceding || preceding.soldOn >= sale.soldOn;
+    });
+    if (!newestFirst) overlap = null;
     sales.push(...currentPage.sales);
     if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 20,000-sale scan limit.");
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
-    if (!argument) return { sales, pages: page };
+    if (page === 1 && currentPage.sales.length > 0) {
+      if (newestFirst && (!argument || currentPage.sales[0].soldOn > currentPage.sales.at(-1).soldOn)) {
+        head = JSON.stringify([Boolean(argument), currentPage.sales]);
+        if (head === checkpoint?.previousHead) return { sales: [], pages: page, head, unchanged: true };
+      }
+    }
+    if (!argument) return { sales, pages: page, head };
+    const verifiedThrough = overlap?.(sales);
+    if (verifiedThrough) {
+      return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true };
+    }
     if (page === salesPageLimit) break;
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
     await new Promise((resolve) => setTimeout(resolve, 500));
