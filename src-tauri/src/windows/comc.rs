@@ -120,7 +120,10 @@ enum PageEvent {
 pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
 
 #[derive(Clone, Default)]
-pub(super) struct ComcSignInState(Arc<Mutex<ComcSignInAttempt>>);
+pub(super) struct ComcSignInState {
+    attempt: Arc<Mutex<ComcSignInAttempt>>,
+    trace: comc_trace::SignInTrace,
+}
 
 #[derive(Default)]
 struct ComcSignInAttempt {
@@ -165,11 +168,12 @@ impl WindowManager {
         } else {
             let login = self.comc_sign_in.clone();
             let focus_for_manual_sign_in = credentials.is_none();
+            let navigation_trace = login.trace.clone();
             let window = comc_builder(app, kind)?
                 .visible(true)
                 .focused(focus_for_manual_sign_in)
-                .on_navigation(|url| {
-                    comc_trace::navigation(
+                .on_navigation(move |url| {
+                    navigation_trace.navigation(
                         url,
                         url.as_str() == "about:blank"
                             || allowed_sign_in(url)
@@ -188,11 +192,13 @@ impl WindowManager {
                 .build()
                 .map_err(|_| "Could not open the COMC sign-in window.")?;
             let sign_in = window.clone();
+            let trace = self.comc_sign_in.trace.clone();
             window
                 .with_webview(move |view| {
                     let page = view.inner();
-                    comc_trace::attach(&page);
+                    trace.attach(&page);
                     page.connect_web_process_terminated(move |_, _| {
+                        trace.end("WebKit process terminated");
                         let window = sign_in.clone();
                         glib::idle_add_local_once(move || {
                             if window.is_visible().unwrap_or(false) {
@@ -234,7 +240,7 @@ impl WindowManager {
     }
 
     pub(crate) fn clear_pending_comc_password(&self) {
-        if let Ok(mut login) = self.comc_sign_in.0.lock() {
+        if let Ok(mut login) = self.comc_sign_in.attempt.lock() {
             login.credentials.take();
         }
     }
@@ -251,7 +257,7 @@ impl WindowManager {
             .visible(false)
             .focused(false)
             .skip_taskbar(true)
-            .on_navigation(move |url| comc_trace::navigation(url, navigation.allow(url)))
+            .on_navigation(move |url| navigation.allow(url))
             .on_page_load(move |window, load| finished.capture(window, load.url(), load.event()))
             .build()
             .map_err(|_| "Could not open the COMC background window.")?;
@@ -259,7 +265,6 @@ impl WindowManager {
         window
             .with_webview(move |view| {
                 let page = view.inner();
-                comc_trace::attach(&page);
                 let crashed = monitor.clone();
                 page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
@@ -318,7 +323,11 @@ impl ComcSignInState {
         phase: SignInPhase,
         credentials: Option<(String, ComcCredentials)>,
     ) -> Result<(), String> {
-        let mut attempt = self.0.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        let mut attempt = self.attempt.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        self.trace.end("replaced");
+        if phase == SignInPhase::SigningIn {
+            self.trace.begin();
+        }
         attempt.revision += 1;
         attempt.phase = phase;
         attempt.credentials = credentials;
@@ -326,7 +335,8 @@ impl ComcSignInState {
     }
 
     fn reset(&self) {
-        if let Ok(mut attempt) = self.0.lock() {
+        if let Ok(mut attempt) = self.attempt.lock() {
+            self.trace.end("closed or reset");
             attempt.revision += 1;
             attempt.phase = SignInPhase::Idle;
             attempt.credentials = None;
@@ -337,7 +347,7 @@ impl ComcSignInState {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Ok(attempt) = self.0.lock() else {
+        let Ok(attempt) = self.attempt.lock() else {
             return;
         };
         let (phase, revision) = (attempt.phase, attempt.revision);
@@ -350,7 +360,7 @@ impl ComcSignInState {
     }
 
     fn confirm(&self, window: &WebviewWindow, revision: u64) {
-        let Ok(mut attempt) = self.0.lock() else {
+        let Ok(mut attempt) = self.attempt.lock() else {
             return;
         };
         if attempt.revision != revision {
@@ -362,14 +372,14 @@ impl ComcSignInState {
                 attempt.phase = SignInPhase::Checking;
                 attempt.credentials = None;
                 drop(attempt);
-                eprintln!("comc-wire == sign-in accepted; checking session");
+                self.trace.mark("sign-in accepted; checking session");
                 if navigate_comc_view(window, COMC_HOME).is_err() {
                     interrupt_sign_in(window);
                 }
             }
             SignInPhase::Checking => {
                 drop(attempt);
-                eprintln!("comc-wire == signed-in session confirmed");
+                self.trace.end("signed-in session confirmed");
                 return_to_main(window, true);
             }
             SignInPhase::Idle => {}
@@ -381,7 +391,7 @@ impl ComcSignInState {
             return;
         }
         let Some((session, credentials)) = self
-            .0
+            .attempt
             .lock()
             .ok()
             .and_then(|mut pending| pending.credentials.take())
