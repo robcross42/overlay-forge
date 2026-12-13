@@ -20,6 +20,12 @@ The user performs code requests directly from Codex chat in VS Code.
 
 This repository documentation is used as local project context for Codex. Do not treat Markdown files as a separate transfer workflow. Do not create external request documents unless the user explicitly asks for one.
 
+### Keep the running development app current
+
+After changing Overlay Forge app code or runtime configuration, build and launch the latest intended revision in development mode before handing the work back. Preserve the owner's active preview features and its existing profile, data paths and settings. If work spans branches, integrate the intended changes in a local preview checkout. Once the new build is ready, shut down the previous desktop instance through the normal app lifecycle, launch the replacement, and verify that the running process and its frontend both come from the updated checkout. Leave that instance running for the owner.
+
+This is standing authorization for a local development build and restart. If a build, launch, or safe shutdown is blocked, report the running revision and the blocker. Keep the last working build available until its replacement is ready. The rule applies to app changes and does not require restarting for documentation-only or administrative edits, packaging a release, or replacing unrelated services.
+
 ## Documentation Map
 
 Read the smallest relevant set before editing:

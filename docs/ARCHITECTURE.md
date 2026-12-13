@@ -41,7 +41,7 @@ Startup sequence:
 
 ## Integrated Media
 
-`AppShell` owns navigation, independent scrolling, persisted collapse state and the common Quit flow for administrator and family views. Home renders connection status tiles only. `EmbeddedMedia` mounts the owning product's React UI in a shadow root to isolate its stylesheet; product content titles remain visible while repeated page/section headings are omitted. Product links are direct navigation entries.
+`AppShell` owns navigation, independent scrolling, persisted collapse state and the Quit confirmation for administrator and family views. The modal stays visible over the current workspace and displays any shutdown blocker returned by `WindowManager`. Home renders connection status tiles only. `EmbeddedMedia` mounts the owning product's React UI in a shadow root to isolate its stylesheet; product content titles remain visible while repeated page/section headings are omitted. Product links are direct navigation entries.
 
 `modules/media` pins the Media repository via Git submodule. Cargo links its crate with the standalone feature disabled. `integrated_media` initializes the same product-owned database path and forwards only its shared command registry, rejecting missing/stale sessions and non-main-window requests. Settings writes and legacy import are administrator-only. Authorization guards remain held through synchronous Media commands so a session cannot switch during a mutation. Product services, mapping, schema and provider behavior remain owned by Media; no source copy or second process/server is used. The injected renderer transport adds the session ID before calling native commands. The existing Media data is device-local and shared across host profiles.
 

@@ -111,4 +111,29 @@ function readRecentlyAddedWatch(page, url, pageNumber) {
   }
 }
 
+function readRecentlyAddedSync(page, url, number) {
+  const path = "/Cards/Hockey,sr";
+  const expected = path + (number === 1 ? "" : ",p" + number);
+  if (url.origin !== origin || url.pathname !== expected || url.search) {
+    return { error: "COMC did not return the requested Recently Added page." };
+  }
+  if (!isComcSignedIn(page, url)) return { needsSignIn: true };
+  try {
+    const market = readRecentlyAddedMarket(page);
+    const pages = [...page.querySelectorAll("a[href]")].flatMap(link => {
+      if (link.origin !== origin || link.search || link.hash ||
+          !link.pathname.startsWith(path + ",p")) return [];
+      const value = link.pathname.slice(path.length + 2);
+      return /^[1-9]\d*$/.test(value) ? [Number(value)] : [];
+    });
+    const next = pages.includes(number + 1);
+    if (!next && pages.some(value => value > number)) {
+      return { error: "COMC did not provide the next consecutive listing page." };
+    }
+    return { capture: { market, next } };
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
 export { comcRecentlyAddedHockey, comcSalesUrl, readRecentlyAddedMarket, readRecentlyAddedWatch };
