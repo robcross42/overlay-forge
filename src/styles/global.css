@@ -77,3 +77,13 @@ nav button{text-align:left;background:transparent;border-color:transparent}nav b
 }
 .navigation-collapsed .navigation-toggle { left:0; transform:none; }
 @media(max-width:760px) { .hub-shell { --sidebar-width:190px; } }
+
+.quit-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 24px;
+  color: #e8edf7;
+  background: #171f2e;
+  border: 1px solid #354255;
+  border-radius: 12px;
+}
+.quit-dialog::backdrop { background: rgb(10 14 22 / 70%); }
