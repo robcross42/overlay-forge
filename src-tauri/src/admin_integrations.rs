@@ -73,16 +73,23 @@ pub async fn native_github_query(
     session_id: String,
     input: github::Query,
 ) -> Result<serde_json::Value, String> {
-    require_owner(&window, &session_id)?;
-    let provider = window
-        .try_state::<github::GitHub>()
-        .ok_or("GitHub is unavailable.")?;
-    let result = provider.query(input).await.map_err(|error| match error {
-        github::QueryError::Invalid(message) => message,
-        github::QueryError::Unavailable => "GitHub is unavailable.",
-    })?;
-    require_owner(&window, &session_id)?;
-    Ok(result)
+    #[cfg(windows)]
+    {
+        crate::vault::github_query(window, session_id, input).await
+    }
+    #[cfg(not(windows))]
+    {
+        require_owner(&window, &session_id)?;
+        let provider = window
+            .try_state::<github::GitHub>()
+            .ok_or("GitHub is unavailable.")?;
+        let result = provider.query(input).await.map_err(|error| match error {
+            github::QueryError::Invalid(message) => message,
+            github::QueryError::Unavailable => "GitHub is unavailable.",
+        })?;
+        require_owner(&window, &session_id)?;
+        Ok(result)
+    }
 }
 
 #[tauri::command]

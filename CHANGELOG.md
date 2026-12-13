@@ -20,6 +20,22 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.12.0 - 2026-12-13
+
+### 2026-12-13
+
+#### Added
+
+- 15:04:07 EST - Add the Windows administrator Dashlane workspace for read-only login/note/secret search, explicit reveal/copy, synchronization, locking and encrypted CLI backup (#97). Centralize credential access in a native vault service with reference-only persistence and GitHub as the first scoped consumer.
+
+#### Validation
+
+- 15:04:07 EST - Frontend build, signed CLI 6.2642.0 startup/status and scoped diff review passed. Tests not run (rapid-development policy). Real-account vault reads, credential bindings, export and recovery remain unverified.
+
+#### Known Issues
+
+- 15:04:07 EST - Windows native build and development launch remain blocked by existing main-branch Hockey Cards catalog references to Linux-only window APIs. Hockey Cards source and Ubuntu services remain unchanged. Latest signed Dashlane CLI 6.2649.1 fails at startup due to a missing bundled Playwright file; the verified 6.2642.0 executable is installed outside Git and is not authenticated.
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13

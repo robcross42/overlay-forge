@@ -13,7 +13,7 @@ import { ProjectsClient } from "../projects/client";
 
 const adminPages = [
   "Home", "Media", "Local LLM Chat", "Projects", "Hockey Cards", "ChatGPT Chat",
-  "GitHub", "Monitoring", "Account", "Activity & Approvals", "Settings",
+  "GitHub", "Dashlane", "Monitoring", "Account", "Activity & Approvals", "Settings",
 ] as const;
 const userPages = ["Media", "Settings"] as const;
 export type AppPage = typeof adminPages[number];
@@ -68,7 +68,7 @@ export function AppShell({
   return <main className={quick ? "quick-shell" : `hub-shell${navigation.collapsed ? " navigation-collapsed" : ""}`}>
     {!quick && <aside id="main-navigation" hidden={navigation.collapsed}>
       <nav aria-label="Main navigation">
-        {(administrator ? adminPages : userPages).map(item => <button key={item}
+        {(administrator ? adminPages : userPages).filter(item => item !== "Dashlane" || navigator.userAgent.includes("Windows")).map(item => <button key={item}
           aria-current={page === item ? "page" : undefined} onClick={() => onPage(item)}>{item}</button>)}
         <div className="module-navigation">{products.filter(product => product.key !== "media").map(product => <button key={product.key}
           disabled={!product.available} onClick={() => void selectProduct(product)}>{product.name}</button>)}</div>

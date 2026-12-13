@@ -44,6 +44,7 @@ impl HostDatabase {
             );
         "#)?;
         overlay_forge_projects::repository::ProjectRepository::initialize(&connection)?;
+        crate::vault::repository::initialize(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })

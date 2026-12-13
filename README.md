@@ -10,8 +10,13 @@ Projects is unavailable to family accounts and browser Media clients.
 
 Overlay Forge is the resident personal AI host and launcher for independently owned desktop products and the local Journal web product.
 
+The Windows administrator's **Dashlane** workspace provides read-only vault browsing, explicit
+field reveal/copy, a shared native credential resolver (GitHub first), and encrypted CLI backups.
+See [Dashlane setup, limits and current Windows build blocker](docs/FEATURE_SCOPE.md#windows-dashlane-workspace)
+before use. Payment viewing, vault editing and backup recovery are not implemented/validated.
+
 ```text
-Current development version: 1.11.6
+Current development version: 1.12.0
 Source extraction baseline: develop@96aeb79778e148a66b8f88c2b9bcd27b8a415454
 ```
 
