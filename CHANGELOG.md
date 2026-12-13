@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.6 - 2026-12-13
+
+### 2026-12-13
+
+#### Documentation
+
+- 14:06:14 EST - Record planned Dashlane vault connectivity and the direct API-key option (#97).
+
 ## 1.10.12 - 2026-12-06
 
 ### 2026-12-06

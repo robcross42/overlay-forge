@@ -22,6 +22,21 @@ Deferred module concepts are not current scope. `LanInputBridge` is recorded in
 [Future Module Concepts](FUTURE_FEATURES.md); implementing it requires an explicit decision to
 change the current host-only repository boundary.
 
+## Planned Dashlane connectivity
+
+Overlay Forge plans to let the desktop administrator opt in to retrieving an API key from a
+specific Dashlane vault item. Start with the Windows desktop workflow and keep the directly
+configured API key available. See [feature #97](https://github.com/robcross42/overlay-forge/issues/97).
+
+Confirm the account and platform requirements before implementation. Dashlane documents vault
+secret reads through its CLI and describes its public API as read-only access to team account data.
+[Dashlane developer resources](https://www.dashlane.com/developers) and
+[Dashlane vault secret reads](https://cli.dashlane.com/personal/secrets/read) describe the supported interfaces.
+
+The native backend would resolve the configured item by reference and keep secret values out of
+the React frontend, SQLite, and logs. Missing items, expired authorization, and unavailable
+connectivity should produce an actionable status and leave direct API-key setup available.
+
 ## Approved browser clients
 
 The 24 November direction authorizes a headless Ubuntu server behind HTTPS, Google Web OAuth and a locally managed email allowlist. Browser clients access the shared family Media library without a desktop installation. Local LLM Chat is available to the configured browser owner, with in-memory conversations sent to Ubuntu’s loopback Ollama runner. Desktop administration and native ChatGPT remain private. Hosted infrastructure provisioning, public DNS/TLS setup and Google Web OAuth client creation remain owner configuration, described in [Browser server setup](BROWSER_SERVER.md).
