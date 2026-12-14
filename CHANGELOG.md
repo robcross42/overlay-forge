@@ -28,6 +28,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 - 01:01:45 EST - Limit unified COMC sync to five Recent Sales pages per card while preserving saved history and existing checkpoints (#105).
 
+## 1.11.7 - 2026-12-14
+
+### 2026-12-14
+
+#### Added
+
+- 00:26:42 EST - Add opt-in COMC sync diagnostics for timestamped HTTP requests and statuses, scan decisions, SQLite timing, and pacing (#103).
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13

@@ -162,6 +162,16 @@ In **Hockey Cards**, choose **Sync COMC** while signed into the app and COMC. Th
 
 The first run establishes its own Recently Added baseline on page one. Later runs use verified overlap with the previous listing baseline. For Recent Sales, the app skips deeper pages when the newest page is unchanged, or when two consecutive complete sale dates match verified history from the same card variant. The first unified run can use completed Card Index reads as that history. If overlap cannot be verified, the unified sync checks at most the five newest pages per card. A limited read saves the rows it found and keeps the previous verified history checkpoint. Pending cards use this limit when a saved run resumes. Use the card-level Recent Sales or Card Index workflows for deeper history. Equal date and price rows retain their observed counts. A market gap retains the previous checkpoint. Owned copies use verified card-variant links from their Inventory Manager row or a dashboard entry with the same Item ID. Copies without a usable link fall back to their item page and remain visible as unmatched if that lookup fails. A verification failure pauses the sync. **Resume COMC sync** continues saved progress after a stop, sign-in prompt, or restart.
 
+To diagnose a slow unified sync on Ubuntu, start the desktop app with
+`OVERLAY_FORGE_COMC_SCAN_TRACE=1`. Filter its local stderr or systemd journal for `comc-scan`.
+Each line includes a UTC Unix timestamp in milliseconds, the saved run start, a step ID, the phase,
+and elapsed time within the step. Browser request IDs pair the request, HTTP status and resource
+completion. Inventory and Recent Sales reader requests also report their own send and response times,
+including pagination. Listing document timing, parser activity, SQLite commits and deliberate pacing
+show where a step spent its time. Check the step result for progress counts, a listing checkpoint
+gap or the Recent Sales read decision. The trace uses redacted route labels and omits credentials,
+cookies, headers, request bodies and page HTML.
+
 ### COMC card index
 
 In the Ubuntu desktop app, **Hockey Cards → COMC Card Index** provides a manual, resumable read-only index. It searches COMC **All Items** for Young Guns and parallels from the five completed hockey seasons 2021–22 through 2025–26, plus hockey rookie and serial-numbered cards from Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic in the corresponding five years. Each verified COMC catalogue ID and variant gets its own record in the private database configured by `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. The index then opens each indexed hockey card through the same app-owned COMC session and saves its visible Recent Sales dates and USD prices. Previously saved cards and scope progress from other sports remain in SQLite, but catalogue discovery and sales reads for those sports are paused. It does not use paid 4 Year Sales, Brave, a scheduler, or marketplace write actions.

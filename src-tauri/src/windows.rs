@@ -8,6 +8,8 @@ mod comc;
 mod comc_trace;
 #[cfg(target_os = "linux")]
 pub use comc::ComcPageError;
+#[cfg(target_os = "linux")]
+pub(crate) use comc_trace::ScanStepTrace;
 
 #[derive(Clone, Copy)]
 pub enum WindowKind {
