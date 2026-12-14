@@ -20,6 +20,18 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.12.1 - 2026-12-13
+
+### 2026-12-13
+
+#### Fixed
+
+- 19:10:24 EST - Compile the COMC catalog runner and page-error mapping only on Linux. Other desktop platforms retain administrator checks and return an explicit unsupported-platform message for automatic indexing, allowing the Windows Dashlane preview to build without changing the Ubuntu indexing implementation (#97, #99).
+
+#### Validation
+
+- 19:11:58 EST - Frontend and Windows native development builds, version consistency and scoped diff review passed. Launched the Dashlane worktree executable and verified its main WebView uses the matching frontend on port 1420; owner Google sign-in is pending. Existing Windows-only dead-code warnings remain. Tests not run (rapid-development policy); real-vault and backup recovery acceptance remain pending.
+
 ## 1.12.0 - 2026-12-13
 
 ### 2026-12-13

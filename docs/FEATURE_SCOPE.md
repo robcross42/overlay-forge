@@ -98,13 +98,18 @@ vault-writing commands; those require an upstream supported capability or separa
 
 ### Validation status
 
-Frontend compilation and scoped diff review passed. The signed installed CLI reports `6.2642.0`
-and `Logged in: No`; no vault authentication or contents were accessed. Windows native compilation
-is blocked by existing main-branch `hockey_catalog_index.rs` references to Linux-only
-`WindowManager::open_comc_watch` and `ComcPageError`. Hockey Cards code was left unchanged.
-The updated app could not be launched. Authenticated reads, native picker/export, bindings,
-family/stale-session rejection and backup recovery still need runtime acceptance after that
-independent platform blocker is fixed. Tests not run (rapid-development policy).
+Frontend/native development builds, version consistency and scoped diff review passed for
+1.12.1. The host catalog adapter now compiles its automatic indexing runner/error mapper only
+on Linux; other platforms retain administrator authorization and return an explicit Ubuntu-only
+message. The existing Linux runner and all `modules/hockey-cards` source remain unchanged.
+No Ubuntu service or checkout was modified. Linux execution was not revalidated on Windows.
+
+Agent-observed Windows launch: the development executable runs from the isolated Dashlane
+worktree, and its main WebView loads the matching frontend at `http://localhost:1420/`.
+The app is waiting for owner Google sign-in in the system browser. The signed installed CLI
+reports `6.2642.0` and `Logged in: No`; no vault authentication or contents were accessed.
+Authenticated reads, native picker/export, bindings, family/stale-session rejection and backup
+recovery still need owner runtime acceptance. Tests not run (rapid-development policy).
 
 ## Approved browser clients
 
