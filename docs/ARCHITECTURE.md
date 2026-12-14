@@ -1,5 +1,16 @@
 # Overlay Forge Host Architecture
 
+## Windows vault service
+
+`src-tauri/src/vault` owns the typed read-only vault model, fixed-path Dashlane CLI adapter,
+serialized/time-bounded process execution, credential-reference repository and `VaultService`.
+Main-window commands hold the administrator session guard through retrieval or mutation.
+The React workspace receives redacted catalog summaries and only explicitly revealed fields.
+GitHub is the first native credential consumer; its bound token bypasses React and AI entirely.
+The CLI owns its encrypted cache and keychain. The host persists references only and stages
+encrypted CLI backups without inventing another encryption scheme. Browser routing, Hockey Cards
+and standalone-product credentials are unchanged. See [setup, limits and validation](FEATURE_SCOPE.md#windows-dashlane-workspace).
+
 ## Projects catalog
 
 Projects is a host-owned module rendered in `AppShell`, alongside embedded Media. It adds no

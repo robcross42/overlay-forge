@@ -20,6 +20,34 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.12.1 - 2026-12-13
+
+### 2026-12-13
+
+#### Fixed
+
+- 19:10:24 EST - Compile the COMC catalog runner and page-error mapping only on Linux. Other desktop platforms retain administrator checks and return an explicit unsupported-platform message for automatic indexing, allowing the Windows Dashlane preview to build without changing the Ubuntu indexing implementation (#97, #99).
+
+#### Validation
+
+- 19:11:58 EST - Frontend and Windows native development builds, version consistency and scoped diff review passed. Launched the Dashlane worktree executable and verified its main WebView uses the matching frontend on port 1420; owner Google sign-in is pending. Existing Windows-only dead-code warnings remain. Tests not run (rapid-development policy); real-vault and backup recovery acceptance remain pending.
+
+## 1.12.0 - 2026-12-13
+
+### 2026-12-13
+
+#### Added
+
+- 15:04:07 EST - Add the Windows administrator Dashlane workspace for read-only login/note/secret search, explicit reveal/copy, synchronization, locking and encrypted CLI backup (#97). Centralize credential access in a native vault service with reference-only persistence and GitHub as the first scoped consumer.
+
+#### Validation
+
+- 15:04:07 EST - Frontend build, signed CLI 6.2642.0 startup/status and scoped diff review passed. Tests not run (rapid-development policy). Real-account vault reads, credential bindings, export and recovery remain unverified.
+
+#### Known Issues
+
+- 15:04:07 EST - Windows native build and development launch remain blocked by existing main-branch Hockey Cards catalog references to Linux-only window APIs. Hockey Cards source and Ubuntu services remain unchanged. Latest signed Dashlane CLI 6.2649.1 fails at startup due to a missing bundled Playwright file; the verified 6.2642.0 executable is installed outside Git and is not authenticated.
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13

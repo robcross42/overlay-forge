@@ -1,0 +1,17 @@
+.vault-workspace { max-width: 1100px; }
+.vault-workspace h1, .vault-workspace h2 { margin-top: 0; }
+.vault-workspace details { margin: 1rem 0; }
+.vault-workspace pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.vault-search { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+.vault-search label { display: grid; gap: .35rem; }
+.vault-search input { min-width: min(340px, 65vw); }
+.vault-columns { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); gap: 1.5rem; }
+.vault-items { max-height: 450px; overflow-y: auto; }
+.vault-items button { width: 100%; text-align: left; margin-bottom: .35rem; overflow-wrap: anywhere; }
+.vault-detail { min-width: 0; }
+.vault-detail small { overflow-wrap: anywhere; user-select: text; }
+.vault-field { border-bottom: 1px solid #44505b; padding: .75rem 0; }
+.vault-field > strong { display: inline-block; min-width: 9rem; }
+.vault-value { padding: .75rem; background: #101820; max-height: 300px; overflow-y: auto; }
+.vault-section { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #44505b; }
+@media (max-width: 700px) { .vault-columns { grid-template-columns: 1fr; } }

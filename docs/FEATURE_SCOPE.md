@@ -22,20 +22,94 @@ Deferred module concepts are not current scope. `LanInputBridge` is recorded in
 [Future Module Concepts](FUTURE_FEATURES.md); implementing it requires an explicit decision to
 change the current host-only repository boundary.
 
-## Planned Dashlane connectivity
+## Windows Dashlane workspace
 
-Overlay Forge plans to let the desktop administrator opt in to retrieving an API key from a
-specific Dashlane vault item. Start with the Windows desktop workflow and keep the directly
-configured API key available. See [feature #97](https://github.com/robcross42/overlay-forge/issues/97).
+The Windows desktop administrator can open **Dashlane** to search read-only logins, secure notes
+and secrets, explicitly reveal/copy one field, synchronize, lock the CLI, bind a GitHub API token,
+and save an encrypted CLI backup (#97). Family sessions, compact prompts and browser clients have
+no vault command access. Ubuntu and standalone products receive no new credential access.
 
-Confirm the account and platform requirements before implementation. Dashlane documents vault
-secret reads through its CLI and describes its public API as read-only access to team account data.
-[Dashlane developer resources](https://www.dashlane.com/developers) and
-[Dashlane vault secret reads](https://cli.dashlane.com/personal/secrets/read) describe the supported interfaces.
+### Setup and account requirements
 
-The native backend would resolve the configured item by reference and keep secret values out of
-the React frontend, SQLite, and logs. Missing items, expired authorization, and unavailable
-connectivity should produce an actionable status and leave direct API-key setup available.
+Install Dashlane's signed Windows x64 executable as
+`%LOCALAPPDATA%\OverlayForge\tools\dashlane\dcli.exe`. The host uses only that fixed user-owned
+path, not the current directory, PATH, a renderer-supplied executable or shell commands.
+The upstream signed `6.2642.0` executable passed SHA-256 and Authenticode verification and starts
+on this machine. Signed `6.2649.1` passes those integrity checks but fails even `--version` because
+its bundled `playwright-core/browsers.json` is missing. Recheck newer upstream releases before
+upgrading; no vendor executable is committed to this repository.
+
+In PowerShell, from any directory, register or unlock interactively:
+
+```powershell
+& "$env:LOCALAPPDATA\OverlayForge\tools\dashlane\dcli.exe" sync
+```
+
+Complete Dashlane's own email/master-password/second-factor prompts, then choose **Refresh status**
+in the workspace. Passwordless accounts are unsupported by the CLI. Unattended reads require
+Dashlane's OS-protected saved-master-password setting (the CLI default); disabling it leaves the
+CLI locked to Overlay Forge. The host does not collect or store the master password or change
+that setting. SSO has its own Chrome/keychain requirements. [Dashlane authentication](https://cli.dashlane.com/personal/authentication).
+
+### Vault and credential boundaries
+
+The CLI remains responsible for account selection, device registration, encrypted local cache,
+OS-protected key material and synchronization. Reads may trigger its normal automatic sync.
+CLI JSON listing returns full records to native memory; the host strips values before returning
+item titles, IDs and available field names. Only an explicit reveal sends one selected value to
+React. Native output buffers and parsed values are cleared on drop where practical; this does
+not promise elimination of all OS, WebView or allocator copies.
+
+Revealed UI values hide after 60 seconds, on window blur, navigation and session unmount.
+Late reveal responses after blur/unmount are discarded. Copying is explicit; system clipboard
+history may retain the value. Lock runs the CLI lock command and verifies locked status.
+Signing out of Overlay Forge removes private UI access but does not lock or log out the external
+CLI. Programs running as the same Windows user remain outside this application-role boundary.
+
+`VaultService` is the shared native resolver. Its closed consumer registry currently contains
+GitHub only. The administrator binds an exact item UUID, type and allowed field; saving verifies
+that reference. SQLite stores only the reference. Each GitHub request resolves the token in
+native memory and sends it only to the existing GitHub API client. It is not injected into AI
+context or renderer DTOs. A bound-reference failure reports an actionable error without silently
+using another credential. **Use direct GitHub credential** removes the binding and restores the
+existing `OVERLAY_FORGE_GITHUB_TOKEN` setup. ChatGPT retains its plan-based authentication.
+
+Future modules must explicitly join the consumer registry and use the resolver in their backend;
+the vault is not automatically distributed. Standalone-product IPC, Ubuntu/browser access and
+cross-machine credential forwarding are deferred. [Dashlane vault interface](https://cli.dashlane.com/personal/vault).
+
+### Encrypted CLI backup
+
+**Save encrypted CLI backup** uses a native destination picker, runs `dcli backup` in a unique
+private app-data staging directory, checks the SQLite format header and copies the result to a
+new file. Existing destination files are never overwritten. Normal success/failure removes
+staging; a process crash or failed cleanup can leave a `dashlane-backup-<UUID>` directory in the
+private host app-data directory. Retain or remove those encrypted remnants deliberately.
+
+This is Dashlane's CLI SQLite copy, with encrypted vault transactions plus sensitive account/device
+metadata and device secrets. It is not whole-file opaque encryption, a `.dash` export, or an
+Overlay Forge-defined encryption format. Store it privately. Recovery has not been validated;
+attachment/passkey recovery is not promised. Use Dashlane's application for official `.dash`
+export/import and maintain a separate recovery method. [CLI backup format](https://cli.dashlane.com/personal/backup).
+
+Payment/bank-account viewing, personal-ID browsing, attachments, passkey operations, vault writes
+and native `.dash` export/import are not implemented. The CLI currently exposes no payment or
+vault-writing commands; those require an upstream supported capability or separate review.
+
+### Validation status
+
+Frontend/native development builds, version consistency and scoped diff review passed for
+1.12.1. The host catalog adapter now compiles its automatic indexing runner/error mapper only
+on Linux; other platforms retain administrator authorization and return an explicit Ubuntu-only
+message. The existing Linux runner and all `modules/hockey-cards` source remain unchanged.
+No Ubuntu service or checkout was modified. Linux execution was not revalidated on Windows.
+
+Agent-observed Windows launch: the development executable runs from the isolated Dashlane
+worktree, and its main WebView loads the matching frontend at `http://localhost:1420/`.
+The app is waiting for owner Google sign-in in the system browser. The signed installed CLI
+reports `6.2642.0` and `Logged in: No`; no vault authentication or contents were accessed.
+Authenticated reads, native picker/export, bindings, family/stale-session rejection and backup
+recovery still need owner runtime acceptance. Tests not run (rapid-development policy).
 
 ## Approved browser clients
 

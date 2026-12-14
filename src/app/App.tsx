@@ -11,6 +11,8 @@ import { ConnectionDashboard } from "./ConnectionDashboard";
 import { GitHubRepositories, type GitHubStatus, type GitHubTransport } from "./GitHubRepositories";
 import { LocalLlmChat, type LocalChatTransport } from "./LocalLlmChat";
 import type { WatchStatus } from "./NativeComcWatch";
+import { DashlaneWorkspace } from "../vault/DashlaneWorkspace";
+import { VaultClient } from "../vault/client";
 
 const quick = new URLSearchParams(window.location.search).get("surface") === "quick";
 const accounts = [
@@ -40,6 +42,7 @@ function AdminApp({ session, onSwitchView }: { session: GoogleSession; onSwitchV
   const [statusRevision, setStatusRevision] = useState(0);
   const [githubStatus, setGithubStatus] = useState<GitHubStatus>();
   const [watchStatus, setWatchStatus] = useState<WatchStatus>();
+  const vault = useMemo(() => new VaultClient(session.sessionId), [session.sessionId]);
   const github = useMemo<GitHubTransport>(() => ({
     repositories: (page) => invoke("native_github_query", {
       sessionId: session.sessionId, input: { action: "repositories", page },
@@ -119,6 +122,7 @@ function AdminApp({ session, onSwitchView }: { session: GoogleSession; onSwitchV
           setPage(connection?.planGranted ? "ChatGPT Chat" : "Account");
         }} />}
       {!quick && page === "GitHub" && <GitHubRepositories transport={github} />}
+      {!quick && page === "Dashlane" && <DashlaneWorkspace client={vault} />}
       {!quick && <div hidden={page !== "Local LLM Chat"}><LocalLlmChat sendMessage={sendChat} /></div>}
       {(quick || page === "ChatGPT Chat") && <section className="panel">
         <div className="row"><span>{HubClient.aggregate(records)}</span></div>

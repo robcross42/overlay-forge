@@ -1,13 +1,15 @@
 //! Administrator-run COMC catalogue and Recent Sales indexing.
 use crate::{profiles::ProfileService, AppState};
-use hockey_comc_inventory::{
-    catalog_index::{CatalogIndex, CatalogProgress},
-    sales::{SalesHistory, SalesObservation},
-};
+use hockey_comc_inventory::catalog_index::{CatalogIndex, CatalogProgress};
+#[cfg(target_os = "linux")]
+use hockey_comc_inventory::sales::{SalesHistory, SalesObservation};
 use serde::Serialize;
-use std::{collections::HashSet, sync::Mutex, thread, time::Duration};
+use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::{sync::Mutex, thread, time::Duration};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+#[cfg(target_os = "linux")]
 static RUN: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize)]
@@ -71,6 +73,14 @@ pub async fn hockey_catalog_index_step(
         .map_err(|_| "COMC indexing was interrupted.".to_owned())?
 }
 
+#[cfg(not(target_os = "linux"))]
+fn run(app: &AppHandle, session_id: &str, _skipped: &HashSet<String>) -> Result<IndexStep, String> {
+    let state = app.state::<AppState>();
+    let _profile = ProfileService::require_admin(&state, session_id)?;
+    Err("Automatic COMC indexing is available on Ubuntu only. Saved Hockey Cards data remains available on Windows.".into())
+}
+
+#[cfg(target_os = "linux")]
 fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<IndexStep, String> {
     let state = app.state::<AppState>();
     drop(ProfileService::require_admin(&state, session_id)?);
@@ -157,6 +167,7 @@ fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<I
     Ok(IndexStep { progress, pages, cards_added, sales_checked, sales_added, interruption, timed_out_card, retryable_card, more })
 }
 
+#[cfg(target_os = "linux")]
 fn page_error(error: crate::windows::ComcPageError) -> String {
     match error {
         crate::windows::ComcPageError::NeedsSignIn =>

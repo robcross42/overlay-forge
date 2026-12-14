@@ -1,5 +1,14 @@
 # Overlay Forge Host Data Model
 
+## Vault credential references
+
+`obj_host_vault_binding` is added idempotently to the host database. It contains a closed consumer
+key (currently `github`) and canonical `CredentialRef` JSON: item type, exact UUID and allowed
+field name. Reads validate the reference; writes use parameterized upsert/delete. No secret value,
+master password, executable path or shell command is stored. Existing profile, product and
+credential rows are preserved. Dashlane owns its separate CLI database and OS keychain;
+encrypted backups are explicit owner-selected files outside the host database.
+
 ## Projects
 
 `obj_host_project` stores an opaque ID, the canonical serialized `ProjectDraft` body (title,

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AdminTileStatus } from "./AdminHome";
+import { errorMessage } from "../shared/errors";
 
 export type GitHubProblem = "missingCredential" | "invalidCredential" | "inaccessible" | "rateLimited" | "unavailable";
 export type GitHubReply<T> = ({ state: "connected" } & T) | { state: GitHubProblem };
@@ -30,7 +31,7 @@ export interface GitHubTransport {
 }
 
 const problems: Record<GitHubProblem, string> = {
-  missingCredential: "Add a fine-grained personal access token to the Ubuntu provider settings as OVERLAY_FORGE_GITHUB_TOKEN.",
+  missingCredential: "Configure OVERLAY_FORGE_GITHUB_TOKEN for the host, or select a Dashlane credential in the Windows desktop workspace.",
   invalidCredential: "GitHub rejected the token. Check its expiration and permissions.",
   inaccessible: "The token cannot read this resource. Check the repository owner and token access.",
   rateLimited: "GitHub is temporarily limiting requests. Try again later.",
@@ -58,14 +59,16 @@ export function GitHubRepositories({ transport }: { transport: GitHubTransport }
   const [selected, setSelected] = useState<string>();
   const [details, setDetails] = useState<GitHubDetails>();
   const [linkError, setLinkError] = useState("");
+  const [credentialError, setCredentialError] = useState("");
 
   useEffect(() => {
     let current = true;
     setCatalog(undefined);
+    setCredentialError("");
     setSelected(undefined);
     void transport.repositories(page).then(
       result => { if (current) setCatalog(result); },
-      () => { if (current) setCatalog({ state: "unavailable" }); },
+      cause => { if (current) { setCatalog({ state: "unavailable" }); setCredentialError(errorMessage(cause, "GitHub is unavailable.")); } },
     );
     return () => { current = false; };
   }, [transport, page, revision]);
@@ -74,9 +77,10 @@ export function GitHubRepositories({ transport }: { transport: GitHubTransport }
     if (!selected) return;
     let current = true;
     setDetails(undefined);
+    setCredentialError("");
     void transport.details(selected).then(
       result => { if (current) setDetails(result); },
-      () => { if (current) setDetails({ state: "unavailable" }); },
+      cause => { if (current) { setDetails({ state: "unavailable" }); setCredentialError(errorMessage(cause, "GitHub is unavailable.")); } },
     );
     return () => { current = false; };
   }, [transport, selected]);
@@ -96,9 +100,10 @@ export function GitHubRepositories({ transport }: { transport: GitHubTransport }
       <button type="button" onClick={() => { setPage(1); setRevision(value => value + 1); }}>Refresh repositories</button>
     </header>
     {linkError && <p className="error" role="alert">{linkError}</p>}
+    {credentialError && <p className="error" role="alert">{credentialError}</p>}
     {!catalog && <p role="status">Loading repositories…</p>}
     {catalog?.state === "missingCredential" && <p role="status">{githubProblem(catalog.state)}</p>}
-    {catalog && catalog.state !== "connected" && catalog.state !== "missingCredential" &&
+    {!credentialError && catalog && catalog.state !== "connected" && catalog.state !== "missingCredential" &&
       <p className="error" role="alert">{githubProblem(catalog.state)}</p>}
     {catalog?.state === "connected" && <>
       {catalog.repositories.length === 0 && <p>No personal repositories are visible to this token on this page.</p>}

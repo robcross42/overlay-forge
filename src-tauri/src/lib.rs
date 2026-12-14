@@ -1,4 +1,5 @@
 mod admin_integrations;
+mod vault;
 mod secret_store;
 mod status_watch;
 mod ai_hub;
@@ -34,6 +35,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use windows::{WindowKind, WindowManager};
 
 pub struct AppState {
+    vault: vault::VaultService,
     profiles: Mutex<profiles::ProfileService>,
     database: HostDatabase,
     hub: Mutex<ai_hub::AiHub>,
@@ -61,7 +63,7 @@ pub fn run() {
         .setup(|app| {
             let root = app.path().app_data_dir()?;
             std::fs::create_dir_all(&root)?;
-            app.manage(AppState { profiles: Mutex::new(profiles::ProfileService::new(&root).map_err(std::io::Error::other)?), database: HostDatabase::new(root.join("overlay-forge-host.sqlite3"))?, hub: Mutex::new(ai_hub::AiHub::default()), windows: WindowManager::default(), chatgpt: chatgpt::ChatgptService::new().map_err(std::io::Error::other)? });
+            app.manage(AppState { vault: vault::VaultService::default(), profiles: Mutex::new(profiles::ProfileService::new(&root).map_err(std::io::Error::other)?), database: HostDatabase::new(root.join("overlay-forge-host.sqlite3"))?, hub: Mutex::new(ai_hub::AiHub::default()), windows: WindowManager::default(), chatgpt: chatgpt::ChatgptService::new().map_err(std::io::Error::other)? });
             let state = app.state::<AppState>();
             if integrated_media::initialize(app.handle(), &root).is_err() {
                 if let Ok(mut hub) = state.hub.lock() {
@@ -107,7 +109,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(integrated_media::handler(tauri::generate_handler![admin_integrations::native_github_query,admin_integrations::native_local_llm_chat,hockey_inventory::hockey_inventory_query,hockey_inventory::hockey_inventory_refresh,hockey_inventory::hockey_saved_availability,hockey_inventory::hockey_saved_market,hockey_inventory::hockey_saved_sales,hockey_inventory::hockey_read_recent_sales,hockey_catalog_index::hockey_catalog_index_progress,hockey_catalog_index::hockey_catalog_index_step,hockey_sync::hockey_sync_status,hockey_sync::hockey_sync_step,hockey_watch::hockey_watch_status,hockey_watch::hockey_watch_connect,hockey_watch::hockey_comc_remember_password,hockey_watch::hockey_comc_forget_password,hockey_watch::hockey_watch_scan,hockey_watch::hockey_watch_set_enabled,hockey_watch::hockey_watch_digest,hockey_watch::hockey_watch_ack,projects::projects_list,projects::projects_save,projects::projects_archive,projects::projects_delete,projects::projects_open_web_link,ui_preferences::navigation_preference,ui_preferences::save_navigation_preference,profiles::identity_import_google_client,profiles::identity_snapshot,profiles::identity_sign_in,profiles::identity_cancel,profiles::identity_sign_out,list_products,launch_product,shutdown_app,hub_commands::hub_snapshot,hub_commands::hub_draft,hub_commands::hub_submit,hub_commands::hub_action,hub_commands::hub_stop_all,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_verify,chatgpt::chatgpt_disconnect,windows::show_main,windows::show_quick_prompt,windows::hide_quick_prompt]))
+        .invoke_handler(integrated_media::handler(tauri::generate_handler![vault::vault_query,vault::vault_backup,admin_integrations::native_github_query,admin_integrations::native_local_llm_chat,hockey_inventory::hockey_inventory_query,hockey_inventory::hockey_inventory_refresh,hockey_inventory::hockey_saved_availability,hockey_inventory::hockey_saved_market,hockey_inventory::hockey_saved_sales,hockey_inventory::hockey_read_recent_sales,hockey_catalog_index::hockey_catalog_index_progress,hockey_catalog_index::hockey_catalog_index_step,hockey_sync::hockey_sync_status,hockey_sync::hockey_sync_step,hockey_watch::hockey_watch_status,hockey_watch::hockey_watch_connect,hockey_watch::hockey_comc_remember_password,hockey_watch::hockey_comc_forget_password,hockey_watch::hockey_watch_scan,hockey_watch::hockey_watch_set_enabled,hockey_watch::hockey_watch_digest,hockey_watch::hockey_watch_ack,projects::projects_list,projects::projects_save,projects::projects_archive,projects::projects_delete,projects::projects_open_web_link,ui_preferences::navigation_preference,ui_preferences::save_navigation_preference,profiles::identity_import_google_client,profiles::identity_snapshot,profiles::identity_sign_in,profiles::identity_cancel,profiles::identity_sign_out,list_products,launch_product,shutdown_app,hub_commands::hub_snapshot,hub_commands::hub_draft,hub_commands::hub_submit,hub_commands::hub_action,hub_commands::hub_stop_all,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_verify,chatgpt::chatgpt_disconnect,windows::show_main,windows::show_quick_prompt,windows::hide_quick_prompt]))
         .run(tauri::generate_context!())
         .expect("error while running Overlay Forge");
 }
