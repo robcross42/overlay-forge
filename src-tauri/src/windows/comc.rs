@@ -1,5 +1,8 @@
 //! Native COMC session windows. The WebKit profile is shared by these two windows.
-use super::{comc_trace, WindowKind, WindowManager};
+use super::{
+    comc_trace::{self, ScanStepTrace},
+    WindowKind, WindowManager,
+};
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
     catalog_index::CatalogPage, import::InventoryCapture, market::MarketView,
@@ -74,6 +77,8 @@ impl ComcPageError {
 enum PageResult {
     Capture {
         capture: Capture,
+        #[serde(default, rename = "documentTiming")]
+        document_timing: Option<[f64; 5]>,
     },
     InventoryError {
         messages: Vec<String>,
@@ -141,12 +146,15 @@ enum PageEvent {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct PendingPage(Arc<Mutex<Option<PageRequest>>>);
+pub(super) struct PendingPage {
+    request: Arc<Mutex<Option<PageRequest>>>,
+    trace: comc_trace::ComcTrace,
+}
 
 #[derive(Clone, Default)]
 pub(super) struct ComcSignInState {
     attempt: Arc<Mutex<ComcSignInAttempt>>,
-    trace: comc_trace::SignInTrace,
+    trace: comc_trace::ComcTrace,
 }
 
 #[derive(Default)]
@@ -171,12 +179,14 @@ struct PageRequest {
     evaluating: bool,
     verifying: bool,
     identity: Arc<()>,
+    scan_trace: ScanStepTrace,
     send: mpsc::SyncSender<PageEvent>,
 }
 
 pub struct ComcWatchBrowser {
     window: WebviewWindow,
     pending: PendingPage,
+    scan_trace: ScanStepTrace,
 }
 
 impl WindowManager {
@@ -274,7 +284,11 @@ impl WindowManager {
         let kind = WindowKind::ComcWatch;
         let pending = self.comc_watch_pending.clone();
         if let Some(window) = app.get_webview_window(kind.label()) {
-            return Ok(ComcWatchBrowser { window, pending });
+            return Ok(ComcWatchBrowser {
+                window,
+                pending,
+                scan_trace: ScanStepTrace::default(),
+            });
         }
         let navigation = pending.clone();
         let finished = pending.clone();
@@ -290,6 +304,9 @@ impl WindowManager {
         window
             .with_webview(move |view| {
                 let page = view.inner();
+                if ScanStepTrace::enabled() {
+                    monitor.trace.attach_scan(&page, COMC_SCRIPT_WORLD);
+                }
                 let crashed = monitor.clone();
                 page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
@@ -309,7 +326,11 @@ impl WindowManager {
                 close.cancel_verification();
             }
         });
-        Ok(ComcWatchBrowser { window, pending })
+        Ok(ComcWatchBrowser {
+            window,
+            pending,
+            scan_trace: ScanStepTrace::default(),
+        })
     }
 
     fn show_comc_verification(&self, app: &AppHandle) -> Result<(), String> {
@@ -682,6 +703,11 @@ impl ComcWatchBrowser {
         }
     }
 
+    pub(crate) fn with_scan_trace(mut self, trace: &ScanStepTrace) -> Self {
+        self.scan_trace = trace.clone();
+        self
+    }
+
     pub fn read_inventory(&self, include_catalogue_links: bool) -> Result<InventoryCapture, ComcPageError> {
         // Allow the initial page load and the existing 90-second bounded inventory scan.
         match self.read(
@@ -764,12 +790,13 @@ impl ComcWatchBrowser {
         {
             let mut pending = self
                 .pending
-                .0
+                .request
                 .lock()
                 .map_err(|_| ComcPageError::unavailable("The COMC browser is unavailable."))?;
             if pending.is_some() {
                 return Err(ComcPageError::unavailable("The COMC browser is busy."));
             }
+            self.pending.trace.begin_scan(&self.scan_trace);
             *pending = Some(PageRequest {
                 url: url.clone(),
                 kind,
@@ -777,9 +804,11 @@ impl ComcWatchBrowser {
                 evaluating: false,
                 verifying: false,
                 identity: Arc::new(()),
+                scan_trace: self.scan_trace.clone(),
                 send,
             });
         }
+        self.scan_trace.log(format_args!("navigation_requested"));
         let result = navigate_comc_view(&self.window, url.as_str())
             .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
@@ -807,22 +836,33 @@ impl ComcWatchBrowser {
                             Err(error)
                         }
                     })
-                    .map_err(|_| self.pending.timeout(&kind))
+                    .map_err(|error| {
+                        self.scan_trace.log(format_args!("reader_wait_ended reason={error:?}"));
+                        self.pending.timeout(&kind)
+                    })
                     .and_then(|event| match event {
                         PageEvent::Complete(reply) => reply,
-                        PageEvent::Verification => match receive.recv_timeout(verification_timeout)
-                        {
-                            Ok(PageEvent::Complete(reply)) => reply,
-                            _ => Err(ComcPageError::unavailable(verification_error)),
-                        },
+                        PageEvent::Verification => {
+                            self.scan_trace.log(format_args!("verification_wait timeout_ms={}", verification_timeout.as_millis()));
+                            match receive.recv_timeout(verification_timeout) {
+                                Ok(PageEvent::Complete(reply)) => reply,
+                                _ => {
+                                    self.scan_trace.log(format_args!("verification_timeout"));
+                                    Err(ComcPageError::unavailable(verification_error))
+                                }
+                            }
+                        }
                     })
             });
         let verification_visible = self
             .pending
-            .0
+            .request
             .lock()
             .ok()
-            .and_then(|mut pending| pending.take())
+            .and_then(|mut pending| {
+                self.pending.trace.end_scan();
+                pending.take()
+            })
             .is_some_and(|request| request.verifying && !matches!(request.kind, CaptureKind::RecentSales));
         if verification_visible {
             let app = self.window.app_handle();
@@ -841,7 +881,7 @@ impl PendingPage {
         }
         // WebKit's navigation policy can also see frame navigations. Reject unfamiliar
         // URLs here and classify failures using the completed top-level load only.
-        self.0.lock().ok().is_some_and(|pending| {
+        self.request.lock().ok().is_some_and(|pending| {
             pending.as_ref().is_some_and(|request| {
                 &request.url == url
                     || (matches!(request.kind, CaptureKind::Catalog | CaptureKind::OwnedCard)
@@ -856,7 +896,7 @@ impl PendingPage {
     }
 
     fn cancel_verification(&self) {
-        if let Ok(pending) = self.0.lock() {
+        if let Ok(pending) = self.request.lock() {
             if let Some(request) = pending.as_ref().filter(|request| request.verifying) {
                 let _ =
                     request
@@ -869,7 +909,7 @@ impl PendingPage {
     }
 
     fn show_verification(&self, app: &AppHandle, identity: &Arc<()>) {
-        let Ok(mut pending) = self.0.lock() else {
+        let Ok(mut pending) = self.request.lock() else {
             return;
         };
         let Some(request) = pending
@@ -902,7 +942,7 @@ impl PendingPage {
     }
 
     fn interrupt(&self) {
-        if let Ok(pending) = self.0.lock() {
+        if let Ok(pending) = self.request.lock() {
             if let Some(request) = pending.as_ref() {
                 let _ =
                     request
@@ -915,7 +955,7 @@ impl PendingPage {
     }
 
     fn load_failed(&self, uri: &str) {
-        if let Ok(pending) = self.0.lock() {
+        if let Ok(pending) = self.request.lock() {
             if let Some(request) = pending.as_ref() {
                 if request.url.as_str() == uri {
                     let message = match request.kind {
@@ -935,7 +975,7 @@ impl PendingPage {
     }
 
     fn is_evaluating(&self) -> bool {
-        self.0
+        self.request
             .lock()
             .ok()
             .is_some_and(|pending| pending.as_ref().is_some_and(|request| request.evaluating))
@@ -962,7 +1002,7 @@ impl PendingPage {
     }
 
     fn capture(&self, window: WebviewWindow, url: &Url, event: PageLoadEvent) {
-        let Ok(mut pending) = self.0.lock() else {
+        let Ok(mut pending) = self.request.lock() else {
             return;
         };
         let Some(request) = pending.as_mut() else {
@@ -994,6 +1034,7 @@ impl PendingPage {
         request.evaluating = can_read;
         let expected_url = url.clone();
         let kind = request.kind;
+        let scan_trace = request.scan_trace.clone();
         let sales_checkpoint = request.sales_checkpoint.clone();
         let identity = request.identity.clone();
         let send = request.send.clone();
@@ -1018,6 +1059,7 @@ impl PendingPage {
                     .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
                 {
                     if interactive_read {
+                        scan_trace.log(format_args!("verification_detected"));
                         pending_page.show_verification(&app, &identity);
                     } else {
                         let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
@@ -1054,6 +1096,8 @@ impl PendingPage {
                 } else {
                     1024 * 1024
                 };
+                scan_trace.log(format_args!("parser_started"));
+                let result_trace = scan_trace.clone();
                 let handle_result = move |result: Result<javascriptcore::Value, glib::Error>| {
                     let response = result
                         .ok()
@@ -1061,7 +1105,14 @@ impl PendingPage {
                         .filter(|json| json.len() <= maximum)
                         .and_then(|json| serde_json::from_str::<PageResult>(&json).ok());
                     let reply = match response {
-                        Some(PageResult::Capture { capture }) => Ok(capture),
+                        Some(PageResult::Capture { capture, document_timing }) => {
+                            if let Some([response_start, response_end, interactive, dom_ready, load]) = document_timing {
+                                result_trace.log(format_args!(
+                                    "document_timing_ms response_start={response_start:.1} response_end={response_end:.1} dom_interactive={interactive:.1} dom_ready={dom_ready:.1} load={load:.1}"
+                                ));
+                            }
+                            Ok(capture)
+                        },
                         Some(PageResult::NeedsSignIn {
                             needs_sign_in: true,
                         }) => Err(ComcPageError::NeedsSignIn),
@@ -1080,6 +1131,7 @@ impl PendingPage {
                             "Could not read the completed COMC page.",
                         )),
                     };
+                    result_trace.log(format_args!("parser_finished success={}", reply.is_ok()));
                     let _ = send.try_send(PageEvent::Complete(reply));
                 };
                 match kind {
@@ -1108,7 +1160,7 @@ impl PendingPage {
                              return await collectComcInventory(document, false, {include_catalogue_links});"
                         );
                         webview.call_async_javascript_function(
-                            &script,
+                            &scan_trace.reader_script(script),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,
@@ -1118,7 +1170,9 @@ impl PendingPage {
                     }
                     CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
-                            &recent_sales_script(expected_url.as_str(), sales_checkpoint.as_ref()),
+                            &scan_trace.reader_script(recent_sales_script(
+                                expected_url.as_str(), sales_checkpoint.as_ref()
+                            )),
                             None,
                             Some(COMC_SCRIPT_WORLD),
                             None,
@@ -1131,7 +1185,8 @@ impl PendingPage {
                             "readRecentlyAddedSync(document, location, {page})"
                         ));
                         webview.evaluate_javascript(
-                            script.as_deref().unwrap_or("null"), Some(COMC_SCRIPT_WORLD), None,
+                            &scan_trace.document_script(script.as_deref().unwrap_or("null")),
+                            Some(COMC_SCRIPT_WORLD), None,
                             None::<&webkit2gtk::gio::Cancellable>, handle_result,
                         );
                     }

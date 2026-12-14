@@ -140,6 +140,16 @@ pub struct SalesReadCheckpoint {
     saved_rows: Vec<SaleRow>,
 }
 
+impl SalesReadCheckpoint {
+    pub fn has_previous_page(&self) -> bool {
+        self.previous_head.is_some()
+    }
+
+    pub fn overlap_row_count(&self) -> usize {
+        self.saved_rows.len()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SalesObservation {

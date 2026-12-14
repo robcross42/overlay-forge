@@ -1,29 +1,167 @@
-//! Opt-in, sanitized diagnostics for one interactive COMC sign-in.
+//! Opt-in, sanitized WebKit and step diagnostics for COMC.
+use javascriptcore::ValueExt;
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::Url;
 use webkit2gtk::{
     gio, glib, glib::prelude::ObjectExt, LoadEvent, NetworkError, URIRequest, URIRequestExt,
-    URIResponse, URIResponseExt, WebResource, WebResourceExt, WebView, WebViewExt,
+    URIResponse, URIResponseExt, UserContentManagerExt, WebResource, WebResourceExt, WebView,
+    WebViewExt,
 };
 
 static TRACE_USED: AtomicBool = AtomicBool::new(false);
 const STALL_INTERVAL: Duration = Duration::from_secs(30);
 const BODY_LIMIT: usize = 128 * 1024;
+const SCAN_MESSAGE: &str = "overlayForgeComcScan";
+static NEXT_STEP_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCAN_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Default)]
-pub(super) struct SignInTrace(Arc<Mutex<Option<Timeline>>>);
+pub(crate) struct ScanStepTrace(Option<Arc<ScanStep>>);
+
+struct ScanStep {
+    run: String,
+    id: u64,
+    phase: &'static str,
+    started: Instant,
+}
+
+impl ScanStepTrace {
+    pub(crate) fn begin(phase: &'static str, run: impl FnOnce() -> Option<String>) -> Self {
+        if !Self::enabled() {
+            return Self::default();
+        }
+        let trace = Self(Some(Arc::new(ScanStep {
+            run: run()
+                .filter(|value| {
+                    value.len() == 19
+                        && value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || matches!(byte, b' ' | b'-' | b':'))
+                })
+                .map_or_else(|| "unknown".into(), |value| value.replace(' ', "T")),
+            id: NEXT_STEP_ID.fetch_add(1, Ordering::Relaxed),
+            phase,
+            started: Instant::now(),
+        })));
+        trace.log(format_args!("step_started"));
+        trace
+    }
+
+    pub(super) fn enabled() -> bool {
+        std::env::var_os("OVERLAY_FORGE_COMC_SCAN_TRACE").is_some_and(|value| value == "1")
+    }
+
+    pub(super) fn document_script(&self, script: &str) -> String {
+        if self.id().is_none() {
+            return script.into();
+        }
+        format!(
+            r#"(() => {{
+                const result = {script};
+                const nav = performance.getEntriesByType("navigation")[0];
+                return nav && result ? {{
+                    ...result,
+                    documentTiming: [nav.responseStart, nav.responseEnd, nav.domInteractive,
+                        nav.domContentLoadedEventEnd, nav.loadEventStart]
+                }} : result;
+            }})()"#
+        )
+    }
+
+    pub(crate) fn log(&self, event: std::fmt::Arguments<'_>) {
+        if let Some(step) = &self.0 {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            eprintln!(
+                "comc-scan ts_ms={timestamp} run={} step={} phase={} elapsed_ms={} {event}",
+                step.run,
+                step.id,
+                step.phase,
+                step.started.elapsed().as_millis()
+            );
+        }
+    }
+
+    pub(super) fn reader_script(&self, script: String) -> String {
+        let Some(id) = self.id() else { return script };
+        format!(
+            r#"const fetch = (() => {{
+                let sequence = 0;
+                const log = (id, event, data) => {{
+                    try {{
+                        window.webkit.messageHandlers.{SCAN_MESSAGE}.postMessage({{
+                            step: {id}, request: id, timestamp: Date.now(), detail: {{ event, ...data }}
+                        }});
+                    }} catch (_) {{ /* Diagnostics must not affect the reader. */ }}
+                }};
+                return async (input, options) => {{
+                    const id = ++sequence;
+                    const started = performance.now();
+                    const method = options?.method === "POST" ? "POST" : "GET";
+                    log(id, "request", {{ method }});
+                    try {{
+                        const response = await globalThis.fetch(input, options);
+                        log(id, "response", {{ status: response.status, duration: performance.now() - started }});
+                        return response;
+                    }} catch (error) {{
+                        log(id, "failed", {{ duration: performance.now() - started }});
+                        throw error;
+                    }}
+                }};
+            }})();
+            {script}"#
+        )
+    }
+
+    fn id(&self) -> Option<u64> {
+        self.0.as_ref().map(|step| step.id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReaderEvent {
+    step: u64,
+    request: u32,
+    timestamp: u64,
+    detail: ReaderEventKind,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum ReaderEventKind {
+    Request { method: ReaderMethod },
+    Response { status: u16, duration: f64 },
+    Failed { duration: f64 },
+}
+
+#[derive(Debug, Deserialize)]
+enum ReaderMethod {
+    #[serde(rename = "GET")]
+    Get,
+    #[serde(rename = "POST")]
+    Post,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ComcTrace(Arc<Mutex<Option<Timeline>>>);
 
 struct Timeline {
     started: Instant,
     next_id: u64,
     pending: BTreeMap<u64, RequestHop>,
+    scan: ScanStepTrace,
+    statuses: BTreeMap<u32, usize>,
 }
 
 struct RequestHop {
@@ -55,7 +193,7 @@ impl RequestHop {
     }
 }
 
-impl SignInTrace {
+impl ComcTrace {
     pub(super) fn begin(&self) {
         if std::env::var("OVERLAY_FORGE_COMC_TRACE").as_deref() != Ok("1")
             || TRACE_USED.swap(true, Ordering::Relaxed)
@@ -67,9 +205,58 @@ impl SignInTrace {
                 started: Instant::now(),
                 next_id: 1,
                 pending: BTreeMap::new(),
+                scan: ScanStepTrace::default(),
+                statuses: BTreeMap::new(),
             };
             timeline.log(format_args!("== sign-in trace started"));
             *active = Some(timeline);
+        }
+    }
+
+    pub(super) fn begin_scan(&self, scan: &ScanStepTrace) {
+        if scan.id().is_none() {
+            return;
+        }
+        if let Ok(mut active) = self.0.lock() {
+            *active = Some(Timeline {
+                started: Instant::now(),
+                next_id: 1,
+                pending: BTreeMap::new(),
+                scan: scan.clone(),
+                statuses: BTreeMap::new(),
+            });
+        }
+    }
+
+    pub(super) fn end_scan(&self) {
+        if let Ok(mut active) = self.0.lock() {
+            if let Some(timeline) = active.take() {
+                timeline.log(format_args!(
+                    "http_summary requests={} pending={} statuses={:?}",
+                    timeline.next_id - 1,
+                    timeline.pending.len(),
+                    timeline.statuses
+                ));
+            }
+        }
+    }
+
+    pub(super) fn attach_scan(&self, view: &WebView, world: &str) {
+        self.attach(view);
+        if let Some(manager) = view.user_content_manager() {
+            let trace = self.clone();
+            manager.connect_script_message_received(Some(SCAN_MESSAGE), move |_, result| {
+                let Some(event) = result
+                    .js_value()
+                    .and_then(|value| value.to_json(0))
+                    .filter(|json| json.len() <= 512)
+                    .and_then(|json| serde_json::from_str::<ReaderEvent>(&json).ok())
+                else {
+                    return;
+                };
+                trace.record(|timeline| timeline.reader_event(event));
+            });
+            let _ = manager.register_script_message_handler_in_world(SCAN_MESSAGE, world);
         }
     }
 
@@ -106,15 +293,25 @@ impl SignInTrace {
             if request.http_method().is_none() {
                 return;
             }
-            let Some(id) = trace.record(|timeline| timeline.start_request(request)) else {
+            let Some((id, first, step)) = trace.record(|timeline| {
+                let first = timeline.next_id == 1;
+                (timeline.start_request(request), first, timeline.scan.id())
+            }) else {
                 return;
             };
-            if id == 1 {
+            if first {
                 let trace = trace.clone();
                 glib::timeout_add_local(STALL_INTERVAL, move || {
-                    match trace.record(|timeline| timeline.snapshot("interval")) {
-                        Some(()) => glib::ControlFlow::Continue,
-                        None => glib::ControlFlow::Break,
+                    match trace.record(|timeline| {
+                        if timeline.scan.id() == step {
+                            timeline.snapshot("interval");
+                            true
+                        } else {
+                            false
+                        }
+                    }) {
+                        Some(true) => glib::ControlFlow::Continue,
+                        _ => glib::ControlFlow::Break,
                     }
                 });
             }
@@ -124,13 +321,16 @@ impl SignInTrace {
         let trace = self.clone();
         view.connect_load_changed(move |view, phase| {
             let state = match phase {
+                LoadEvent::Started => "started",
                 LoadEvent::Committed => "committed",
                 LoadEvent::Finished => "finished",
                 _ => return,
             };
             trace.record(|timeline| {
-                let uri = view.uri().unwrap_or_default();
-                timeline.log(format_args!("== document {state} {}", endpoint(&uri)));
+                if state != "started" || timeline.scan.id().is_some() {
+                    let uri = view.uri().unwrap_or_default();
+                    timeline.log(format_args!("== document {state} {}", endpoint(&uri)));
+                }
             });
         });
 
@@ -194,7 +394,12 @@ impl SignInTrace {
                         timeline.response(id, response);
                     }
                     // WebKit also emits finished after failed, which already removed this request.
-                    timeline.finish_request(id, "completed")
+                    let hop = timeline.finish_request(id, "completed");
+                    if timeline.scan.id().is_none() {
+                        hop
+                    } else {
+                        None
+                    }
                 })
                 .flatten();
             if let (Some(hop), Some(response)) = (hop, response) {
@@ -222,14 +427,22 @@ impl SignInTrace {
 
 impl Timeline {
     fn log(&self, event: std::fmt::Arguments<'_>) {
-        eprintln!(
-            "comc-wire +{}ms {event}",
-            self.started.elapsed().as_millis()
-        );
+        if self.scan.id().is_some() {
+            self.scan.log(event);
+        } else {
+            eprintln!(
+                "comc-wire +{}ms {event}",
+                self.started.elapsed().as_millis()
+            );
+        }
     }
 
     fn start_request(&mut self, request: &URIRequest) -> u64 {
-        let id = self.next_id;
+        let id = if self.scan.id().is_some() {
+            NEXT_SCAN_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
+        } else {
+            self.next_id
+        };
         self.next_id += 1;
         let hop = RequestHop::new(request, 1);
         self.log(format_args!(
@@ -269,8 +482,10 @@ impl Timeline {
             ">> #{id}.{number} sent {} {}",
             hop.method, hop.target
         ));
-        if let Some(headers) = request.http_headers() {
-            log_headers(self, ">>", id, number, |name| headers.one(name));
+        if self.scan.id().is_none() {
+            if let Some(headers) = request.http_headers() {
+                log_headers(self, ">>", id, number, |name| headers.one(name));
+            }
         }
         self.pending.insert(id, hop);
     }
@@ -287,13 +502,19 @@ impl Timeline {
         self.log_response(id, number, response);
     }
 
-    fn log_response(&self, id: u64, number: u32, response: &URIResponse) {
+    fn log_response(&mut self, id: u64, number: u32, response: &URIResponse) {
         let uri = response.uri().unwrap_or_default();
         let status = response.status_code();
+        if self.scan.id().is_some() {
+            *self.statuses.entry(status).or_default() += 1;
+        }
         self.log(format_args!(
             "<< #{id}.{number} HTTP {status} {}",
             endpoint(&uri)
         ));
+        if self.scan.id().is_some() {
+            return;
+        }
         if let Some(headers) = response.http_headers() {
             log_headers(self, "<<", id, number, |name| headers.one(name));
             if (300..400).contains(&status) {
@@ -304,6 +525,29 @@ impl Timeline {
                     self.log(format_args!("<< #{id}.{number} location: {destination}"));
                 }
             }
+        }
+    }
+
+    fn reader_event(&self, event: ReaderEvent) {
+        if self.scan.id() != Some(event.step) {
+            return;
+        }
+        let ReaderEvent {
+            request,
+            timestamp,
+            detail,
+            ..
+        } = event;
+        match detail {
+            ReaderEventKind::Request { method } => self.log(format_args!(
+                "reader_request id={request} browser_ts_ms={timestamp} method={method:?}"
+            )),
+            ReaderEventKind::Response { status, duration } => self.log(format_args!(
+                "reader_response id={request} browser_ts_ms={timestamp} HTTP {status} duration_ms={duration:.1}"
+            )),
+            ReaderEventKind::Failed { duration } => self.log(format_args!(
+                "reader_failed id={request} browser_ts_ms={timestamp} duration_ms={duration:.1}"
+            )),
         }
     }
 
@@ -324,7 +568,12 @@ impl Timeline {
             "== {reason} snapshot pending={}",
             self.pending.len()
         ));
-        for (id, hop) in &self.pending {
+        let max_details = if self.scan.id().is_some() {
+            20
+        } else {
+            usize::MAX
+        };
+        for (id, hop) in self.pending.iter().take(max_details) {
             let state = if hop.response_seen {
                 "response-received"
             } else if hop.sent {
@@ -436,6 +685,11 @@ fn target(url: &Url) -> String {
         "/" | "/Account/Login" | "/Manage/" | "/Manage/Inventory" | "/signin-oidc" => path,
         "/turnstile/v0/api.js" if host == "challenges.cloudflare.com" => path,
         _ if path.starts_with("/cdn-cgi/challenge-platform/") => challenge_route(path),
+        _ if host == "www.comc.com" && path.starts_with("/Cards/Hockey,sr") => {
+            "/Cards/Hockey,[recently-added]"
+        }
+        _ if host == "www.comc.com" && path.starts_with("/Cards/") => "/Cards/[redacted]",
+        _ if host == "www.comc.com" && path.starts_with("/item/") => "/item/[redacted]",
         _ if host == "signin.comc.com" && path.ends_with("/oauth2/v2.0/authorize") => {
             "/[redacted]/oauth2/v2.0/authorize"
         }
