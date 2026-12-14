@@ -67,7 +67,7 @@ fn run_step(
     use hockey_comc_inventory::{
         market::MarketStore,
         sales::{SalesHistory, SalesObservation},
-        sync::SyncStep,
+        sync::{SalesCheck, SyncStep},
     };
     use std::{sync::Mutex, thread, time::Duration};
 
@@ -135,7 +135,8 @@ fn run_step(
                 .refresh_recent_sales(&url, Some(checkpoint))
                 .map_err(|error| format!("COMC catalogue ID {id}: {}", page_error(error)))?;
             let _profile = authorize()?;
-            let no_sales = data.sales.is_empty() && !data.unchanged && !data.incremental;
+            let no_sales =
+                data.sales.is_empty() && !data.unchanged && !data.incremental && !data.limited;
             let added = if data.sales.is_empty() {
                 0
             } else {
@@ -148,8 +149,17 @@ fn run_step(
                     .added
             };
             let unchanged = data.unchanged || (data.incremental && added == 0);
-            sync.save_sales(&id, data.head, unchanged, no_sales, added)
-                .map_err(storage_error)?;
+            sync.save_sales(
+                &id,
+                SalesCheck {
+                    head: data.head,
+                    unchanged,
+                    no_sales,
+                    added,
+                    limited: data.limited,
+                },
+            )
+            .map_err(storage_error)?;
         }
         SyncStep::Finished => {}
     }

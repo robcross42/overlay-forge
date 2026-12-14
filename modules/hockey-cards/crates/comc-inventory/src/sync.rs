@@ -56,6 +56,14 @@ pub enum SyncStep {
 
 pub struct ComcSync<'a>(pub &'a CatalogIndex);
 
+pub struct SalesCheck {
+    pub head: Option<String>,
+    pub unchanged: bool,
+    pub no_sales: bool,
+    pub added: usize,
+    pub limited: bool,
+}
+
 impl ComcSync<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
         self.0.initialize()?;
@@ -367,31 +375,28 @@ impl ComcSync<'_> {
         Ok(())
     }
 
-    pub fn save_sales(
-        &self,
-        id: &str,
-        head: Option<String>,
-        unchanged: bool,
-        no_sales: bool,
-        added: usize,
-    ) -> Result<(), InventoryError> {
+    pub fn save_sales(&self, id: &str, check: SalesCheck) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        if let Some(head) = head.filter(|value| value.len() <= 64 * 1024) {
-            tx.execute(
-                "INSERT INTO comc_sync_sales_head(catalog_id, head) VALUES (?1, ?2)
-                 ON CONFLICT(catalog_id) DO UPDATE SET head = excluded.head",
-                params![id, head],
-            )?;
-        } else {
-            tx.execute(
-                "DELETE FROM comc_sync_sales_head WHERE catalog_id = ?1",
-                [id],
-            )?;
+        // A bounded read saves observed rows but leaves the verified history
+        // checkpoint in place when overlap could not be established.
+        if !check.limited {
+            if let Some(head) = check.head.filter(|value| value.len() <= 64 * 1024) {
+                tx.execute(
+                    "INSERT INTO comc_sync_sales_head(catalog_id, head) VALUES (?1, ?2)
+                     ON CONFLICT(catalog_id) DO UPDATE SET head = excluded.head",
+                    params![id, head],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM comc_sync_sales_head WHERE catalog_id = ?1",
+                    [id],
+                )?;
+            }
         }
         tx.execute(
             "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, unchanged = ?2, sales_added = ?3, no_sales = ?4
-             WHERE catalog_id = ?1", params![id, unchanged, added, no_sales],
+             WHERE catalog_id = ?1", params![id, check.unchanged, check.added, check.no_sales],
         )?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",

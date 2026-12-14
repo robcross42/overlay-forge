@@ -42,6 +42,7 @@ const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+const SYNC_RECENT_SALES_PAGES: u16 = 5;
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
 const RECENT_SALES_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(60);
 const CARD_PAGE_TIMEOUT: &str = "The COMC card page did not respond in time.";
@@ -108,6 +109,8 @@ pub struct RecentSalesCapture {
     pub unchanged: bool,
     #[serde(default)]
     pub incremental: bool,
+    #[serde(default)]
+    pub limited: bool,
 }
 
 #[derive(Deserialize)]
@@ -561,6 +564,11 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
     let (_, reader) = RECENT_SALES_READER.split_once('\n').unwrap_or_default();
     let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
     let source = serde_json::to_string(source).expect("serializing a string cannot fail");
+    let max_pages = if checkpoint.is_some() {
+        SYNC_RECENT_SALES_PAGES.to_string()
+    } else {
+        "salesPageLimit".to_owned()
+    };
     let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
     let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
     format!(
@@ -577,7 +585,7 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
             return {{needsSignIn: true}};
         }}
         try {{
-            return {{capture: await readAllRecentSales(document, {source}, {checkpoint})}};
+            return {{capture: await readAllRecentSales(document, {source}, {checkpoint}, {max_pages})}};
         }} catch (error) {{
             return {{error: error instanceof TypeError
                 ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'

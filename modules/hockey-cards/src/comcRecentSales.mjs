@@ -173,7 +173,8 @@ function trackVerifiedOverlap(savedRows) {
   };
 }
 
-async function readAllRecentSales(initial, sourceUrl, checkpoint = null) {
+async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit) {
+  const lastPage = Math.min(maxPages, salesPageLimit);
   const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
@@ -196,7 +197,7 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null) {
   const sales = [];
   let overlap = trackVerifiedOverlap(checkpoint?.savedRows ?? []);
   let head;
-  for (let page = 1; page <= salesPageLimit; page += 1) {
+  for (let page = 1; page <= lastPage; page += 1) {
     if (!currentPage || (currentPage.pager ? selectedSalesPage(currentPage.pager) !== page : page !== 1)) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
     }
@@ -219,7 +220,10 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null) {
     if (verifiedThrough) {
       return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true };
     }
-    if (page === salesPageLimit) break;
+    if (page === lastPage) {
+      if (lastPage < salesPageLimit) return { sales, pages: page, limited: true };
+      break;
+    }
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
     await new Promise((resolve) => setTimeout(resolve, 500));
     currentPage = await load(url, "Recent Sales page " + (page + 1) + " (POST)", { method: "POST", body });

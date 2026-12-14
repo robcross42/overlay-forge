@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.11.8 - 2026-12-14
+
+### 2026-12-14
+
+#### Changed
+
+- 01:01:45 EST - Limit unified COMC sync to five Recent Sales pages per card while preserving saved history and existing checkpoints (#105).
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13
