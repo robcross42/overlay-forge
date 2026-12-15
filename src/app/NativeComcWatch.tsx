@@ -25,6 +25,7 @@ const comcConnected = "hockey-watch-comc-connected";
 const comcInterrupted = "hockey-watch-comc-interrupted";
 const comcPasswordFill = "hockey-comc-password-fill-status";
 const comcVerification = "hockey-watch-comc-verification";
+const comcSignInAccess = "hockey-watch-comc-sign-in-access";
 
 export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevision }: {
   sessionId: string;
@@ -38,7 +39,8 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [passwordNotice, setPasswordNotice] = useState("");
-  const [verifying, setVerifying] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<number | null>(null);
+  const [signInAccess, setSignInAccess] = useState("");
   const statusRequest = useRef(0);
   const transport = useMemo<ComcWatchTransport>(() => ({
     digest: () => invoke("hockey_watch_digest", { sessionId }),
@@ -82,7 +84,8 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         setError("The embedded COMC sign-in window stopped. Open it again to check your connection.");
       }),
       listen<string>(comcPasswordFill, ({ payload }) => setPasswordNotice(payload)),
-      listen<boolean>(comcVerification, ({ payload }) => setVerifying(payload)),
+      listen<number | null>(comcVerification, ({ payload }) => setVerificationStatus(payload)),
+      listen<string>(comcSignInAccess, ({ payload }) => setSignInAccess(payload)),
     ];
     update();
     window.addEventListener("focus", update);
@@ -97,7 +100,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
     };
   }, [pollStatus, refresh, refreshRevision]);
 
-  async function run(action: "connect" | "saved-login" | "remember" | "forget" | "scan" | "toggle") {
+  async function run(action: "connect" | "saved-login" | "reset" | "remember" | "forget" | "scan" | "toggle") {
     if (!status || pending) return;
     setPending(true);
     setError("");
@@ -106,12 +109,16 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
       switch (action) {
         case "connect":
         case "saved-login":
+        case "reset":
           setConnectionOpened(true);
+          setSignInAccess("");
           await invoke("hockey_watch_connect", {
             sessionId,
             useSavedPassword: action === "saved-login",
             checkExisting: action === "connect" && Boolean(connected),
+            resetSession: action === "reset",
           });
+          if (action === "reset") setSignedIn(false);
           break;
         case "remember":
           if (await invoke<boolean>("hockey_comc_remember_password", { sessionId })) {
@@ -133,7 +140,7 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
       }
       await refresh();
     } catch (cause) {
-      if (action === "connect" || action === "saved-login") setConnectionOpened(false);
+      if (action === "connect" || action === "saved-login" || action === "reset") setConnectionOpened(false);
       setError(typeof cause === "string" ? cause
         : cause instanceof Error ? cause.message : "Could not update the COMC watch.");
     } finally {
@@ -146,9 +153,8 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
   }
   const running = status.phase === "running";
   const reconnect = status.phase === "needs_sign_in";
-  const phaseLabel = running ? (verifying
-    ? "Complete COMC security verification to continue the scan."
-    : `Scanning page ${Math.min(status.scannedPages + 1, watchPageCount)} of ${watchPageCount}…`)
+  const phaseLabel = running
+    ? `Scanning page ${Math.min(status.scannedPages + 1, watchPageCount)} of ${watchPageCount}…`
     : reconnect ? "Sign in to COMC to continue."
     : status.phase === "paused" ? "Watch paused."
     : connected ? (status.enabled ? "Connected to COMC. Hourly watch on." : "Connected to COMC. Hourly watch off.")
@@ -161,6 +167,9 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
       <div className="actions">
         <button type="button" disabled={pending || running} onClick={() => void run("connect")}>
           {connected ? "Check COMC connection" : reconnect ? "Reconnect COMC" : "Connect COMC"}
+        </button>
+        <button type="button" disabled={pending || running || verificationStatus !== null} onClick={() => void run("reset")}>
+          Reset COMC session
         </button>
         <button type="button" disabled={pending || running} onClick={() => void run("scan")}>Scan now</button>
         <button type="button" disabled={pending || (running && !status.enabled)} onClick={() => void run("toggle")}>
@@ -176,7 +185,11 @@ export function NativeComcWatch({ sessionId, showControls, onStatus, refreshRevi
         </div>
       </details>
       {passwordNotice && <p role="status">{passwordNotice}</p>}
-      {connectionOpened && <p>Sign in to COMC. Overlay Forge will check the connection before bringing you back.</p>}
+      {signInAccess ? <p role="status">{signInAccess}</p>
+        : connectionOpened && <p>Sign in to COMC. Overlay Forge will check the connection before bringing you back.</p>}
+      {verificationStatus !== null && <p role="status">
+        COMC returned HTTP {verificationStatus}. Complete Cloudflare verification in the COMC window to continue the scan.
+      </p>}
       <p role="status">{status.message ?? phaseLabel}</p>
       {running && <progress aria-label="COMC watch pages completed" value={status.scannedPages} max={watchPageCount} />}
       {status.lastScanAt && <p className="muted">Last completed scan{" "}
