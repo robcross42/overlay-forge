@@ -137,13 +137,15 @@ fn run_step(
                     let _profile = authorize()?;
                     trace.log(format_args!(
                         "storage_started page={number} rows={} next={}",
-                        page.market.card_count(),
+                        page.market.as_ref().map_or(0, |market| market.card_count()),
                         page.next
                     ));
                     if number == 1 {
-                        if let Some(market) = app.try_state::<MarketStore>() {
+                        if let (Some(market), Some(capture)) =
+                            (app.try_state::<MarketStore>(), page.market.as_ref())
+                        {
                             market
-                                .save_recently_added(page.market.clone())
+                                .save_recently_added(capture.clone())
                                 .map_err(storage_error)?;
                         }
                     }

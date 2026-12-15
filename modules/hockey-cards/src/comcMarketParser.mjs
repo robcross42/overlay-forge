@@ -14,7 +14,7 @@ function comcSalesUrl(url) {
 
 const comcRecentlyAddedHockey = origin + "/Cards/Hockey,sr";
 
-function readRecentlyAddedMarket(page) {
+function readRecentlyAddedMarket(page, allowPromotionOnly = false) {
   const sort = page.querySelector(
     "#ctl00_ContentPlaceHolder1_ddSort",
   );
@@ -75,7 +75,10 @@ function readRecentlyAddedMarket(page) {
       format: auction ? "auction" : amount ? "fixedPrice" : "unknown",
     });
   }
-  if (!cards.length) throw new Error("COMC did not return any hockey cards.");
+  if (!cards.length) {
+    if (allowPromotionOnly) return null;
+    throw new Error("COMC did not return any hockey cards.");
+  }
   return { capturedAt: new Date().toISOString(), cards };
 }
 
@@ -119,7 +122,7 @@ function readRecentlyAddedSync(page, url, number) {
   }
   if (!isComcSignedIn(page, url)) return { needsSignIn: true };
   try {
-    const market = readRecentlyAddedMarket(page);
+    const market = readRecentlyAddedMarket(page, true);
     const pages = [...page.querySelectorAll("a[href]")].flatMap(link => {
       if (link.origin !== origin || link.search || link.hash ||
           !link.pathname.startsWith(path + ",p")) return [];

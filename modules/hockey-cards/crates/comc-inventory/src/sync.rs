@@ -315,11 +315,11 @@ impl ComcSync<'_> {
     pub fn save_market_page(
         &self,
         number: u16,
-        market: MarketView,
+        market: Option<MarketView>,
         next: bool,
     ) -> Result<(), InventoryError> {
         const PAGE_LIMIT: u16 = 100;
-        market.validate()?;
+        let has_cards = market.is_some();
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
         let baseline: usize = tx.query_row(
@@ -328,38 +328,43 @@ impl ComcSync<'_> {
             |row| row.get(0),
         )?;
         let mut new_on_page = false;
-        for card in market.cards {
-            let reference = CardReference::from_market_url(&card.source_url)?;
-            let data = serde_json::to_string(&card).map_err(|_| InventoryError::Unavailable)?;
-            tx.execute(
-                "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(source_url) DO UPDATE SET card = excluded.card, observed_at = excluded.observed_at",
-                params![card.source_url, reference.catalog_id, data, market.captured_at],
-            )?;
-            new_on_page |= tx.execute(
-                "INSERT OR IGNORE INTO comc_sync_market_seen(source_url, page) VALUES (?1, ?2)",
-                params![card.source_url, number],
-            )? == 1;
+        if let Some(market) = market {
+            market.validate()?;
+            for card in market.cards {
+                let reference = CardReference::from_market_url(&card.source_url)?;
+                let data = serde_json::to_string(&card).map_err(|_| InventoryError::Unavailable)?;
+                tx.execute(
+                    "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(source_url) DO UPDATE SET card = excluded.card, observed_at = excluded.observed_at",
+                    params![card.source_url, reference.catalog_id, data, market.captured_at],
+                )?;
+                new_on_page |= tx.execute(
+                    "INSERT OR IGNORE INTO comc_sync_market_seen(source_url, page) VALUES (?1, ?2)",
+                    params![card.source_url, number],
+                )? == 1;
+            }
         }
         let overlap: usize = tx.query_row(
             "SELECT count(*) FROM comc_sync_market_seen JOIN comc_sync_market_checkpoint USING(source_url)",
             [], |row| row.get(0),
         )?;
         let checkpoint_reached = baseline != 0 && overlap == baseline;
-        let gap =
-            baseline != 0 && !checkpoint_reached && (!next || !new_on_page || number >= PAGE_LIMIT);
-        let done = baseline == 0 || checkpoint_reached || gap;
+        let baseline_created = baseline == 0 && has_cards;
+        let gap = !baseline_created
+            && !checkpoint_reached
+            && (!next || (has_cards && !new_on_page) || number >= PAGE_LIMIT);
+        let done = baseline_created || checkpoint_reached || gap;
         if done && !gap {
             tx.execute_batch(
                 "DELETE FROM comc_sync_market_checkpoint;
                  INSERT INTO comc_sync_market_checkpoint(source_url)
-                     SELECT source_url FROM comc_sync_market_seen WHERE page = 1;",
+                     SELECT source_url FROM comc_sync_market_seen WHERE page = (SELECT min(page) FROM comc_sync_market_seen);",
             )?;
         }
         tx.execute(
             "UPDATE comc_sync_run SET phase = ?1, market_pages = ?2, market_gap = ?3,
                  market_baseline = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-            params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline == 0],
+            params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline_created],
         )?;
         tx.commit()?;
         Ok(())
