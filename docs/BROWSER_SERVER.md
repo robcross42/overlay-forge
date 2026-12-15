@@ -172,6 +172,10 @@ show where a step spent its time. Check the step result for progress counts, a l
 gap or the Recent Sales read decision. The trace uses redacted route labels and omits credentials,
 cookies, headers, request bodies and page HTML.
 
+When COMC sends a confirmed Cloudflare challenge during an interactive scan, Overlay Forge opens a COMC window for verification. A challenge timeout or HTTP denial stops the scan and shows the original HTTP status. If sign-in or verification remains blocked, choose **Reset COMC session** in the Hockey Cards controls. This closes the app's COMC windows and clears their private browser profile before opening sign-in. Use **Use saved COMC password** if you saved a password in GNOME Keyring. The reset preserves the saved password, inventory, sales, and scan checkpoints. Choose **Resume COMC sync** after sign-in.
+
+On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
+
 ### COMC card index
 
 In the Ubuntu desktop app, **Hockey Cards → COMC Card Index** provides a manual, resumable read-only index. It searches COMC **All Items** for Young Guns and parallels from the five completed hockey seasons 2021–22 through 2025–26, plus hockey rookie and serial-numbered cards from Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic in the corresponding five years. Each verified COMC catalogue ID and variant gets its own record in the private database configured by `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. The index then opens each indexed hockey card through the same app-owned COMC session and saves its visible Recent Sales dates and USD prices. Previously saved cards and scope progress from other sports remain in SQLite, but catalogue discovery and sales reads for those sports are paused. It does not use paid 4 Year Sales, Brave, a scheduler, or marketplace write actions.

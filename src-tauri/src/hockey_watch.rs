@@ -302,7 +302,25 @@ pub fn confirmed_sign_in(app: &AppHandle) {
                 schedule.status.phase = Phase::Idle;
                 schedule.status.message = None;
                 schedule.status.scanned_pages = 0;
+                if schedule.status.enabled {
+                    schedule.due = Some(Instant::now() + INTERVAL);
+                    watch.wake.notify_one();
+                }
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn reset_connection(app: &AppHandle) {
+    if let Some(watch) = app.try_state::<Arc<Watch>>() {
+        if let Ok(mut schedule) = watch.schedule() {
+            schedule.status.connected = false;
+            schedule.status.phase = Phase::NeedsSignIn;
+            schedule.status.message = None;
+            schedule.due = None;
+            schedule.manual = false;
+            watch.wake.notify_one();
         }
     }
 }
@@ -360,6 +378,7 @@ pub async fn hockey_watch_connect(
     session_id: String,
     use_saved_password: Option<bool>,
     check_existing: Option<bool>,
+    reset_session: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -379,14 +398,18 @@ pub async fn hockey_watch_connect(
                 None
             };
             let check_existing = check_existing.unwrap_or(false) && credentials.is_none();
-            state.windows.show_comc(app, credentials, check_existing)
+            if reset_session.unwrap_or(false) {
+                state.windows.reset_comc(app, credentials)
+            } else {
+                state.windows.show_comc(app, credentials, check_existing)
+            }
         })
         .await
         .map_err(|_| "Opening COMC sign-in was interrupted.".to_owned())?
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (window, session_id, use_saved_password, check_existing);
+        let _ = (window, session_id, use_saved_password, check_existing, reset_session);
         Err("The native COMC watch is unavailable.".into())
     }
 }

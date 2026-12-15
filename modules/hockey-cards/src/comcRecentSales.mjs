@@ -173,13 +173,22 @@ function trackVerifiedOverlap(savedRows) {
   };
 }
 
+class ComcSalesHttpError extends Error {
+  constructor(response, step) {
+    super("COMC returned HTTP " + response.status + " for " + step + ".");
+    this.status = response.status;
+    this.challenge = response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+    this.step = step;
+  }
+}
+
 async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit) {
   const lastPage = Math.min(maxPages, salesPageLimit);
   const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
   async function load(url, step, request = {}) {
     const response = await fetch(url, { ...options, ...request });
-    if (!response.ok) throw new Error("COMC returned HTTP " + response.status + " for " + step + ".");
+    if (!response.ok) throw new ComcSalesHttpError(response, step);
     const html = parseComcHtml(await response.text());
     if (!html.querySelector('meta[itemprop="priceCurrency"]')) {
       throw new Error("COMC did not return a readable hockey card page.");
@@ -191,7 +200,7 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
   if (!currentPage) return { sales: [], pages: 0 };
   if (currentPage.pager && selectedSalesPage(currentPage.pager) !== 1) {
     // The toolbar action can start on a page the user previously paged to.
-    currentPage = await load(sourceUrl, "the COMC card page (GET)");
+    currentPage = await load(sourceUrl, "COMC card page (GET)");
   }
 
   const sales = [];

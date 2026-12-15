@@ -673,10 +673,13 @@ fn endpoint(raw: &str) -> String {
 
 fn target(url: &Url) -> String {
     let Some(host) = known_host(url) else {
-        return if url.scheme() == "https" {
-            "[other HTTPS host]"
-        } else {
-            "[non-HTTPS target]"
+        return match (url.scheme(), url.path()) {
+            ("https", _) => "[other HTTPS host]",
+            ("about", "blank") => "[about:blank]",
+            ("about", "srcdoc") => "[about:srcdoc]",
+            ("blob", _) => "[blob target]",
+            ("data", _) => "[data target]",
+            _ => "[other non-HTTPS target]",
         }
         .into();
     };

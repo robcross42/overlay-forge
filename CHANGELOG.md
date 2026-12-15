@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.12.2 - 2026-12-15
+
+### 2026-12-15
+
+#### Fixed
+
+- 02:50:21 EST - Allow the browser-local COMC verification frame during confirmed challenges and show the challenge during interactive scans. Retain the original HTTP status on failures, and reset the private COMC session without losing saved scan progress. Log access failures and verification outcomes in the desktop journal (#87).
+
 ## 1.11.8 - 2026-12-14
 
 ### 2026-12-14
