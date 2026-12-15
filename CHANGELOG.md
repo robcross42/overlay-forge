@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.12.3 - 2026-12-15
+
+### 2026-12-15
+
+#### Fixed
+
+- 18:54:24 EST - Continue the Recently Added sync through pages containing only recognized COMC eBay auction tiles. Preserve the listing checkpoint until coverage is verified (#110).
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13

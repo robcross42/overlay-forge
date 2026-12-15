@@ -112,9 +112,11 @@ fn run_step(
             let page = browser.read_recently_added(number).map_err(page_error)?;
             let _profile = authorize()?;
             if number == 1 {
-                if let Some(market) = app.try_state::<MarketStore>() {
+                if let (Some(market), Some(capture)) =
+                    (app.try_state::<MarketStore>(), page.market.as_ref())
+                {
                     market
-                        .save_recently_added(page.market.clone())
+                        .save_recently_added(capture.clone())
                         .map_err(storage_error)?;
                 }
             }

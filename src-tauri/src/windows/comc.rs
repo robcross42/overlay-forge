@@ -112,7 +112,7 @@ pub struct RecentSalesCapture {
 
 #[derive(Deserialize)]
 pub struct MarketSyncPage {
-    pub market: MarketView,
+    pub market: Option<MarketView>,
     pub next: bool,
 }
 
