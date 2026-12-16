@@ -3,8 +3,11 @@ import { useEffect, useRef, useState } from "react";
 
 type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
 
+type SalesScope = "regular" | "fullCatalogue";
+
 type SyncProgress = {
   phase: Phase;
+  salesScope: SalesScope;
   owned: number;
   unmatched: number;
   unmatchedItems: string[];
@@ -50,14 +53,14 @@ export function ComcSync({ sessionId, onProgress }: {
     return () => { active = false; stop.current = true; };
   }, [sessionId]);
 
-  async function run() {
+  async function run(salesScope: SalesScope) {
     stop.current = false;
     setRunning(true);
     setError("");
     try {
       let start = true;
       while (!stop.current) {
-        const status = await invoke<SyncProgress>("hockey_sync_step", { sessionId, start });
+        const status = await invoke<SyncProgress>("hockey_sync_step", { sessionId, start, salesScope });
         setProgress(status);
         onProgress(status);
         if (status.phase === "finished") break;
@@ -72,13 +75,17 @@ export function ComcSync({ sessionId, onProgress }: {
 
   const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked);
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0);
+  const resumable = progress && progress.phase !== "finished";
   return <section aria-label="COMC sync">
-    <button type="button" disabled={running} onClick={() => void run()}>
-      {progress && progress.phase !== "finished" ? "Resume COMC sync" : "Sync COMC"}
+    <button type="button" disabled={running || !progress} onClick={() => void run(resumable ? progress.salesScope : "regular")}>
+      {resumable ? "Resume COMC sync" : "Sync COMC"}
     </button>{" "}
+    {progress?.phase === "finished" && <button type="button" disabled={running}
+      onClick={() => void run("fullCatalogue")}>Full catalogue scan</button>}
     {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
     {error && <p role="alert">{error}</p>}
     {progress && (running || previousRun || progress.phase !== "finished") && <div role="status">
+      {progress.salesScope === "fullCatalogue" && <p>Full catalogue scan</p>}
       <p>{progress.phase === "finished" && incomplete ? "Sync finished with gaps" : labels[progress.phase]}.
         {progress.phase !== "finished" && !running ? " Progress saved." : ""}</p>
       <p>{progress.owned.toLocaleString()} owned copies · {progress.marketPages} listing pages · {

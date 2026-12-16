@@ -3,8 +3,8 @@ use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
     sales::CardReference, InventoryError,
 };
-use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 
 // Existing runs saved phase 2 before inventory captures included catalogue links.
 // Phase 5 records that the inventory has been read with the new matcher.
@@ -21,10 +21,19 @@ pub enum Phase {
     Finished,
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SalesScope {
+    #[default]
+    Regular,
+    FullCatalogue,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
     pub phase: Phase,
+    pub sales_scope: SalesScope,
     pub owned: usize,
     pub unmatched: usize,
     pub unmatched_items: Vec<String>,
@@ -67,11 +76,14 @@ pub struct SalesCheck {
 impl ComcSync<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
         self.0.initialize()?;
-        self.0.connection()?.execute_batch(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS comc_sync_run (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 generation INTEGER NOT NULL DEFAULT 0,
                 phase INTEGER NOT NULL DEFAULT 4,
+                full_catalogue INTEGER NOT NULL DEFAULT 1 CHECK (full_catalogue IN (0, 1)),
                 owned INTEGER NOT NULL DEFAULT 0,
                 market_pages INTEGER NOT NULL DEFAULT 0,
                 market_gap INTEGER NOT NULL DEFAULT 0,
@@ -93,8 +105,10 @@ impl ComcSync<'_> {
                 source_url TEXT PRIMARY KEY,
                 catalog_id TEXT NOT NULL,
                 card TEXT NOT NULL,
-                observed_at TEXT NOT NULL
+                observed_at TEXT NOT NULL,
+                first_seen_generation INTEGER
              );
+             CREATE INDEX IF NOT EXISTS comc_sync_market_catalog ON comc_sync_market(catalog_id);
              CREATE TABLE IF NOT EXISTS comc_sync_market_checkpoint (
                 source_url TEXT PRIMARY KEY
              );
@@ -117,18 +131,39 @@ impl ComcSync<'_> {
              CREATE INDEX IF NOT EXISTS comc_sync_sales_pending
                  ON comc_sync_sales_queue(checked_at, catalog_id);",
         )?;
+        let has_scope: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'full_catalogue')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_scope {
+            // Runs saved before scope selection used the full catalogue.
+            tx.execute_batch(
+                "ALTER TABLE comc_sync_run ADD COLUMN full_catalogue INTEGER NOT NULL DEFAULT 1
+                 CHECK (full_catalogue IN (0, 1));",
+            )?;
+        }
+        let has_first_seen: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_market') WHERE name = 'first_seen_generation')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_first_seen {
+            tx.execute_batch("ALTER TABLE comc_sync_market ADD COLUMN first_seen_generation INTEGER;")?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn start_or_resume(&self) -> Result<(), InventoryError> {
+    pub fn start_or_resume(&self, scope: SalesScope) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
         if tx.execute(
             "UPDATE comc_sync_run SET generation = generation + 1, phase = 0, owned = 0,
-                 market_pages = 0, market_gap = 0, market_baseline = 0,
+                 market_pages = 0, market_gap = 0, market_baseline = 0, full_catalogue = ?1,
                  started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
              WHERE id = 1 AND phase = 4",
-            [],
+            [scope == SalesScope::FullCatalogue],
         )? != 0
         {
             tx.execute_batch(
@@ -142,7 +177,7 @@ impl ComcSync<'_> {
     pub fn progress(&self) -> Result<SyncProgress, InventoryError> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
-            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at
+            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue
              FROM comc_sync_run WHERE id = 1",
             [],
             |row| {
@@ -154,6 +189,11 @@ impl ComcSync<'_> {
                         LEGACY_MATCH_PHASE | MATCH_PHASE => Phase::MatchOwned,
                         3 => Phase::Sales,
                         _ => Phase::Finished,
+                    },
+                    sales_scope: if row.get(7)? {
+                        SalesScope::FullCatalogue
+                    } else {
+                        SalesScope::Regular
                     },
                     owned: row.get(1)?,
                     market_pages: row.get(2)?,
@@ -239,13 +279,22 @@ impl ComcSync<'_> {
                          SELECT o.catalog_id, o.source_url
                          FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
                          WHERE seen_generation = generation AND catalog_id IS NOT NULL
-                         ORDER BY id_card;
-                     INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                         SELECT catalog_id, source_url FROM comc_index_cards WHERE sport = 'Hockey';
-                     INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                         SELECT catalog_id, source_url FROM comc_sync_market ORDER BY observed_at DESC;
-                     UPDATE comc_sync_run SET phase = 3, updated_at = CURRENT_TIMESTAMP WHERE id = 1;",
+                         ORDER BY id_card;",
                 )?;
+                match progress.sales_scope {
+                    SalesScope::FullCatalogue => tx.execute_batch(
+                        "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT catalog_id, source_url FROM comc_index_cards WHERE sport = 'Hockey';
+                         INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT catalog_id, source_url FROM comc_sync_market ORDER BY observed_at DESC;",
+                    )?,
+                    SalesScope::Regular => tx.execute_batch(
+                        "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT m.catalog_id, m.source_url FROM comc_sync_market m
+                             JOIN comc_sync_run r ON r.id = 1 AND m.first_seen_generation = r.generation;",
+                    )?,
+                }
+                tx.execute("UPDATE comc_sync_run SET phase = 3, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
                 tx.commit()?;
                 self.next()
             }
@@ -334,7 +383,11 @@ impl ComcSync<'_> {
                 let reference = CardReference::from_market_url(&card.source_url)?;
                 let data = serde_json::to_string(&card).map_err(|_| InventoryError::Unavailable)?;
                 tx.execute(
-                    "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at) VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at, first_seen_generation)
+                     SELECT ?1, ?2, ?3, ?4,
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM comc_sync_market WHERE catalog_id = ?2)
+                              THEN generation END
+                     FROM comc_sync_run WHERE id = 1
                      ON CONFLICT(source_url) DO UPDATE SET card = excluded.card, observed_at = excluded.observed_at",
                     params![card.source_url, reference.catalog_id, data, market.captured_at],
                 )?;
