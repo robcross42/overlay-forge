@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.13.1 - 2026-12-16
+
+### 2026-12-16
+
+#### Fixed
+
+- 16:55:31 EST - Read COMC listings with graded aftermarket autograph URLs and keep their catalogue IDs and condition links (#114).
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13

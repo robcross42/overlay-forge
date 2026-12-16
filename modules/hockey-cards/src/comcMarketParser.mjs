@@ -6,7 +6,7 @@ function comcSalesUrl(url) {
   if (url.origin !== origin || url.username || url.password) return null;
   if (catalogPath.test(url.pathname)) return origin + url.pathname;
   const graded =
-    /^(.*)\/(?:Graded|Ungraded|AftermarketAuto)\/[^/]+\/[^/]+$/.exec(
+    /^(.*)\/(?:Graded|Ungraded|AftermarketAuto|AfterAutoGraded)\/[^/]+\/[^/]+$/.exec(
       url.pathname,
     );
   return graded && catalogPath.test(graded[1]) ? origin + url.pathname : null;

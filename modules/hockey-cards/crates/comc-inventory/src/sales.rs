@@ -55,7 +55,11 @@ impl CardReference {
         let segments: Vec<_> = path.collect();
         let id = match segments.as_slice() {
             [_, _, _, _, id] => *id,
-            [_, _, _, _, id, "Graded" | "Ungraded" | "AftermarketAuto", company, grade]
+            [
+                _, _, _, _, id,
+                "Graded" | "Ungraded" | "AftermarketAuto" | "AfterAutoGraded",
+                company, grade,
+            ]
                 if !company.is_empty() && !grade.is_empty() =>
             {
                 *id
