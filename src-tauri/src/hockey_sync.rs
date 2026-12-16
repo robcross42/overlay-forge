@@ -1,7 +1,7 @@
 use crate::profiles::ProfileService;
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    sync::{ComcSync, SyncProgress},
+    sync::{ComcSync, SalesScope, SyncProgress},
 };
 use tauri::{Manager, WebviewWindow};
 
@@ -18,14 +18,15 @@ pub async fn hockey_sync_step(
     window: WebviewWindow,
     session_id: String,
     start: bool,
+    sales_scope: Option<SalesScope>,
 ) -> Result<SyncProgress, String> {
-    sync(window, session_id, Some(start)).await
+    sync(window, session_id, Some((start, sales_scope.unwrap_or_default()))).await
 }
 
 async fn sync(
     window: WebviewWindow,
     session_id: String,
-    step: Option<bool>,
+    step: Option<(bool, SalesScope)>,
 ) -> Result<SyncProgress, String> {
     if window.label() != "main" {
         return Err("COMC sync is available in the main app only.".into());
@@ -38,8 +39,8 @@ async fn sync(
             .try_state::<CatalogIndex>()
             .ok_or("The COMC sales database is unavailable.")?;
         let sync = ComcSync(&catalog);
-        if let Some(start) = step {
-            return run_step(&app, &session_id, &sync, start);
+        if let Some((start, scope)) = step {
+            return run_step(&app, &session_id, &sync, start, scope);
         }
         sync.initialize().map_err(storage_error)?;
         sync.progress().map_err(storage_error)
@@ -62,6 +63,7 @@ fn run_step(
     session: &str,
     sync: &ComcSync<'_>,
     start: bool,
+    scope: SalesScope,
 ) -> Result<SyncProgress, String> {
     use crate::{hockey_inventory::InventoryRefresh, windows::ComcPageError};
     use hockey_comc_inventory::{
@@ -90,7 +92,7 @@ fn run_step(
 
     sync.initialize().map_err(storage_error)?;
     if start {
-        sync.start_or_resume().map_err(storage_error)?;
+        sync.start_or_resume(scope).map_err(storage_error)?;
     }
     let work = sync.next().map_err(storage_error)?;
     if matches!(work, SyncStep::Finished) {
@@ -163,6 +165,7 @@ fn run_step(
     _session: &str,
     _sync: &ComcSync<'_>,
     _start: bool,
+    _scope: SalesScope,
 ) -> Result<SyncProgress, String> {
     Err("Manual COMC sync is available on Ubuntu desktop.".into())
 }

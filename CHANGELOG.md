@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.13.0 - 2026-12-16
+
+### 2026-12-16
+
+#### Changed
+
+- 00:04:03 EST - Limit the regular COMC sales check to owned cards and new Recently Added discoveries. Offer a separate full catalogue scan and preserve the scope of paused runs (#112).
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13
