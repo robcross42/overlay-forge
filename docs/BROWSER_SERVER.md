@@ -158,7 +158,7 @@ On Ubuntu desktop, sign in to the app as administrator and connect COMC. **Hocke
 
 ### Sync COMC from the Ubuntu desktop app
 
-In **Hockey Cards**, choose **Sync COMC** while signed into the app and COMC. The regular sync refreshes owned inventory, reads unfiltered Recently Added Hockey, matches owned copies by COMC Item ID, and checks Recent Sales for matched owned cards and catalogue IDs first observed by Recently Added during that run. The check uses the exact catalogue ID, so a second URL for a previously observed ID does not count as a discovery. Current asking prices are captured for owned inventory and market cards observed during the run.
+In **Hockey Cards**, choose **Sync COMC** while signed into the app and COMC. The regular sync refreshes owned inventory, reads unfiltered Recently Added Hockey, matches owned copies by COMC Item ID, and checks Recent Sales for matched owned cards and catalogue IDs first observed by Recently Added during that run. The check uses the exact catalogue ID, so a second URL for a previously observed ID does not count as a discovery. Current asking prices are captured for owned inventory and the first Recently Added page. The first page uses Details for the market snapshot, which distinguishes Buy Now prices from bids. Later listing pages use COMC’s Text view for card discovery without treating displayed bids as asking prices. Automated COMC reads disable image loading. The sign-in and verification windows allow images.
 
 Choose **Full catalogue scan** to include the saved hockey catalogue and all cards previously captured by Recently Added in the sales queue. Legacy baseball index entries outside owned inventory remain out of scope. A paused run resumes using its saved scope.
 

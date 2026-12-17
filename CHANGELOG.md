@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.5 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:02:06 EST - Skip image loads during COMC scans and read later Recently Added pages in Text view (#120).
+
 ## 1.13.3 - 2026-12-16
 
 ### 2026-12-16
