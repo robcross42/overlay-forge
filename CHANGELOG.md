@@ -18,7 +18,13 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
-## Unreleased
+## 1.13.3 - 2026-12-16
+
+### 2026-12-16
+
+#### Changed
+
+- 21:04:07 EST - Finish COMC Recently Added after finding at least 95% of the previous checkpoint and save the current first page (#112).
 
 ## 1.11.6 - 2026-12-13
 
