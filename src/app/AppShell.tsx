@@ -74,9 +74,7 @@ export function AppShell({
   if (!quick && page === "Projects") {
     content = administrator && <ProjectsModule client={projects} />;
   }
-  if (!quick && page === "Hockey Cards") {
-    content = administrator && <EmbeddedHockeyInventory sessionId={session.sessionId} />;
-  }
+
   return <main className={quick ? "quick-shell" : "hub-shell desktop-shell"}>
     {!quick && <aside className="desktop-rail">
       <nav aria-label="Main navigation">
@@ -106,7 +104,10 @@ export function AppShell({
         </div>}
         {error && <p className="error" role="alert">{error}</p>}
         {!quick && administrator && <NativeComcWatch
-          sessionId={session.sessionId} showControls={page === "Hockey Cards"}
+          sessionId={session.sessionId}
+          renderWorkspace={page === "Hockey Cards"
+            ? panels => <EmbeddedHockeyInventory sessionId={session.sessionId} panels={panels} />
+            : undefined}
           onStatus={onComcStatus} refreshRevision={statusRevision} />}
         {content}
       </section>

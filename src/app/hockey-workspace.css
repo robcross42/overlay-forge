@@ -1,0 +1,69 @@
+.desktop-shell .workspace-hockey {
+  min-height: 0;
+  padding: 0;
+}
+
+.hockey-workspace {
+  display: grid;
+  grid-template-columns: clamp(130px, 18vw, 194px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.hockey-section-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px 8px;
+  background: #151c2a;
+  border-right: 1px solid #303c50;
+}
+
+.hockey-connection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 9px;
+  padding: 6px 9px 13px;
+  border-bottom: 1px solid #303c50;
+  color: #c5d6e9;
+  font-size: .825rem;
+}
+
+.hockey-connection .status-dot {
+  flex: 0 0 8px;
+  background: #ff8f8f;
+}
+
+.hockey-connection[data-connected="true"] .status-dot {
+  background: #6cdbb2;
+}
+
+.hockey-section-nav button {
+  padding: 9px;
+  font-size: .875rem;
+}
+
+.hockey-pane {
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(12px, 3vw, 30px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.hockey-pane .panel {
+  margin-top: 0;
+}
+
+.hockey-hourly, .hockey-research-tools {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #303c50;
+}
+
+.hockey-research-tools summary {
+  margin-bottom: 12px;
+  cursor: pointer;
+}

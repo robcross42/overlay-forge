@@ -1164,6 +1164,13 @@ impl ComcWatchBrowser {
             self.pending.trace.end_scan();
             pending.take();
         }
+        match &result {
+            Ok(Capture::Inventory(_) | Capture::RecentSales(_) | Capture::Catalog(_)) => {
+                crate::hockey_watch::confirmed_sign_in(app);
+            }
+            Err(ComcPageError::NeedsSignIn) => crate::hockey_watch::reset_connection(app),
+            _ => {}
+        }
         result
     }
 }

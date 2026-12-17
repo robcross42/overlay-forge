@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.0 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 01:44:38 EST - Organize the native Hockey Cards workspace into Inventory, My COMC History, Sales Index, Scan, and Settings. Move COMC session controls into Settings and disable hourly desktop watch (#117).
+
 ## 1.13.10 - 2026-12-17
 
 ### 2026-12-17

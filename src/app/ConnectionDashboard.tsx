@@ -20,13 +20,8 @@ function chatgptStatus(connection?: ChatgptConnection | null): NonNullable<Admin
 function comcStatus(watch?: WatchStatus): NonNullable<AdminTiles["comc"]> {
   if (!watch) return { status: "Checking connection…", tone: "attention" };
   if (!watch.available) return { status: "Unavailable", tone: "inactive", detail: watch.message ?? undefined };
-  if (watch.phase === "running") return { status: "Scanning", tone: "connected" };
-  if (watch.phase === "needs_sign_in") return { status: "Sign in required", tone: "attention", detail: watch.message ?? undefined };
-  if (watch.phase === "paused" && watch.message) return { status: "Watch paused", tone: "problem", detail: watch.message };
-  if (watch.connected) return { status: "Connected", tone: "connected",
-    detail: watch.enabled ? "Hourly watch on" : "Hourly watch off" };
-  if (watch.enabled) return { status: "Hourly watch on", tone: "attention" };
-  return { status: "Hourly watch off", tone: "attention" };
+  if (watch.connected) return { status: "Connected", tone: "connected" };
+  return { status: "Disconnected", tone: "problem" };
 }
 
 export function ConnectionDashboard({ session, connection, github, watch, onPage, openChatgpt, refresh }: {

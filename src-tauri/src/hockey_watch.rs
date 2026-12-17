@@ -64,7 +64,6 @@ struct Availability(Option<String>);
 
 impl Watch {
     fn new(store: WatchStore) -> Result<Self, String> {
-        let enabled = store.native_enabled().map_err(|error| error.to_string())?;
         let last_scan_at = store.last_scan_at().map_err(|error| error.to_string())?;
         Ok(Self {
             store,
@@ -72,13 +71,13 @@ impl Watch {
                 status: Status {
                     available: true,
                     connected: false,
-                    enabled,
+                    enabled: false,
                     phase: Phase::Idle,
                     scanned_pages: 0,
                     last_scan_at,
                     message: None,
                 },
-                due: enabled.then(Instant::now),
+                due: None,
                 cancelled: false,
                 manual: false,
             }),
@@ -93,23 +92,19 @@ impl Watch {
     }
 
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            return Err("Hourly COMC watch is disabled.".into());
+        }
         let mut schedule = self.schedule()?;
         self.store
-            .set_native_enabled(enabled)
+            .set_native_enabled(false)
             .map_err(|error| error.to_string())?;
-        schedule.status.enabled = enabled;
-        if enabled {
-            if schedule.status.phase != Phase::Running {
-                schedule.due = Some(Instant::now());
-            }
-        } else {
-            schedule.due = None;
-            schedule.manual = false;
-            schedule.cancelled = schedule.status.phase == Phase::Running;
-            if !schedule.cancelled {
-                schedule.status.phase = Phase::Paused;
-                schedule.status.message = None;
-            }
+        schedule.due = None;
+        schedule.manual = false;
+        schedule.cancelled = schedule.status.phase == Phase::Running;
+        if !schedule.cancelled {
+            schedule.status.phase = Phase::Paused;
+            schedule.status.message = None;
         }
         self.wake.notify_one();
         Ok(())
