@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.13.2 - 2026-12-16
+
+### 2026-12-16
+
+#### Documentation
+
+- 19:14:17 EST - Record the owner-approved sidebar and Hockey Card Companion UI plan; implementation remains pending.
+
 ## 1.11.6 - 2026-12-13
 
 ### 2026-12-13
