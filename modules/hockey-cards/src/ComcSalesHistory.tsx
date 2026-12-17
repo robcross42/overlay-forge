@@ -54,46 +54,48 @@ export function ComcSalesHistory({
   useEffect(() => {
     if (!visible) return;
     let active = true;
+    let timer: number | undefined;
     setHistory(undefined);
     setSalesError("");
-    void sales(selection.card).then(
-      (result) => {
-        if (active) {
-          setHistory(result);
-          setSummary({ savedCards: result.savedCards, savedSales: result.savedSales });
-        }
-      },
-      (error: unknown) => {
-        if (active)
-          setSalesError(
-            error instanceof Error
-              ? error.message
-              : "Could not load sales history.",
-          );
-      },
-    );
+
+    function updateSummary(result: SalesPage) {
+      setSummary(previous =>
+        previous?.savedCards === result.savedCards && previous.savedSales === result.savedSales
+          ? previous : { savedCards: result.savedCards, savedSales: result.savedSales });
+      setSummaryError("");
+    }
+
+    async function refreshSummary() {
+      try {
+        const result = await sales(null);
+        if (active) updateSummary(result);
+      } catch {
+        if (active) setSummaryError("Saved sales total could not refresh.");
+      } finally {
+        if (active) timer = window.setTimeout(refreshSummary, 5_000);
+      }
+    }
+
+    async function loadSelection() {
+      try {
+        const result = await sales(selection.card);
+        if (!active) return;
+        setHistory(result);
+        updateSummary(result);
+      } catch (error) {
+        if (active) setSalesError(typeof error === "string" ? error
+          : error instanceof Error ? error.message : "Could not load sales history.");
+      } finally {
+        if (active) timer = window.setTimeout(refreshSummary, 5_000);
+      }
+    }
+
+    void loadSelection();
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [selection, sales, visible]);
-
-  useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    const timer = window.setInterval(() => {
-      void sales(null).then(
-        (result) => {
-          if (!active) return;
-          setSummary((previous) =>
-            previous?.savedCards === result.savedCards && previous.savedSales === result.savedSales
-              ? previous : { savedCards: result.savedCards, savedSales: result.savedSales });
-          setSummaryError("");
-        },
-        () => { if (active) setSummaryError("Saved sales count could not refresh."); },
-      );
-    }, 5_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [sales, visible]);
 
   useEffect(() => {
     if (!requestedCard) return;
@@ -131,7 +133,7 @@ export function ComcSalesHistory({
     <section className="panel" aria-label="Saved COMC sales history">
       <h2>Saved sales history</h2>
       {summary && <p role="status">
-        {summary.savedSales.toLocaleString("en-US")} saved sale rows across {summary.savedCards.toLocaleString("en-US")} cards.
+        Database total · {summary.savedSales.toLocaleString("en-US")} saved sale rows · {summary.savedCards.toLocaleString("en-US")} catalogue cards.
       </p>}
       {summaryError && <p role="alert">{summaryError}</p>}
       <form
