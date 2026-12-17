@@ -368,6 +368,7 @@ impl ComcSync<'_> {
         next: bool,
     ) -> Result<(), InventoryError> {
         const PAGE_LIMIT: u16 = 100;
+        const CHECKPOINT_OVERLAP_PERCENT: usize = 95;
         let has_cards = market.is_some();
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
@@ -401,7 +402,8 @@ impl ComcSync<'_> {
             "SELECT count(*) FROM comc_sync_market_seen JOIN comc_sync_market_checkpoint USING(source_url)",
             [], |row| row.get(0),
         )?;
-        let checkpoint_reached = baseline != 0 && overlap == baseline;
+        let required_overlap = (baseline * CHECKPOINT_OVERLAP_PERCENT).div_ceil(100);
+        let checkpoint_reached = baseline != 0 && overlap >= required_overlap;
         let baseline_created = baseline == 0 && has_cards;
         let gap = !baseline_created
             && !checkpoint_reached
