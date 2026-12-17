@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.6 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:09:27 EST - Shorten the pause after each successful COMC sync step from 1.5 seconds to 0.5 seconds (#122).
+
 ## 1.13.5 - 2026-12-17
 
 ### 2026-12-17

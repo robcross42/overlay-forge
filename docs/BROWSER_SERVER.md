@@ -178,6 +178,8 @@ When COMC sends a confirmed Cloudflare challenge during an interactive scan, Ove
 
 On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
 
+After each successful manual COMC sync step, the app waits 0.5 seconds before continuing.
+
 ### COMC card index
 
 In the Ubuntu desktop app, **Hockey Cards → COMC Card Index** provides a manual, resumable read-only index. It searches COMC **All Items** for Young Guns and parallels from the five completed hockey seasons 2021–22 through 2025–26, plus hockey rookie and serial-numbered cards from Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic in the corresponding five years. Each verified COMC catalogue ID and variant gets its own record in the private database configured by `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. The index then opens each indexed hockey card through the same app-owned COMC session and saves its visible Recent Sales dates and USD prices. Previously saved cards and scope progress from other sports remain in SQLite, but catalogue discovery and sales reads for those sports are paused. It does not use paid 4 Year Sales, Brave, a scheduler, or marketplace write actions.
