@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.8 - 2026-12-17
+
+### 2026-12-17
+
+#### Fixed
+
+- 01:02:46 EST - Show the COMC verification window without blocking the Ubuntu WebView callback (#87).
+
 ## 1.13.7 - 2026-12-17
 
 ### 2026-12-17

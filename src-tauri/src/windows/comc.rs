@@ -530,13 +530,6 @@ impl WindowManager {
     }
 
     fn show_comc_verification(&self, app: &AppHandle, response: ComcResponse) -> Result<(), String> {
-        if let Some(window) = app.get_webview_window(WindowKind::ComcWatch.label()) {
-            window.with_webview(|view| {
-                if let Some(settings) = view.inner().settings() {
-                    settings.set_auto_load_images(true);
-                }
-            }).map_err(|_| "Could not prepare the COMC verification window.")?;
-        }
         self.show(app, WindowKind::ComcWatch)?;
         let _ = app.emit_to(WindowKind::Main.label(), WATCH_VERIFICATION_EVENT, Some(response.status));
         Ok(())
@@ -1207,7 +1200,13 @@ impl PendingPage {
         }
     }
 
-    fn require_verification(&self, app: &AppHandle, identity: &Arc<()>, response: ComcResponse) {
+    fn require_verification(
+        &self,
+        app: &AppHandle,
+        identity: &Arc<()>,
+        response: ComcResponse,
+        webview: &webkit2gtk::WebView,
+    ) {
         let Ok(mut pending) = self.request.lock() else {
             return;
         };
@@ -1232,6 +1231,9 @@ impl PendingPage {
         request.challenge = Some(Challenge::start(response, request.kind.phase()));
         drop(pending);
 
+        if let Some(settings) = webview.settings() {
+            settings.set_auto_load_images(true);
+        }
         let event = match app.state::<crate::AppState>().windows.show_comc_verification(app, response) {
             Ok(()) => PageEvent::Verification(response),
             Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(format!(
@@ -1349,7 +1351,10 @@ impl PendingPage {
                 }
                 if let Some(response) = ComcResponse::main_document(&webview) {
                     if response.challenge {
-                        pending_page.require_verification(&app, &identity, response);
+                        // Leave the WebView dispatcher before showing the window.
+                        glib::idle_add_local_once(move || {
+                            pending_page.require_verification(&app, &identity, response, &webview);
+                        });
                         return;
                     }
                     if response.status >= 400 {
