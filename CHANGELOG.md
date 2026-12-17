@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.4 - 2026-12-16
+
+### 2026-12-16
+
+#### Fixed
+
+- 23:07:56 EST - Use the latest Recently Added first page for the next sync even when older listings were missed (#112).
+
 ## 1.13.3 - 2026-12-16
 
 ### 2026-12-16

@@ -71,7 +71,7 @@ export function ComcSync({ sessionId, onProgress }: {
   }
 
   const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked);
-  const incomplete = progress && (progress.marketGap || progress.unmatched > 0);
+  const incomplete = progress && progress.unmatched > 0;
   return <section aria-label="COMC sync">
     <button type="button" disabled={running} onClick={() => void run()}>
       {progress && progress.phase !== "finished" ? "Resume COMC sync" : "Sync COMC"}
@@ -91,7 +91,7 @@ export function ComcSync({ sessionId, onProgress }: {
       </details>}
       <p>Last saved progress {new Date(progress.updatedAt.replace(" ", "T") + "Z").toLocaleString()}.</p>
       {progress.marketBaseline && <p>This run established the Recently Added baseline.</p>}
-      {progress.marketGap && <p>Could not reach the previous listing checkpoint. The previous verified checkpoint is still saved.</p>}
+      {progress.marketGap && <p>Recently Added stopped before reaching the previous checkpoint.</p>}
     </div>}
   </section>;
 }
