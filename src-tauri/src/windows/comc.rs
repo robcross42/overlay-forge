@@ -6,6 +6,7 @@ use super::{
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
     catalog_index::CatalogPage, import::InventoryCapture, market::MarketView,
+    sync::MarketFilter,
     sales::{SaleRow, SalesReadCheckpoint},
 };
 use javascriptcore::ValueExt;
@@ -201,7 +202,7 @@ enum CaptureKind {
     Inventory { include_catalogue_links: bool },
     RecentSales,
     Catalog,
-    MarketSync(u16),
+    MarketSync(u16, MarketFilter),
     OwnedCard,
 }
 
@@ -266,7 +267,7 @@ impl CaptureKind {
             Self::Inventory { .. } => "inventory",
             Self::RecentSales => "recent-sales-card",
             Self::Catalog => "catalogue",
-            Self::MarketSync(_) => "recently-added",
+            Self::MarketSync(..) => "recently-added",
             Self::OwnedCard => "owned-card-match",
         }
     }
@@ -277,7 +278,7 @@ impl CaptureKind {
             Self::Inventory { .. } => "COMC Inventory Manager",
             Self::RecentSales => "COMC card page (initial GET)",
             Self::Catalog => "COMC catalogue page (initial GET)",
-            Self::MarketSync(_) => "COMC Recently Added page",
+            Self::MarketSync(..) => "COMC Recently Added page",
             Self::OwnedCard => "COMC owned card page",
         }
     }
@@ -1044,13 +1045,14 @@ impl ComcWatchBrowser {
         }
     }
 
-    pub fn read_recently_added(&self, page: u16) -> Result<MarketSyncPage, ComcPageError> {
-        let url = if page == 1 {
-            "https://www.comc.com/Cards/Hockey,sr,vDetails".to_owned()
-        } else {
-            format!("https://www.comc.com/Cards/Hockey,sr,vText,p{page}")
+    pub fn read_recently_added(&self, page: u16, filter: MarketFilter) -> Result<MarketSyncPage, ComcPageError> {
+        let base = match filter {
+            MarketFilter::BuyNow => "https://www.comc.com/Cards/Hockey,sr,vText,fb",
+            MarketFilter::AllListings if page == 1 => "https://www.comc.com/Cards/Hockey,sr,vDetails",
+            MarketFilter::AllListings => "https://www.comc.com/Cards/Hockey,sr,vText",
         };
-        match self.read(&url, CaptureKind::MarketSync(page), PAGE_TIMEOUT)? {
+        let url = if page == 1 { base.to_owned() } else { format!("{base},p{page}") };
+        match self.read(&url, CaptureKind::MarketSync(page, filter), PAGE_TIMEOUT)? {
             Capture::MarketSync(result) => Ok(result),
             _ => Err(ComcPageError::unavailable("Invalid COMC Recently Added response.")),
         }
@@ -1262,7 +1264,7 @@ impl PendingPage {
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch { .. } => "The COMC watch page could not load.",
                         CaptureKind::Catalog => "The COMC catalogue page could not load.",
-                        CaptureKind::MarketSync(_) => "The COMC Recently Added page could not load.",
+                        CaptureKind::MarketSync(..) => "The COMC Recently Added page could not load.",
                         CaptureKind::OwnedCard => "The owned COMC item could not load.",
                     };
                     let _ = request.send.try_send(PageEvent::Complete(Err(
@@ -1294,7 +1296,7 @@ impl PendingPage {
             CaptureKind::RecentSales => CARD_PAGE_TIMEOUT,
             CaptureKind::Watch { .. } => "COMC did not finish loading. Check your connection and try again.",
             CaptureKind::Catalog => "COMC catalogue did not finish loading. Check your connection and try again.",
-            CaptureKind::MarketSync(_) => "COMC Recently Added did not finish loading.",
+            CaptureKind::MarketSync(..) => "COMC Recently Added did not finish loading.",
             CaptureKind::OwnedCard => "The owned COMC item did not finish loading.",
         };
         ComcPageError::unavailable(message)
@@ -1310,7 +1312,7 @@ impl PendingPage {
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
             CaptureKind::Inventory { .. } | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
-            CaptureKind::Watch { .. } | CaptureKind::MarketSync(_) | CaptureKind::OwnedCard => PageLoadEvent::Finished,
+            CaptureKind::Watch { .. } | CaptureKind::MarketSync(..) | CaptureKind::OwnedCard => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
         if !(can_read || event == PageLoadEvent::Started) {
@@ -1463,9 +1465,10 @@ impl PendingPage {
                             handle_result,
                         );
                     }
-                    CaptureKind::MarketSync(page) => {
+                    CaptureKind::MarketSync(page, filter) => {
                         let script = comc_script(&format!(
-                            "readRecentlyAddedSync(document, location, {page})"
+                            "readRecentlyAddedSync(document, location, {page}, {})",
+                            filter == MarketFilter::BuyNow
                         ));
                         webview.evaluate_javascript(
                             &scan_trace.document_script(script.as_deref().unwrap_or("null")),

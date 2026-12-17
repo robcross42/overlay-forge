@@ -105,7 +105,7 @@ fn run_step(
     let work = sync.next().map_err(storage_error)?;
     let phase = match &work {
         SyncStep::Inventory => "inventory",
-        SyncStep::Market(_) => "recently_added",
+        SyncStep::Market { .. } => "recently_added",
         SyncStep::MatchOwned(_) => "match_owned",
         SyncStep::Sales { .. } => "recent_sales",
         SyncStep::Finished => "finished",
@@ -133,9 +133,9 @@ fn run_step(
                         .map_err(storage_error)?;
                     sync.save_inventory(&items).map_err(storage_error)?;
                 }
-                SyncStep::Market(number) => {
+                SyncStep::Market { page: number, filter } => {
                     trace.log(format_args!("listing_page page={number}"));
-                    let page = browser.read_recently_added(number).map_err(page_error)?;
+                    let page = browser.read_recently_added(number, filter).map_err(page_error)?;
                     let _profile = authorize()?;
                     trace.log(format_args!(
                         "storage_started page={number} rows={} next={}",

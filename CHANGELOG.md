@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.7 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:29:57 EST - Discover Buy Now hockey listings in COMC Text view from page one while retaining sales checks for owned cards (#120).
+
 ## 1.13.6 - 2026-12-17
 
 ### 2026-12-17
