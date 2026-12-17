@@ -153,7 +153,7 @@ fn run_step(
         }
         SyncStep::Finished => {}
     }
-    thread::sleep(Duration::from_millis(1500));
+    thread::sleep(Duration::from_millis(500));
     sync.progress().map_err(storage_error)
 }
 
