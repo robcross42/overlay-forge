@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.2 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 03:46:55 EST - Reduce the manual COMC sync delay between successful steps from 500 to 250 ms for an Ubuntu preview trial.
+
 ## 1.14.1 - 2026-12-17
 
 ### 2026-12-17
