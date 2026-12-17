@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.13.9 - 2026-12-17
+
+### 2026-12-17
+
+#### Added
+
+- 01:15:53 EST - Add a Market only COMC sync that skips inventory refresh and owned-only sales checks (#126).
+
 ## 1.13.0 - 2026-12-16
 
 ### 2026-12-16

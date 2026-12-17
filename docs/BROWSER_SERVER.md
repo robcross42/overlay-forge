@@ -162,6 +162,8 @@ In **Hockey Cards**, choose **Sync COMC** while signed into the app and COMC. Th
 
 Choose **Full catalogue scan** to include the saved hockey catalogue and all cards previously captured by Recently Added in the sales queue. Legacy baseball index entries outside owned inventory remain out of scope. A paused run resumes using its saved scope.
 
+Choose **Market only** when you want to discover and check sales for new cards without refreshing inventory or matching owned copies. It uses the regular sync’s Recently Added search and checkpoint and skips cards queued solely because you own them. The option is preserved when resuming a run. The last saved inventory and sales history remain available.
+
 The first run establishes its own Recently Added baseline on page one. Later runs use verified overlap with the previous listing baseline. For Recent Sales, the app skips deeper pages when the newest page is unchanged, or when two consecutive complete sale dates match verified history from the same card variant. The first unified run can use completed Card Index reads as that history. If overlap cannot be verified, the app reads the full available Recent Sales table. Equal date and price rows retain their observed counts. A market gap retains the previous checkpoint. Owned copies use verified card-variant links from their Inventory Manager row or a dashboard entry with the same Item ID. Copies without a usable link fall back to their item page and remain visible as unmatched if that lookup fails. A verification failure pauses the sync. **Resume COMC sync** continues saved progress after a stop, sign-in prompt, or restart.
 
 ### COMC card index
