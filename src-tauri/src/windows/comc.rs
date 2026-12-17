@@ -249,7 +249,7 @@ impl WindowManager {
             (SignInPhase::SigningIn, COMC_LOGIN)
         };
         self.comc_sign_in.begin(phase, credentials)?;
-        navigate_comc_view(&window, destination).map_err(|_| {
+        navigate_comc_view(&window, destination, true).map_err(|_| {
             self.comc_sign_in.reset();
             "Could not open the COMC sign-in page.".into()
         })
@@ -313,6 +313,13 @@ impl WindowManager {
     }
 
     fn show_comc_verification(&self, app: &AppHandle) -> Result<(), String> {
+        if let Some(window) = app.get_webview_window(WindowKind::ComcWatch.label()) {
+            window.with_webview(|view| {
+                if let Some(settings) = view.inner().settings() {
+                    settings.set_auto_load_images(true);
+                }
+            }).map_err(|_| "Could not prepare the COMC verification window.")?;
+        }
         self.show(app, WindowKind::ComcWatch)?;
         eprintln!("comc-watch waiting for user verification");
         let _ = app.emit_to(WindowKind::Main.label(), WATCH_VERIFICATION_EVENT, true);
@@ -398,7 +405,7 @@ impl ComcSignInState {
                 attempt.credentials = None;
                 drop(attempt);
                 self.trace.mark("sign-in accepted; checking session");
-                if navigate_comc_view(window, COMC_HOME).is_err() {
+                if navigate_comc_view(window, COMC_HOME, true).is_err() {
                     interrupt_sign_in(window);
                 }
             }
@@ -483,12 +490,13 @@ impl ComcSignInState {
     }
 }
 
-fn navigate_comc_view(window: &WebviewWindow, url: &str) -> tauri::Result<()> {
+fn navigate_comc_view(window: &WebviewWindow, url: &str, load_images: bool) -> tauri::Result<()> {
     let uri = url.to_owned();
     window.with_webview(move |view| {
         let page = view.inner();
         if let Some(settings) = page.settings() {
             settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+            settings.set_auto_load_images(load_images);
         }
         page.load_uri(&uri);
     })
@@ -726,10 +734,11 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recently_added(&self, page: u16) -> Result<MarketSyncPage, ComcPageError> {
-        let mut url = "https://www.comc.com/Cards/Hockey,sr".to_owned();
-        if page > 1 {
-            url.push_str(&format!(",p{page}"));
-        }
+        let url = if page == 1 {
+            "https://www.comc.com/Cards/Hockey,sr,vDetails".to_owned()
+        } else {
+            format!("https://www.comc.com/Cards/Hockey,sr,vText,p{page}")
+        };
         match self.read(&url, CaptureKind::MarketSync(page), PAGE_TIMEOUT)? {
             Capture::MarketSync(result) => Ok(result),
             _ => Err(ComcPageError::unavailable("Invalid COMC Recently Added response.")),
@@ -780,7 +789,7 @@ impl ComcWatchBrowser {
                 send,
             });
         }
-        let result = navigate_comc_view(&self.window, url.as_str())
+        let result = navigate_comc_view(&self.window, url.as_str(), false)
             .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             .and_then(|()| {
                 let load_timeout = timeout.min(PAGE_TIMEOUT);
