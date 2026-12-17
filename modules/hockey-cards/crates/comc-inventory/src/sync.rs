@@ -3,8 +3,8 @@ use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
     sales::CardReference, InventoryError,
 };
-use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 
 // Existing runs saved phase 2 before inventory captures included catalogue links.
 // Phase 5 records that the inventory has been read with the new matcher.
@@ -21,10 +21,26 @@ pub enum Phase {
     Finished,
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SalesScope {
+    #[default]
+    Regular,
+    MarketOnly,
+    FullCatalogue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketFilter {
+    AllListings,
+    BuyNow,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
     pub phase: Phase,
+    pub sales_scope: SalesScope,
     pub owned: usize,
     pub unmatched: usize,
     pub unmatched_items: Vec<String>,
@@ -40,11 +56,13 @@ pub struct SyncProgress {
     pub updated_at: String,
     #[serde(skip)]
     refresh_owned_links: bool,
+    #[serde(skip)]
+    market_filter: MarketFilter,
 }
 
 pub enum SyncStep {
     Inventory,
-    Market(u16),
+    Market { page: u16, filter: MarketFilter },
     MatchOwned(String),
     Sales {
         id: String,
@@ -56,18 +74,31 @@ pub enum SyncStep {
 
 pub struct ComcSync<'a>(pub &'a CatalogIndex);
 
+pub struct SalesCheck {
+    pub head: Option<String>,
+    pub unchanged: bool,
+    pub no_sales: bool,
+    pub added: usize,
+    pub limited: bool,
+}
+
 impl ComcSync<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
         self.0.initialize()?;
-        self.0.connection()?.execute_batch(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS comc_sync_run (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 generation INTEGER NOT NULL DEFAULT 0,
                 phase INTEGER NOT NULL DEFAULT 4,
+                full_catalogue INTEGER NOT NULL DEFAULT 1 CHECK (full_catalogue IN (0, 1)),
+                market_only INTEGER NOT NULL DEFAULT 0 CHECK (market_only IN (0, 1)),
                 owned INTEGER NOT NULL DEFAULT 0,
                 market_pages INTEGER NOT NULL DEFAULT 0,
                 market_gap INTEGER NOT NULL DEFAULT 0,
                 market_baseline INTEGER NOT NULL DEFAULT 0,
+                market_buy_now INTEGER NOT NULL DEFAULT 0 CHECK (market_buy_now IN (0, 1)),
                 started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
@@ -85,10 +116,17 @@ impl ComcSync<'_> {
                 source_url TEXT PRIMARY KEY,
                 catalog_id TEXT NOT NULL,
                 card TEXT NOT NULL,
-                observed_at TEXT NOT NULL
+                observed_at TEXT NOT NULL,
+                first_seen_generation INTEGER
              );
+             CREATE INDEX IF NOT EXISTS comc_sync_market_catalog ON comc_sync_market(catalog_id);
              CREATE TABLE IF NOT EXISTS comc_sync_market_checkpoint (
                 source_url TEXT PRIMARY KEY
+             );
+             CREATE TABLE IF NOT EXISTS comc_sync_market_filter_checkpoint (
+                buy_now INTEGER NOT NULL CHECK (buy_now IN (0, 1)),
+                source_url TEXT NOT NULL,
+                PRIMARY KEY (buy_now, source_url)
              );
              CREATE TABLE IF NOT EXISTS comc_sync_market_seen (
                 source_url TEXT PRIMARY KEY,
@@ -109,18 +147,71 @@ impl ComcSync<'_> {
              CREATE INDEX IF NOT EXISTS comc_sync_sales_pending
                  ON comc_sync_sales_queue(checked_at, catalog_id);",
         )?;
+        let has_scope: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'full_catalogue')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_scope {
+            // Runs saved before scope selection used the full catalogue.
+            tx.execute_batch(
+                "ALTER TABLE comc_sync_run ADD COLUMN full_catalogue INTEGER NOT NULL DEFAULT 1
+                 CHECK (full_catalogue IN (0, 1));",
+            )?;
+        }
+        let has_market_only: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'market_only')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_market_only {
+            tx.execute_batch(
+                "ALTER TABLE comc_sync_run ADD COLUMN market_only INTEGER NOT NULL DEFAULT 0
+                 CHECK (market_only IN (0, 1));",
+            )?;
+        }
+        let has_first_seen: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_market') WHERE name = 'first_seen_generation')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_first_seen {
+            tx.execute_batch("ALTER TABLE comc_sync_market ADD COLUMN first_seen_generation INTEGER;")?;
+        }
+        let has_market_filter: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'market_buy_now')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_market_filter {
+            // An unfinished run and its saved checkpoint still belong to the unfiltered search.
+            tx.execute_batch(
+                "ALTER TABLE comc_sync_run ADD COLUMN market_buy_now INTEGER NOT NULL DEFAULT 0
+                 CHECK (market_buy_now IN (0, 1));
+                 INSERT OR IGNORE INTO comc_sync_market_filter_checkpoint(buy_now, source_url)
+                     SELECT 0, source_url FROM comc_sync_market_checkpoint;",
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn start_or_resume(&self) -> Result<(), InventoryError> {
+    pub fn start_or_resume(&self, scope: SalesScope) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
         if tx.execute(
-            "UPDATE comc_sync_run SET generation = generation + 1, phase = 0, owned = 0,
-                 market_pages = 0, market_gap = 0, market_baseline = 0,
+            "UPDATE comc_sync_run SET generation = generation + 1,
+                 phase = CASE WHEN ?2 THEN 1 ELSE 0 END, owned = 0,
+                 market_pages = 0, market_gap = 0, market_baseline = 0, full_catalogue = ?1,
+                 market_only = ?2,
+                 market_buy_now = ?3,
                  started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
              WHERE id = 1 AND phase = 4",
-            [],
+            [
+                scope == SalesScope::FullCatalogue,
+                scope == SalesScope::MarketOnly,
+                scope != SalesScope::FullCatalogue,
+            ],
         )? != 0
         {
             tx.execute_batch(
@@ -134,7 +225,7 @@ impl ComcSync<'_> {
     pub fn progress(&self) -> Result<SyncProgress, InventoryError> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
-            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at
+            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only
              FROM comc_sync_run WHERE id = 1",
             [],
             |row| {
@@ -147,6 +238,13 @@ impl ComcSync<'_> {
                         3 => Phase::Sales,
                         _ => Phase::Finished,
                     },
+                    sales_scope: if row.get(9)? {
+                        SalesScope::MarketOnly
+                    } else if row.get(7)? {
+                        SalesScope::FullCatalogue
+                    } else {
+                        SalesScope::Regular
+                    },
                     owned: row.get(1)?,
                     market_pages: row.get(2)?,
                     market_gap: row.get(3)?,
@@ -154,6 +252,11 @@ impl ComcSync<'_> {
                     started_at: row.get(5)?,
                     updated_at: row.get(6)?,
                     refresh_owned_links: phase == LEGACY_MATCH_PHASE,
+                    market_filter: if row.get(8)? {
+                        MarketFilter::BuyNow
+                    } else {
+                        MarketFilter::AllListings
+                    },
                     unmatched: 0,
                     unmatched_items: Vec::new(),
                     sales_pending: 0,
@@ -164,23 +267,25 @@ impl ComcSync<'_> {
                 })
             },
         )?;
-        status.unmatched = db.query_row(
-            "SELECT count(*) FROM comc_sync_owned
-             WHERE seen_generation = (SELECT generation FROM comc_sync_run) AND catalog_id IS NULL
-               AND attempted_generation = seen_generation",
-            [],
-            |row| row.get(0),
-        )?;
-        if status.unmatched > 0 {
-            let mut statement = db.prepare(
-                "SELECT item_id FROM comc_sync_owned
-                 WHERE seen_generation = (SELECT generation FROM comc_sync_run)
-                   AND catalog_id IS NULL AND attempted_generation = seen_generation
-                 ORDER BY id_card LIMIT 20",
+        if status.sales_scope != SalesScope::MarketOnly {
+            status.unmatched = db.query_row(
+                "SELECT count(*) FROM comc_sync_owned
+                 WHERE seen_generation = (SELECT generation FROM comc_sync_run) AND catalog_id IS NULL
+                   AND attempted_generation = seen_generation",
+                [],
+                |row| row.get(0),
             )?;
-            status.unmatched_items = statement
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
+            if status.unmatched > 0 {
+                let mut statement = db.prepare(
+                    "SELECT item_id FROM comc_sync_owned
+                     WHERE seen_generation = (SELECT generation FROM comc_sync_run)
+                       AND catalog_id IS NULL AND attempted_generation = seen_generation
+                     ORDER BY id_card LIMIT 20",
+                )?;
+                status.unmatched_items = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
         }
         (
             status.sales_pending,
@@ -212,32 +317,46 @@ impl ComcSync<'_> {
         let db = self.0.connection()?;
         match progress.phase {
             Phase::Inventory => Ok(SyncStep::Inventory),
-            Phase::Market => Ok(SyncStep::Market(progress.market_pages + 1)),
+            Phase::Market => Ok(SyncStep::Market {
+                page: progress.market_pages + 1,
+                filter: progress.market_filter,
+            }),
             Phase::MatchOwned if progress.refresh_owned_links => Ok(SyncStep::Inventory),
             Phase::MatchOwned => {
-                let item = db.query_row(
-                    "SELECT o.item_id FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
-                     WHERE o.seen_generation = r.generation AND o.catalog_id IS NULL
-                       AND (o.attempted_generation IS NULL OR o.attempted_generation <> r.generation)
-                     ORDER BY o.id_card LIMIT 1",
-                    [], |row| row.get(0),
-                ).optional()?;
-                if let Some(item) = item {
-                    return Ok(SyncStep::MatchOwned(item));
-                }
                 let tx = db.unchecked_transaction()?;
-                tx.execute_batch(
-                    "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                         SELECT o.catalog_id, o.source_url
-                         FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
-                         WHERE seen_generation = generation AND catalog_id IS NOT NULL
-                         ORDER BY id_card;
-                     INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                         SELECT catalog_id, source_url FROM comc_index_cards WHERE sport = 'Hockey';
-                     INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                         SELECT catalog_id, source_url FROM comc_sync_market ORDER BY observed_at DESC;
-                     UPDATE comc_sync_run SET phase = 3, updated_at = CURRENT_TIMESTAMP WHERE id = 1;",
-                )?;
+                if progress.sales_scope != SalesScope::MarketOnly {
+                    let item = tx.query_row(
+                        "SELECT o.item_id FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
+                         WHERE o.seen_generation = r.generation AND o.catalog_id IS NULL
+                           AND (o.attempted_generation IS NULL OR o.attempted_generation <> r.generation)
+                         ORDER BY o.id_card LIMIT 1",
+                        [], |row| row.get(0),
+                    ).optional()?;
+                    if let Some(item) = item {
+                        return Ok(SyncStep::MatchOwned(item));
+                    }
+                    tx.execute_batch(
+                        "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT o.catalog_id, o.source_url
+                             FROM comc_sync_owned o JOIN comc_sync_run r ON r.id = 1
+                             WHERE seen_generation = generation AND catalog_id IS NOT NULL
+                             ORDER BY id_card;",
+                    )?;
+                }
+                match progress.sales_scope {
+                    SalesScope::FullCatalogue => tx.execute_batch(
+                        "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT catalog_id, source_url FROM comc_index_cards WHERE sport = 'Hockey';
+                         INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT catalog_id, source_url FROM comc_sync_market ORDER BY observed_at DESC;",
+                    )?,
+                    SalesScope::Regular | SalesScope::MarketOnly => tx.execute_batch(
+                        "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+                             SELECT m.catalog_id, m.source_url FROM comc_sync_market m
+                             JOIN comc_sync_run r ON r.id = 1 AND m.first_seen_generation = r.generation;",
+                    )?,
+                }
+                tx.execute("UPDATE comc_sync_run SET phase = 3, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
                 tx.commit()?;
                 self.next()
             }
@@ -307,51 +426,75 @@ impl ComcSync<'_> {
     pub fn save_market_page(
         &self,
         number: u16,
-        market: MarketView,
+        market: Option<MarketView>,
         next: bool,
     ) -> Result<(), InventoryError> {
         const PAGE_LIMIT: u16 = 100;
-        market.validate()?;
+        const CHECKPOINT_OVERLAP_PERCENT: usize = 95;
+        let has_cards = market.is_some();
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        let baseline: usize = tx.query_row(
-            "SELECT count(*) FROM comc_sync_market_checkpoint",
+        let buy_now: bool = tx.query_row(
+            "SELECT market_buy_now FROM comc_sync_run WHERE id = 1",
             [],
             |row| row.get(0),
         )?;
+        let baseline: usize = tx.query_row(
+            "SELECT count(*) FROM comc_sync_market_filter_checkpoint WHERE buy_now = ?1",
+            [buy_now],
+            |row| row.get(0),
+        )?;
         let mut new_on_page = false;
-        for card in market.cards {
-            let reference = CardReference::from_market_url(&card.source_url)?;
-            let data = serde_json::to_string(&card).map_err(|_| InventoryError::Unavailable)?;
-            tx.execute(
-                "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(source_url) DO UPDATE SET card = excluded.card, observed_at = excluded.observed_at",
-                params![card.source_url, reference.catalog_id, data, market.captured_at],
-            )?;
-            new_on_page |= tx.execute(
-                "INSERT OR IGNORE INTO comc_sync_market_seen(source_url, page) VALUES (?1, ?2)",
-                params![card.source_url, number],
-            )? == 1;
+        if let Some(market) = market {
+            market.validate()?;
+            for card in market.cards {
+                let reference = CardReference::from_market_url(&card.source_url)?;
+                let data = serde_json::to_string(&card).map_err(|_| InventoryError::Unavailable)?;
+                tx.execute(
+                    "INSERT INTO comc_sync_market(source_url, catalog_id, card, observed_at, first_seen_generation)
+                     SELECT ?1, ?2, ?3, ?4,
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM comc_sync_market WHERE catalog_id = ?2)
+                              THEN generation END
+                     FROM comc_sync_run WHERE id = 1
+                     ON CONFLICT(source_url) DO UPDATE SET card = excluded.card, observed_at = excluded.observed_at",
+                    params![card.source_url, reference.catalog_id, data, market.captured_at],
+                )?;
+                new_on_page |= tx.execute(
+                    "INSERT OR IGNORE INTO comc_sync_market_seen(source_url, page) VALUES (?1, ?2)",
+                    params![card.source_url, number],
+                )? == 1;
+            }
         }
         let overlap: usize = tx.query_row(
-            "SELECT count(*) FROM comc_sync_market_seen JOIN comc_sync_market_checkpoint USING(source_url)",
-            [], |row| row.get(0),
+            "SELECT count(*) FROM comc_sync_market_seen
+                JOIN comc_sync_market_filter_checkpoint USING(source_url)
+                WHERE buy_now = ?1",
+            [buy_now], |row| row.get(0),
         )?;
-        let checkpoint_reached = baseline != 0 && overlap == baseline;
-        let gap =
-            baseline != 0 && !checkpoint_reached && (!next || !new_on_page || number >= PAGE_LIMIT);
-        let done = baseline == 0 || checkpoint_reached || gap;
-        if done && !gap {
-            tx.execute_batch(
-                "DELETE FROM comc_sync_market_checkpoint;
-                 INSERT INTO comc_sync_market_checkpoint(source_url)
-                     SELECT source_url FROM comc_sync_market_seen WHERE page = 1;",
+        let required_overlap = (baseline * CHECKPOINT_OVERLAP_PERCENT).div_ceil(100);
+        let checkpoint_reached = baseline != 0 && overlap >= required_overlap;
+        let baseline_created = baseline == 0 && has_cards;
+        let gap = !baseline_created
+            && !checkpoint_reached
+            && (!next || (has_cards && !new_on_page) || number >= PAGE_LIMIT);
+        let done = baseline_created || checkpoint_reached || gap;
+        if done && (!gap || buy_now) {
+            tx.execute(
+                "DELETE FROM comc_sync_market_filter_checkpoint
+                 WHERE buy_now = ?1 AND EXISTS (SELECT 1 FROM comc_sync_market_seen)",
+                [buy_now],
+            )?;
+            tx.execute(
+                "INSERT INTO comc_sync_market_filter_checkpoint(buy_now, source_url)
+                 SELECT ?1, source_url FROM comc_sync_market_seen
+                 WHERE page = (SELECT min(page) FROM comc_sync_market_seen)",
+                [buy_now],
             )?;
         }
         tx.execute(
             "UPDATE comc_sync_run SET phase = ?1, market_pages = ?2, market_gap = ?3,
                  market_baseline = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-            params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline == 0],
+            params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline_created],
         )?;
         tx.commit()?;
         Ok(())
@@ -367,31 +510,28 @@ impl ComcSync<'_> {
         Ok(())
     }
 
-    pub fn save_sales(
-        &self,
-        id: &str,
-        head: Option<String>,
-        unchanged: bool,
-        no_sales: bool,
-        added: usize,
-    ) -> Result<(), InventoryError> {
+    pub fn save_sales(&self, id: &str, check: SalesCheck) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        if let Some(head) = head.filter(|value| value.len() <= 64 * 1024) {
-            tx.execute(
-                "INSERT INTO comc_sync_sales_head(catalog_id, head) VALUES (?1, ?2)
-                 ON CONFLICT(catalog_id) DO UPDATE SET head = excluded.head",
-                params![id, head],
-            )?;
-        } else {
-            tx.execute(
-                "DELETE FROM comc_sync_sales_head WHERE catalog_id = ?1",
-                [id],
-            )?;
+        // A bounded read saves observed rows but leaves the verified history
+        // checkpoint in place when overlap could not be established.
+        if !check.limited {
+            if let Some(head) = check.head.filter(|value| value.len() <= 64 * 1024) {
+                tx.execute(
+                    "INSERT INTO comc_sync_sales_head(catalog_id, head) VALUES (?1, ?2)
+                     ON CONFLICT(catalog_id) DO UPDATE SET head = excluded.head",
+                    params![id, head],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM comc_sync_sales_head WHERE catalog_id = ?1",
+                    [id],
+                )?;
+            }
         }
         tx.execute(
             "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, unchanged = ?2, sales_added = ?3, no_sales = ?4
-             WHERE catalog_id = ?1", params![id, unchanged, added, no_sales],
+             WHERE catalog_id = ?1", params![id, check.unchanged, check.added, check.no_sales],
         )?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",

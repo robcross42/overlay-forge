@@ -8,6 +8,8 @@ mod comc;
 mod comc_trace;
 #[cfg(target_os = "linux")]
 pub use comc::ComcPageError;
+#[cfg(target_os = "linux")]
+pub(crate) use comc_trace::ScanStepTrace;
 
 #[derive(Clone, Copy)]
 pub enum WindowKind {
@@ -62,6 +64,8 @@ pub struct WindowManager {
     comc_watch_pending: comc::PendingPage,
     #[cfg(target_os = "linux")]
     comc_sign_in: comc::ComcSignInState,
+    #[cfg(target_os = "linux")]
+    comc_session: Mutex<u64>,
 }
 impl WindowManager {
     pub fn preload(&self, app: &AppHandle) -> Result<(), String> {

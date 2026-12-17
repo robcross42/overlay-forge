@@ -14,10 +14,12 @@ export function readAllRecentSales(
   initial: Document,
   sourceUrl: string,
   checkpoint?: { previousHead: string | null; savedRows: SaleRow[] } | null,
+  maxPages?: number,
 ): Promise<{
   sales: SaleRow[];
   pages: number;
   head?: string;
   unchanged?: boolean;
   incremental?: boolean;
+  limited?: boolean;
 }>;

@@ -18,7 +18,101 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
-## Unreleased
+## 1.13.9 - 2026-12-17
+
+### 2026-12-17
+
+#### Added
+
+- 01:16:11 EST - Add a Market only COMC sync that skips inventory refresh and owned-only sales checks (#126).
+
+## 1.13.8 - 2026-12-17
+
+### 2026-12-17
+
+#### Fixed
+
+- 01:02:46 EST - Show the COMC verification window without blocking the Ubuntu WebView callback (#87).
+
+## 1.13.7 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:29:57 EST - Discover Buy Now hockey listings in COMC Text view from page one while retaining sales checks for owned cards (#120).
+
+## 1.13.6 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:09:27 EST - Shorten the pause after each successful COMC sync step from 1.5 seconds to 0.5 seconds (#122).
+
+## 1.13.5 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 00:02:06 EST - Skip image loads during COMC scans and read later Recently Added pages in Text view (#120).
+
+## 1.13.3 - 2026-12-16
+
+### 2026-12-16
+
+#### Changed
+
+- 21:04:07 EST - Finish COMC Recently Added after finding at least 95% of the previous checkpoint and save the current first page (#112).
+
+## 1.13.1 - 2026-12-16
+
+### 2026-12-16
+
+#### Fixed
+
+- 16:55:31 EST - Read COMC listings with graded aftermarket autograph URLs and keep their catalogue IDs and condition links (#114).
+
+## 1.13.0 - 2026-12-16
+
+### 2026-12-16
+
+#### Changed
+
+- 00:04:03 EST - Limit the regular COMC sales check to owned cards and new Recently Added discoveries. Offer a separate full catalogue scan and preserve the scope of paused runs (#112).
+
+## 1.12.3 - 2026-12-15
+
+### 2026-12-15
+
+#### Fixed
+
+- 18:54:24 EST - Continue the Recently Added sync through pages containing only recognized COMC eBay auction tiles. Preserve the listing checkpoint until coverage is verified (#110).
+
+## 1.12.2 - 2026-12-15
+
+### 2026-12-15
+
+#### Fixed
+
+- 02:50:21 EST - Allow the browser-local COMC verification frame during confirmed challenges and show the challenge during interactive scans. Retain the original HTTP status on failures, and reset the private COMC session without losing saved scan progress. Log access failures and verification outcomes in the desktop journal (#87).
+
+## 1.11.8 - 2026-12-14
+
+### 2026-12-14
+
+#### Changed
+
+- 01:01:45 EST - Limit unified COMC sync to five Recent Sales pages per card while preserving saved history and existing checkpoints (#105).
+
+## 1.11.7 - 2026-12-14
+
+### 2026-12-14
+
+#### Added
+
+- 00:26:42 EST - Add opt-in COMC sync diagnostics for timestamped HTTP requests and statuses, scan decisions, SQLite timing, and pacing (#103).
 
 ## 1.11.6 - 2026-12-13
 

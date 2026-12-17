@@ -6,7 +6,7 @@ function comcSalesUrl(url) {
   if (url.origin !== origin || url.username || url.password) return null;
   if (catalogPath.test(url.pathname)) return origin + url.pathname;
   const graded =
-    /^(.*)\/(?:Graded|Ungraded|AftermarketAuto)\/[^/]+\/[^/]+$/.exec(
+    /^(.*)\/(?:Graded|Ungraded|AftermarketAuto|AfterAutoGraded)\/[^/]+\/[^/]+$/.exec(
       url.pathname,
     );
   return graded && catalogPath.test(graded[1]) ? origin + url.pathname : null;
@@ -14,68 +14,99 @@ function comcSalesUrl(url) {
 
 const comcRecentlyAddedHockey = origin + "/Cards/Hockey,sr";
 
-function readRecentlyAddedMarket(page) {
-  const sort = page.querySelector(
-    "#ctl00_ContentPlaceHolder1_ddSort",
+function marketText(node) {
+  return (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function detailsMarketRow(row) {
+  const link = row.querySelector(".carddata .title a[href]");
+  const price = row.querySelector(".carddata .listprice");
+  const title = marketText(link);
+  const description = marketText(row.querySelector(".carddata .description"));
+  const copies = /^(\d{1,3}(?:,\d{3})+|\d+)\s+from\b/i.exec(
+    marketText(price?.querySelector(".qty")),
   );
+  const auction =
+    row.matches(".auctionItem, .auction") ||
+    Boolean(row.querySelector(".auctionItem, .auctionprice, .currentBid")) ||
+    /\b(?:current bid|starting bid|place bid|bid now)\b/i.test(marketText(price));
+  return {
+    link,
+    title: title && description ? title + " · " + description : title,
+    price,
+    copies: copies?.[1],
+    format: auction ? "auction" : "fixedPrice",
+  };
+}
+
+function textMarketRow(row, buyNow) {
+  const [set, number, description, , price, , quantity] = row.cells;
+  const link = number?.querySelector("a[href]") ??
+    row.querySelector('a[href^="/Promotions/eBay_Auction"]');
+  const title = marketText(description);
+  const cardNumber = marketText(link);
+  const copies = /^(\d{1,3}(?:,\d{3})+|\d+)$/.exec(marketText(quantity));
+  return {
+    link,
+    title: title && cardNumber ? title + " · " + marketText(set) + " #" + cardNumber : "",
+    price,
+    copies: copies?.[1],
+    // Buy Now prices and bids have the same markup in the unfiltered Text table.
+    format: buyNow ? "fixedPrice" : "unknown",
+  };
+}
+
+function readRecentlyAddedMarket(page, allowPromotionOnly = false, textView = false, buyNow = false) {
+  const sort = page.querySelector("#ctl00_ContentPlaceHolder1_ddSort");
   if (sort?.value !== "r")
     throw new Error("COMC did not show Recently Added hockey cards.");
 
-  const results = page.querySelectorAll(
-    ".results .cardinfo.searchresult",
-  );
+  const results = textView
+    ? [...page.querySelectorAll("#ctl00_ContentPlaceHolder1_gvViewAsText tr")]
+        .filter(row => row.cells[0]?.tagName === "TD")
+    : page.querySelectorAll(".results .cardinfo.searchresult");
   if (!results.length || results.length > 500) {
     throw new Error("COMC did not return a readable hockey result page.");
   }
-  const text = (node) =>
-    (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const readRow = textView ? textMarketRow : detailsMarketRow;
   const cards = [];
   const seen = new Set();
   for (const result of results) {
-    const link = result.querySelector(
-      ".carddata .title a[href]",
-    );
+    const { link, title, price, copies, format } = readRow(result, buyNow);
     const href = link?.getAttribute("href");
     const url = href ? new URL(href, comcRecentlyAddedHockey) : null;
     // COMC inserts same-origin promotion tiles into the normal result grid.
-    if (url?.origin === "https://www.comc.com" &&
+    if (url?.origin === origin &&
       (url.pathname === "/Promotions/eBay_Auction" ||
         url.pathname.startsWith("/Promotions/eBay_Auction/"))) {
       continue;
     }
     const sourceUrl = url ? comcSalesUrl(url) : null;
-    const title = text(link);
     if (!sourceUrl || !title)
       throw new Error("COMC changed the market card layout.");
     if (seen.has(sourceUrl)) continue;
     seen.add(sourceUrl);
-    const description = text(result.querySelector(".carddata .description"));
-    const price = result.querySelector(".carddata .listprice");
-    const priceLabel = text(price?.querySelector('a[title="View Sales Data"]'));
-    const amount = /^\$(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/.exec(priceLabel);
-    if (/(?:\bCAD\b|\bEUR\b|C\$|€)/.test(text(price))) {
+    if (/(?:\bCAD\b|\bEUR\b|C\$|€)/.test(marketText(price))) {
       throw new Error("Switch COMC pricing to USD before refreshing.");
     }
-    const copies = /^(\d{1,3}(?:,\d{3})+|\d+)\s+from\b/i.exec(
-      text(price?.querySelector(".qty")),
-    );
-    const auction =
-      result.matches(".auctionItem, .auction") ||
-      Boolean(
-        result.querySelector(".auctionItem, .auctionprice, .currentBid"),
-      ) ||
-      /\b(?:current bid|starting bid|place bid|bid now)\b/i.test(text(price));
+    const priceLabel = marketText(price?.querySelector('a[title="View Sales Data"]'));
+    const amount = format === "unknown"
+      ? null
+      : /^\$(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/.exec(priceLabel);
     cards.push({
-      title: description ? title + " · " + description : title,
+      title,
       sourceUrl,
-      copiesForSale: copies ? Number(copies[1].replace(/,/g, "")) : null,
+      copiesForSale: copies ? Number(copies.replace(/,/g, "")) : null,
       askingCents: amount
         ? Number(amount[1].replace(/,/g, "")) * 100 + Number(amount[2])
         : null,
-      format: auction ? "auction" : amount ? "fixedPrice" : "unknown",
+      format: format === "fixedPrice" && !amount ? "unknown" : format,
     });
   }
-  if (!cards.length) throw new Error("COMC did not return any hockey cards.");
+  if (!cards.length) {
+    if (allowPromotionOnly) return null;
+    throw new Error("COMC did not return any hockey cards.");
+  }
   return { capturedAt: new Date().toISOString(), cards };
 }
 
@@ -111,15 +142,19 @@ function readRecentlyAddedWatch(page, url, pageNumber) {
   }
 }
 
-function readRecentlyAddedSync(page, url, number) {
-  const path = "/Cards/Hockey,sr";
-  const expected = path + (number === 1 ? "" : ",p" + number);
+function readRecentlyAddedSync(page, url, number, buyNow) {
+  const textView = buyNow || number > 1;
+  const path = "/Cards/Hockey,sr," + (buyNow ? "vText,fb" : textView ? "vText" : "vDetails");
+  const expected = path + (number > 1 ? ",p" + number : "");
   if (url.origin !== origin || url.pathname !== expected || url.search) {
     return { error: "COMC did not return the requested Recently Added page." };
   }
   if (!isComcSignedIn(page, url)) return { needsSignIn: true };
+  if (buyNow && !page.querySelector("#ctl00_ContentPlaceHolder1_rbListingFormat_1")?.checked) {
+    return { error: "COMC did not show Buy Now listings." };
+  }
   try {
-    const market = readRecentlyAddedMarket(page);
+    const market = readRecentlyAddedMarket(page, true, textView, buyNow);
     const pages = [...page.querySelectorAll("a[href]")].flatMap(link => {
       if (link.origin !== origin || link.search || link.hash ||
           !link.pathname.startsWith(path + ",p")) return [];

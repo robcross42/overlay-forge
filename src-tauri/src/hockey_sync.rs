@@ -1,7 +1,7 @@
 use crate::profiles::ProfileService;
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    sync::{ComcSync, SyncProgress},
+    sync::{ComcSync, SalesScope, SyncProgress},
 };
 use tauri::{Manager, WebviewWindow};
 
@@ -18,14 +18,15 @@ pub async fn hockey_sync_step(
     window: WebviewWindow,
     session_id: String,
     start: bool,
+    sales_scope: Option<SalesScope>,
 ) -> Result<SyncProgress, String> {
-    sync(window, session_id, Some(start)).await
+    sync(window, session_id, Some((start, sales_scope.unwrap_or_default()))).await
 }
 
 async fn sync(
     window: WebviewWindow,
     session_id: String,
-    step: Option<bool>,
+    step: Option<(bool, SalesScope)>,
 ) -> Result<SyncProgress, String> {
     if window.label() != "main" {
         return Err("COMC sync is available in the main app only.".into());
@@ -38,8 +39,8 @@ async fn sync(
             .try_state::<CatalogIndex>()
             .ok_or("The COMC sales database is unavailable.")?;
         let sync = ComcSync(&catalog);
-        if let Some(start) = step {
-            return run_step(&app, &session_id, &sync, start);
+        if let Some((start, scope)) = step {
+            return run_step(&app, &session_id, &sync, start, scope);
         }
         sync.initialize().map_err(storage_error)?;
         sync.progress().map_err(storage_error)
@@ -62,14 +63,22 @@ fn run_step(
     session: &str,
     sync: &ComcSync<'_>,
     start: bool,
+    scope: SalesScope,
 ) -> Result<SyncProgress, String> {
-    use crate::{hockey_inventory::InventoryRefresh, windows::ComcPageError};
+    use crate::{
+        hockey_inventory::InventoryRefresh,
+        windows::{ComcPageError, ScanStepTrace},
+    };
     use hockey_comc_inventory::{
         market::MarketStore,
         sales::{SalesHistory, SalesObservation},
-        sync::SyncStep,
+        sync::{SalesCheck, SyncStep},
     };
-    use std::{sync::Mutex, thread, time::Duration};
+    use std::{
+        sync::Mutex,
+        thread,
+        time::{Duration, Instant},
+    };
 
     static STEP: Mutex<()> = Mutex::new(());
     let _step = STEP
@@ -88,73 +97,148 @@ fn run_step(
         ComcPageError::Unavailable(message) => message,
     };
 
+    let prepared = Instant::now();
     sync.initialize().map_err(storage_error)?;
     if start {
-        sync.start_or_resume().map_err(storage_error)?;
+        sync.start_or_resume(scope).map_err(storage_error)?;
     }
     let work = sync.next().map_err(storage_error)?;
-    if matches!(work, SyncStep::Finished) {
-        return sync.progress().map_err(storage_error);
-    }
-    let browser = state.windows.open_comc_watch(app)?;
-    match work {
-        SyncStep::Inventory => {
-            let capture = browser.read_inventory(true).map_err(page_error)?;
-            let _profile = authorize()?;
-            let items = capture.owned_cards().map_err(storage_error)?;
-            inventory
-                .store
-                .save_complete_capture(capture)
-                .map_err(storage_error)?;
-            sync.save_inventory(&items).map_err(storage_error)?;
-        }
-        SyncStep::Market(number) => {
-            let page = browser.read_recently_added(number).map_err(page_error)?;
-            let _profile = authorize()?;
-            if number == 1 {
-                if let Some(market) = app.try_state::<MarketStore>() {
-                    market
-                        .save_recently_added(page.market.clone())
+    let phase = match &work {
+        SyncStep::Inventory => "inventory",
+        SyncStep::Market { .. } => "recently_added",
+        SyncStep::MatchOwned(_) => "match_owned",
+        SyncStep::Sales { .. } => "recent_sales",
+        SyncStep::Finished => "finished",
+    };
+    let trace = ScanStepTrace::begin(phase, || {
+        sync.progress().ok().map(|status| status.started_at)
+    });
+    trace.log(format_args!(
+        "queue_step_selected elapsed_ms={} start_or_resume={start}",
+        prepared.elapsed().as_millis()
+    ));
+
+    let result = (|| {
+        if !matches!(work, SyncStep::Finished) {
+            let browser = state.windows.open_comc_watch(app)?.with_scan_trace(&trace);
+            match work {
+                SyncStep::Inventory => {
+                    let capture = browser.read_inventory(true).map_err(page_error)?;
+                    let _profile = authorize()?;
+                    let items = capture.owned_cards().map_err(storage_error)?;
+                    trace.log(format_args!("storage_started owned={}", items.len()));
+                    inventory
+                        .store
+                        .save_complete_capture(capture)
+                        .map_err(storage_error)?;
+                    sync.save_inventory(&items).map_err(storage_error)?;
+                }
+                SyncStep::Market { page: number, filter } => {
+                    trace.log(format_args!("listing_page page={number}"));
+                    let page = browser.read_recently_added(number, filter).map_err(page_error)?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!(
+                        "storage_started page={number} rows={} next={}",
+                        page.market.as_ref().map_or(0, |market| market.card_count()),
+                        page.next
+                    ));
+                    if number == 1 {
+                        if let (Some(market), Some(capture)) =
+                            (app.try_state::<MarketStore>(), page.market.as_ref())
+                        {
+                            market
+                                .save_recently_added(capture.clone())
+                                .map_err(storage_error)?;
+                        }
+                    }
+                    sync.save_market_page(number, page.market, page.next)
                         .map_err(storage_error)?;
                 }
+                SyncStep::MatchOwned(item) => {
+                    let source = browser
+                        .resolve_owned_card(&item)
+                        .map_err(|error| format!("Owned item {item}: {}", page_error(error)))?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!("storage_started matched={}", source.is_some()));
+                    sync.save_match(&item, source.as_deref())
+                        .map_err(storage_error)?;
+                }
+                SyncStep::Sales { id, url, head } => {
+                    trace.log(format_args!("sales_checkpoint_started"));
+                    let checkpoint = sales.sync_checkpoint(&url, head).map_err(storage_error)?;
+                    trace.log(format_args!(
+                        "sales_checkpoint_ready previous_page={} saved_overlap_rows={}",
+                        checkpoint.has_previous_page(),
+                        checkpoint.overlap_row_count()
+                    ));
+                    let data = browser
+                        .refresh_recent_sales(&url, Some(checkpoint))
+                        .map_err(|error| {
+                            format!("COMC catalogue ID {id}: {}", page_error(error))
+                        })?;
+                    let _profile = authorize()?;
+                    let no_sales = data.sales.is_empty()
+                        && !data.unchanged
+                        && !data.incremental
+                        && !data.limited;
+                    let decision = if data.unchanged {
+                        "first_page_unchanged"
+                    } else if data.incremental {
+                        "verified_overlap"
+                    } else if data.limited {
+                        "page_limit"
+                    } else if no_sales {
+                        "no_sales"
+                    } else {
+                        "full_read"
+                    };
+                    trace.log(format_args!(
+                        "storage_started decision={decision} pages={} rows={}",
+                        data.pages,
+                        data.sales.len()
+                    ));
+                    let added = if data.sales.is_empty() {
+                        0
+                    } else {
+                        sales
+                            .save(SalesObservation {
+                                source_url: url,
+                                sales: data.sales,
+                            })
+                            .map_err(storage_error)?
+                            .added
+                    };
+                    let unchanged = data.unchanged || (data.incremental && added == 0);
+                    sync.save_sales(
+                        &id,
+                        SalesCheck {
+                            head: data.head,
+                            unchanged,
+                            no_sales,
+                            added,
+                            limited: data.limited,
+                        },
+                    )
+                    .map_err(storage_error)?;
+                }
+                SyncStep::Finished => {}
             }
-            sync.save_market_page(number, page.market, page.next)
-                .map_err(storage_error)?;
+            trace.log(format_args!("storage_committed"));
+            const PACE: Duration = Duration::from_millis(500);
+            trace.log(format_args!("pacing_started wait_ms={}", PACE.as_millis()));
+            thread::sleep(PACE);
         }
-        SyncStep::MatchOwned(item) => {
-            let source = browser
-                .resolve_owned_card(&item)
-                .map_err(|error| format!("Owned item {item}: {}", page_error(error)))?;
-            let _profile = authorize()?;
-            sync.save_match(&item, source.as_deref())
-                .map_err(storage_error)?;
-        }
-        SyncStep::Sales { id, url, head } => {
-            let checkpoint = sales.sync_checkpoint(&url, head).map_err(storage_error)?;
-            let data = browser
-                .refresh_recent_sales(&url, Some(checkpoint))
-                .map_err(|error| format!("COMC catalogue ID {id}: {}", page_error(error)))?;
-            let _profile = authorize()?;
-            let no_sales = data.sales.is_empty() && !data.unchanged && !data.incremental;
-            let added = if data.sales.is_empty() {
-                0
-            } else {
-                sales
-                    .save(SalesObservation {
-                        source_url: url,
-                        sales: data.sales,
-                    })
-                    .map_err(storage_error)?
-                    .added
-            };
-            let unchanged = data.unchanged || (data.incremental && added == 0);
-            sync.save_sales(&id, data.head, unchanged, no_sales, added)
-                .map_err(storage_error)?;
-        }
-        SyncStep::Finished => {}
+        sync.progress().map_err(storage_error)
+    })();
+    match &result {
+        Ok(status) => trace.log(format_args!(
+            "step_finished next_phase={:?} listing_pages={} listing_baseline={} listing_gap={} sales_checked={} sales_pending={} sales_added={}",
+            status.phase, status.market_pages, status.market_baseline, status.market_gap,
+            status.sales_checked, status.sales_pending, status.sales_added,
+        )),
+        Err(_) => trace.log(format_args!("step_interrupted checkpoint_retained=true")),
     }
-    thread::sleep(Duration::from_millis(1500));
-    sync.progress().map_err(storage_error)
+    result
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -163,6 +247,7 @@ fn run_step(
     _session: &str,
     _sync: &ComcSync<'_>,
     _start: bool,
+    _scope: SalesScope,
 ) -> Result<SyncProgress, String> {
     Err("Manual COMC sync is available on Ubuntu desktop.".into())
 }

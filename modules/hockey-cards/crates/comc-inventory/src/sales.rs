@@ -55,7 +55,11 @@ impl CardReference {
         let segments: Vec<_> = path.collect();
         let id = match segments.as_slice() {
             [_, _, _, _, id] => *id,
-            [_, _, _, _, id, "Graded" | "Ungraded" | "AftermarketAuto", company, grade]
+            [
+                _, _, _, _, id,
+                "Graded" | "Ungraded" | "AftermarketAuto" | "AfterAutoGraded",
+                company, grade,
+            ]
                 if !company.is_empty() && !grade.is_empty() =>
             {
                 *id
@@ -138,6 +142,16 @@ impl SaleRow {
 pub struct SalesReadCheckpoint {
     previous_head: Option<String>,
     saved_rows: Vec<SaleRow>,
+}
+
+impl SalesReadCheckpoint {
+    pub fn has_previous_page(&self) -> bool {
+        self.previous_head.is_some()
+    }
+
+    pub fn overlap_row_count(&self) -> usize {
+        self.saved_rows.len()
+    }
 }
 
 #[derive(Deserialize)]

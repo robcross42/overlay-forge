@@ -1,4 +1,4 @@
-const cardPath = /^\/Cards\/Hockey\/(?:[^/]+\/){4}\d{1,32}(?:\/(?:Graded|Ungraded|AftermarketAuto)\/[^/]+\/[^/]+)?$/;
+const cardPath = /^\/Cards\/Hockey\/(?:[^/]+\/){4}\d{1,32}(?:\/(?:Graded|Ungraded|AftermarketAuto|AfterAutoGraded)\/[^/]+\/[^/]+)?$/;
 const forge = "http://127.0.0.1:3000";
 const forgePermission = { origins: ["http://127.0.0.1/*"] };
 let reading = false;

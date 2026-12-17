@@ -136,6 +136,10 @@ impl MarketSnapshot {
 }
 
 impl MarketView {
+    pub fn card_count(&self) -> usize {
+        self.cards.len()
+    }
+
     pub(crate) fn validate(&self) -> Result<(), InventoryError> {
         if self.captured_at.is_empty()
             || self.captured_at.len() > 35
