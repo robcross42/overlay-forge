@@ -3,7 +3,7 @@ use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
     sales::CardReference, InventoryError,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
 
 // Existing runs saved phase 2 before inventory captures included catalogue links.
@@ -123,6 +123,8 @@ impl ComcSync<'_> {
             [],
         )? != 0
         {
+            // Recover the newest first page from runs that previously kept an older checkpoint.
+            Self::save_latest_market_checkpoint(&tx)?;
             tx.execute_batch(
                 "DELETE FROM comc_sync_market_seen; DELETE FROM comc_sync_sales_queue;",
             )?;
@@ -311,6 +313,7 @@ impl ComcSync<'_> {
         next: bool,
     ) -> Result<(), InventoryError> {
         const PAGE_LIMIT: u16 = 100;
+        const CHECKPOINT_OVERLAP_PERCENT: usize = 95;
         market.validate()?;
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
@@ -337,16 +340,13 @@ impl ComcSync<'_> {
             "SELECT count(*) FROM comc_sync_market_seen JOIN comc_sync_market_checkpoint USING(source_url)",
             [], |row| row.get(0),
         )?;
-        let checkpoint_reached = baseline != 0 && overlap == baseline;
+        let required_overlap = (baseline * CHECKPOINT_OVERLAP_PERCENT).div_ceil(100);
+        let checkpoint_reached = baseline != 0 && overlap >= required_overlap;
         let gap =
             baseline != 0 && !checkpoint_reached && (!next || !new_on_page || number >= PAGE_LIMIT);
         let done = baseline == 0 || checkpoint_reached || gap;
-        if done && !gap {
-            tx.execute_batch(
-                "DELETE FROM comc_sync_market_checkpoint;
-                 INSERT INTO comc_sync_market_checkpoint(source_url)
-                     SELECT source_url FROM comc_sync_market_seen WHERE page = 1;",
-            )?;
+        if done {
+            Self::save_latest_market_checkpoint(&tx)?;
         }
         tx.execute(
             "UPDATE comc_sync_run SET phase = ?1, market_pages = ?2, market_gap = ?3,
@@ -354,6 +354,17 @@ impl ComcSync<'_> {
             params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline == 0],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn save_latest_market_checkpoint(tx: &Transaction<'_>) -> Result<(), InventoryError> {
+        tx.execute_batch(
+            "DELETE FROM comc_sync_market_checkpoint
+                 WHERE EXISTS (SELECT 1 FROM comc_sync_market_seen);
+             INSERT INTO comc_sync_market_checkpoint(source_url)
+                 SELECT source_url FROM comc_sync_market_seen
+                 WHERE page = (SELECT min(page) FROM comc_sync_market_seen);",
+        )?;
         Ok(())
     }
 
