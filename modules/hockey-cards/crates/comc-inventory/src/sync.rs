@@ -36,6 +36,30 @@ pub enum MarketFilter {
     BuyNow,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum MarketStopReason {
+    BaselineCreated = 1,
+    CheckpointReached = 2,
+    EndOfResults = 3,
+    RepeatedPage = 4,
+    PageLimit = 5,
+}
+
+impl MarketStopReason {
+    fn from_saved(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::BaselineCreated),
+            2 => Some(Self::CheckpointReached),
+            3 => Some(Self::EndOfResults),
+            4 => Some(Self::RepeatedPage),
+            5 => Some(Self::PageLimit),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
@@ -47,6 +71,9 @@ pub struct SyncProgress {
     pub market_pages: u16,
     pub market_gap: bool,
     pub market_baseline: bool,
+    pub market_stop_reason: Option<MarketStopReason>,
+    pub market_matched_listings: Option<usize>,
+    pub market_checkpoint_listings: Option<usize>,
     pub sales_pending: usize,
     pub sales_checked: usize,
     pub sales_unchanged: usize,
@@ -103,6 +130,12 @@ impl ComcSync<'_> {
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
              INSERT OR IGNORE INTO comc_sync_run(id) VALUES (1);
+             CREATE TABLE IF NOT EXISTS comc_sync_market_progress (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                stop_reason INTEGER,
+                matched_listings INTEGER NOT NULL,
+                checkpoint_listings INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS comc_sync_owned (
                 id_card INTEGER PRIMARY KEY AUTOINCREMENT,
                 item_id TEXT NOT NULL UNIQUE,
@@ -215,7 +248,9 @@ impl ComcSync<'_> {
         )? != 0
         {
             tx.execute_batch(
-                "DELETE FROM comc_sync_market_seen; DELETE FROM comc_sync_sales_queue;",
+                "DELETE FROM comc_sync_market_seen;
+                 DELETE FROM comc_sync_sales_queue;
+                 DELETE FROM comc_sync_market_progress;",
             )?;
         }
         tx.commit()?;
@@ -225,8 +260,9 @@ impl ComcSync<'_> {
     pub fn progress(&self) -> Result<SyncProgress, InventoryError> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
-            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only
-             FROM comc_sync_run WHERE id = 1",
+            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only,
+                    stop_reason, matched_listings, checkpoint_listings
+             FROM comc_sync_run LEFT JOIN comc_sync_market_progress USING(id) WHERE id = 1",
             [],
             |row| {
                 let phase = row.get::<_, u8>(0)?;
@@ -249,6 +285,9 @@ impl ComcSync<'_> {
                     market_pages: row.get(2)?,
                     market_gap: row.get(3)?,
                     market_baseline: row.get(4)?,
+                    market_stop_reason: row.get::<_, Option<u8>>(10)?.and_then(MarketStopReason::from_saved),
+                    market_matched_listings: row.get(11)?,
+                    market_checkpoint_listings: row.get(12)?,
                     started_at: row.get(5)?,
                     updated_at: row.get(6)?,
                     refresh_owned_links: phase == LEGACY_MATCH_PHASE,
@@ -474,10 +513,21 @@ impl ComcSync<'_> {
         let required_overlap = (baseline * CHECKPOINT_OVERLAP_PERCENT).div_ceil(100);
         let checkpoint_reached = baseline != 0 && overlap >= required_overlap;
         let baseline_created = baseline == 0 && has_cards;
-        let gap = !baseline_created
-            && !checkpoint_reached
-            && (!next || (has_cards && !new_on_page) || number >= PAGE_LIMIT);
-        let done = baseline_created || checkpoint_reached || gap;
+        let reason = if baseline_created {
+            Some(MarketStopReason::BaselineCreated)
+        } else if checkpoint_reached {
+            Some(MarketStopReason::CheckpointReached)
+        } else if !next {
+            Some(MarketStopReason::EndOfResults)
+        } else if has_cards && !new_on_page {
+            Some(MarketStopReason::RepeatedPage)
+        } else if number >= PAGE_LIMIT {
+            Some(MarketStopReason::PageLimit)
+        } else {
+            None
+        };
+        let done = reason.is_some();
+        let gap = done && !baseline_created && !checkpoint_reached;
         if done && (!gap || buy_now) {
             tx.execute(
                 "DELETE FROM comc_sync_market_filter_checkpoint
@@ -495,6 +545,14 @@ impl ComcSync<'_> {
             "UPDATE comc_sync_run SET phase = ?1, market_pages = ?2, market_gap = ?3,
                  market_baseline = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
             params![if done { MATCH_PHASE } else { 1 }, number, gap, baseline_created],
+        )?;
+        tx.execute(
+            "INSERT INTO comc_sync_market_progress(id, stop_reason, matched_listings, checkpoint_listings)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET stop_reason = excluded.stop_reason,
+                 matched_listings = excluded.matched_listings,
+                 checkpoint_listings = excluded.checkpoint_listings",
+            params![reason.map(|value| value as u8), overlap, baseline],
         )?;
         tx.commit()?;
         Ok(())

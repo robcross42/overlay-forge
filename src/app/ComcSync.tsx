@@ -5,6 +5,7 @@ type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
 
 type SalesScope = "regular" | "marketOnly" | "fullCatalogue";
 
+type MarketStopReason = "baselineCreated" | "checkpointReached" | "endOfResults" | "repeatedPage" | "pageLimit";
 type SyncProgress = {
   phase: Phase;
   salesScope: SalesScope;
@@ -14,6 +15,9 @@ type SyncProgress = {
   marketPages: number;
   marketGap: boolean;
   marketBaseline: boolean;
+  marketStopReason?: MarketStopReason | null;
+  marketMatchedListings?: number | null;
+  marketCheckpointListings?: number | null;
   salesPending: number;
   salesChecked: number;
   salesUnchanged: number;
@@ -29,6 +33,14 @@ const labels: Record<Phase, string> = {
   matchOwned: "Matching owned copies to the COMC catalogue",
   sales: "Checking Recent Sales",
   finished: "Sync finished",
+};
+
+const marketStopLabels: Record<MarketStopReason, string> = {
+  baselineCreated: "This run established the Recently Added baseline.",
+  checkpointReached: "Recently Added reached the previous checkpoint.",
+  endOfResults: "Recently Added reached the end of the results.",
+  repeatedPage: "Recently Added returned listings already read in this run.",
+  pageLimit: "Recently Added reached the page limit.",
 };
 
 function errorMessage(cause: unknown) {
@@ -97,7 +109,7 @@ export function ComcSync({ sessionId, onProgress }: {
       <p>{progress.phase === "finished" && incomplete ? "Sync finished with gaps" : phaseLabel}.
         {progress.phase !== "finished" && !running ? " Progress saved." : ""}</p>
       <p>{progress.salesScope !== "marketOnly" && <>{progress.owned.toLocaleString()} owned copies · </>}
-        {progress.marketPages} listing pages · {
+        {progress.marketPages} Recently Added {progress.marketPages === 1 ? "page" : "pages"} read · {
         progress.salesChecked.toLocaleString()} sales checks · {progress.salesPending.toLocaleString()} pending</p>
       <p>{progress.salesUnchanged.toLocaleString()} unchanged · {progress.salesEmpty.toLocaleString()} with no sales · {progress.salesAdded.toLocaleString()} new sale rows</p>
       {progress.unmatched > 0 && <p>{progress.unmatched.toLocaleString()} owned copies awaiting a catalogue match.</p>}
@@ -106,8 +118,12 @@ export function ComcSync({ sessionId, onProgress }: {
         <p>{progress.unmatchedItems.join(", ")}</p>
       </details>}
       <p>Last saved progress {new Date(progress.updatedAt.replace(" ", "T") + "Z").toLocaleString()}.</p>
-      {progress.marketBaseline && <p>This run established the Recently Added baseline.</p>}
-      {progress.marketGap && <p>Could not reach the previous listing checkpoint. The previous verified checkpoint is still saved.</p>}
+      {progress.marketStopReason ? <p>{marketStopLabels[progress.marketStopReason]}
+        {progress.marketGap && (progress.marketCheckpointListings ?? 0) > 0 && " The previous checkpoint was not reached."}</p>
+        : progress.marketBaseline ? <p>{marketStopLabels.baselineCreated}</p>
+        : progress.marketGap && <p>Recently Added did not reach the previous checkpoint.</p>}
+      {progress.marketMatchedListings != null && (progress.marketCheckpointListings ?? 0) > 0 &&
+        <p>Matched {progress.marketMatchedListings} of {progress.marketCheckpointListings} listings from the previous checkpoint.</p>}
     </div>}
   </section>;
 }

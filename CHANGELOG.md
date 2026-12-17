@@ -18,6 +18,15 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.1 - 2026-12-17
+
+### 2026-12-17
+
+#### Fixed
+
+- 03:18:34 EST - Report Recently Added pages, checkpoint overlap, and why the listing pass ended (#119).
+- 03:18:34 EST - Keep saved sales totals current and label them as database-wide (#107).
+
 ## 1.14.0 - 2026-12-17
 
 ### 2026-12-17
