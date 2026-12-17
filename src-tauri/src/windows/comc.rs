@@ -313,13 +313,6 @@ impl WindowManager {
     }
 
     fn show_comc_verification(&self, app: &AppHandle) -> Result<(), String> {
-        if let Some(window) = app.get_webview_window(WindowKind::ComcWatch.label()) {
-            window.with_webview(|view| {
-                if let Some(settings) = view.inner().settings() {
-                    settings.set_auto_load_images(true);
-                }
-            }).map_err(|_| "Could not prepare the COMC verification window.")?;
-        }
         self.show(app, WindowKind::ComcWatch)?;
         eprintln!("comc-watch waiting for user verification");
         let _ = app.emit_to(WindowKind::Main.label(), WATCH_VERIFICATION_EVENT, true);
@@ -877,7 +870,12 @@ impl PendingPage {
         }
     }
 
-    fn show_verification(&self, app: &AppHandle, identity: &Arc<()>) {
+    fn show_verification(
+        &self,
+        app: &AppHandle,
+        identity: &Arc<()>,
+        webview: &webkit2gtk::WebView,
+    ) {
         let Ok(mut pending) = self.0.lock() else {
             return;
         };
@@ -898,6 +896,9 @@ impl PendingPage {
         let event = if background_verification {
             PageEvent::Verification
         } else {
+            if let Some(settings) = webview.settings() {
+                settings.set_auto_load_images(true);
+            }
             match app
                 .state::<crate::AppState>()
                 .windows
@@ -1027,7 +1028,10 @@ impl PendingPage {
                     .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
                 {
                     if interactive_read {
-                        pending_page.show_verification(&app, &identity);
+                        // Leave the WebView dispatcher before showing the window.
+                        glib::idle_add_local_once(move || {
+                            pending_page.show_verification(&app, &identity, &webview);
+                        });
                     } else {
                         let _ = send.try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
                             "COMC requires security verification. Use Connect COMC to complete it before trying again.",
