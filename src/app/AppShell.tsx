@@ -2,12 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { GoogleSession } from "./GoogleSession";
-import { useNavigationPreference } from "./useNavigationPreference";
 import { EmbeddedMedia } from "./EmbeddedMedia";
 import { EmbeddedHockeyInventory } from "./EmbeddedHockeyInventory";
 import { NativeComcWatch, type WatchStatus } from "./NativeComcWatch";
 import { OwnerViewToggle } from "./OwnerViewToggle";
-import { NavigationToggle } from "./NavigationToggle";
 import { ProjectsModule } from "../projects/ProjectsModule";
 import { ProjectsClient } from "../projects/client";
 
@@ -17,6 +15,20 @@ const adminPages = [
 ] as const;
 const userPages = ["Media", "Settings"] as const;
 export type AppPage = typeof adminPages[number];
+const pageLabels: Record<AppPage, string> = {
+  Home: "⌂",
+  Media: "▶",
+  "Local LLM Chat": "LLM",
+  Projects: "PRJ",
+  "Hockey Cards": "HC",
+  "ChatGPT Chat": "GPT",
+  GitHub: "GH",
+  Monitoring: "MON",
+  Account: "ACC",
+  "Activity & Approvals": "ACT",
+  Settings: "⚙",
+};
+
 interface Product { key: string; name: string; available: boolean }
 
 export function AppShell({
@@ -31,7 +43,6 @@ export function AppShell({
   onComcStatus?: (status: WatchStatus) => void;
   statusRevision?: number;
 }) {
-  const navigation = useNavigationPreference(session.sessionId, !quick);
   const [productRevision, setProductRevision] = useState(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [error, setError] = useState("");
@@ -50,6 +61,7 @@ export function AppShell({
     try { await invoke("launch_product", { productKey: product.key, sessionId: session.sessionId }); setError(""); }
     catch { setError(`Could not open ${product.name}.`); }
   }
+  const externalProducts = products.filter(product => product.key !== "media");
   const administrator = !!session.profile?.admin && !userView;
   const projects = useMemo(() => new ProjectsClient(session.sessionId), [session.sessionId]);
   function openQuickPrompt() {
@@ -65,30 +77,34 @@ export function AppShell({
   if (!quick && page === "Hockey Cards") {
     content = administrator && <EmbeddedHockeyInventory sessionId={session.sessionId} />;
   }
-  return <main className={quick ? "quick-shell" : `hub-shell${navigation.collapsed ? " navigation-collapsed" : ""}`}>
-    {!quick && <aside id="main-navigation" hidden={navigation.collapsed}>
+  return <main className={quick ? "quick-shell" : "hub-shell desktop-shell"}>
+    {!quick && <aside className="desktop-rail">
       <nav aria-label="Main navigation">
         {(administrator ? adminPages : userPages).map(item => <button key={item}
-          aria-current={page === item ? "page" : undefined} onClick={() => onPage(item)}>{item}</button>)}
-        <div className="module-navigation">{products.filter(product => product.key !== "media").map(product => <button key={product.key}
-          disabled={!product.available} onClick={() => void selectProduct(product)}>{product.name}</button>)}</div>
+          aria-label={item} title={item} aria-current={page === item ? "page" : undefined}
+          onClick={() => onPage(item)}>{pageLabels[item]}</button>)}
+        {externalProducts.length > 0 && <div className="module-navigation">
+          {externalProducts.map(product => <button key={product.key}
+            aria-label={product.name} title={product.name} disabled={!product.available}
+            onClick={() => void selectProduct(product)}>{product.name.slice(0, 3).toUpperCase()}</button>)}
+        </div>}
       </nav>
-      {session.profile?.admin && onSwitchView && <OwnerViewToggle userView={userView} onToggle={onSwitchView} />}
-      <button aria-label="Refresh modules" title="Refresh modules" onClick={() => setProductRevision(value => value + 1)}>↻</button>
-      {administrator && page === "Home" && <button onClick={openQuickPrompt}>Open quick prompt</button>}
-      <button onClick={() => setConfirmQuit(true)}>Quit</button>
+      <div className="desktop-rail-actions">
+        {session.profile?.admin && onSwitchView && <OwnerViewToggle compact userView={userView} onToggle={onSwitchView} />}
+        <button aria-label="Refresh modules" title="Refresh modules" onClick={() => setProductRevision(value => value + 1)}>↻</button>
+        {administrator && page === "Home" && <button aria-label="Open quick prompt" title="Open quick prompt" onClick={openQuickPrompt}>QP</button>}
+        <button aria-label="Quit" title="Quit" onClick={() => setConfirmQuit(true)}>⏻</button>
+      </div>
     </aside>}
-    {!quick && <NavigationToggle collapsed={navigation.collapsed} disabled={navigation.disabled}
-      controls="main-navigation" onToggle={() => void navigation.toggle()} />}
     <div className="workspace-scroll">
       <section className={`workspace${quick ? "" : page === "Media" ? " workspace-media" : page === "Hockey Cards" ? " workspace-hockey" : ""}`} aria-label={quick ? "Quick prompt" : page}>
-        {(quick || (administrator && page !== "Home")) && <div className="workspace-tools">
+        {(quick || (administrator && page !== "Home" && page !== "Hockey Cards")) && <div className="workspace-tools">
           {quick ? <>
             <button onClick={() => void invoke("show_main").catch(() => setError("Could not open the main app."))}>Open main app</button>
             <button onClick={() => void invoke("hide_quick_prompt").catch(() => setError("Could not hide the prompt."))}>Hide</button>
           </> : <button onClick={openQuickPrompt}>Open quick prompt</button>}
         </div>}
-        {(error || navigation.error) && <p className="error" role="alert">{error || navigation.error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         {!quick && administrator && <NativeComcWatch
           sessionId={session.sessionId} showControls={page === "Hockey Cards"}
           onStatus={onComcStatus} refreshRevision={statusRevision} />}

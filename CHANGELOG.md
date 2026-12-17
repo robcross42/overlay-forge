@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.10 - 2026-12-17
+
+### 2026-12-17
+
+#### Changed
+
+- 01:36:28 EST - Use a permanent compact desktop navigation rail and remove the quick-prompt button above Hockey Cards (#117).
+
 ## 1.13.9 - 2026-12-17
 
 ### 2026-12-17
