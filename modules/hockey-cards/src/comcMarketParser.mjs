@@ -39,7 +39,7 @@ function detailsMarketRow(row) {
   };
 }
 
-function textMarketRow(row) {
+function textMarketRow(row, buyNow) {
   const [set, number, description, , price, , quantity] = row.cells;
   const link = number?.querySelector("a[href]") ??
     row.querySelector('a[href^="/Promotions/eBay_Auction"]');
@@ -52,11 +52,11 @@ function textMarketRow(row) {
     price,
     copies: copies?.[1],
     // Buy Now prices and bids have the same markup in the unfiltered Text table.
-    format: "unknown",
+    format: buyNow ? "fixedPrice" : "unknown",
   };
 }
 
-function readRecentlyAddedMarket(page, allowPromotionOnly = false, textView = false) {
+function readRecentlyAddedMarket(page, allowPromotionOnly = false, textView = false, buyNow = false) {
   const sort = page.querySelector("#ctl00_ContentPlaceHolder1_ddSort");
   if (sort?.value !== "r")
     throw new Error("COMC did not show Recently Added hockey cards.");
@@ -72,7 +72,7 @@ function readRecentlyAddedMarket(page, allowPromotionOnly = false, textView = fa
   const cards = [];
   const seen = new Set();
   for (const result of results) {
-    const { link, title, price, copies, format } = readRow(result);
+    const { link, title, price, copies, format } = readRow(result, buyNow);
     const href = link?.getAttribute("href");
     const url = href ? new URL(href, comcRecentlyAddedHockey) : null;
     // COMC inserts same-origin promotion tiles into the normal result grid.
@@ -142,16 +142,19 @@ function readRecentlyAddedWatch(page, url, pageNumber) {
   }
 }
 
-function readRecentlyAddedSync(page, url, number) {
-  const textView = number > 1;
-  const path = textView ? "/Cards/Hockey,sr,vText" : "/Cards/Hockey,sr,vDetails";
-  const expected = path + (textView ? ",p" + number : "");
+function readRecentlyAddedSync(page, url, number, buyNow) {
+  const textView = buyNow || number > 1;
+  const path = "/Cards/Hockey,sr," + (buyNow ? "vText,fb" : textView ? "vText" : "vDetails");
+  const expected = path + (number > 1 ? ",p" + number : "");
   if (url.origin !== origin || url.pathname !== expected || url.search) {
     return { error: "COMC did not return the requested Recently Added page." };
   }
   if (!isComcSignedIn(page, url)) return { needsSignIn: true };
+  if (buyNow && !page.querySelector("#ctl00_ContentPlaceHolder1_rbListingFormat_1")?.checked) {
+    return { error: "COMC did not show Buy Now listings." };
+  }
   try {
-    const market = readRecentlyAddedMarket(page, false, textView);
+    const market = readRecentlyAddedMarket(page, false, textView, buyNow);
     const pages = [...page.querySelectorAll("a[href]")].flatMap(link => {
       if (link.origin !== origin || link.search || link.hash ||
           !link.pathname.startsWith(path + ",p")) return [];

@@ -3,7 +3,7 @@ use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
     sales::CardReference, InventoryError,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 // Existing runs saved phase 2 before inventory captures included catalogue links.
@@ -19,6 +19,12 @@ pub enum Phase {
     MatchOwned,
     Sales,
     Finished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketFilter {
+    AllListings,
+    BuyNow,
 }
 
 #[derive(Serialize)]
@@ -40,11 +46,13 @@ pub struct SyncProgress {
     pub updated_at: String,
     #[serde(skip)]
     refresh_owned_links: bool,
+    #[serde(skip)]
+    market_filter: MarketFilter,
 }
 
 pub enum SyncStep {
     Inventory,
-    Market(u16),
+    Market { page: u16, filter: MarketFilter },
     MatchOwned(String),
     Sales {
         id: String,
@@ -59,7 +67,9 @@ pub struct ComcSync<'a>(pub &'a CatalogIndex);
 impl ComcSync<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
         self.0.initialize()?;
-        self.0.connection()?.execute_batch(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS comc_sync_run (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 generation INTEGER NOT NULL DEFAULT 0,
@@ -68,6 +78,7 @@ impl ComcSync<'_> {
                 market_pages INTEGER NOT NULL DEFAULT 0,
                 market_gap INTEGER NOT NULL DEFAULT 0,
                 market_baseline INTEGER NOT NULL DEFAULT 0,
+                market_buy_now INTEGER NOT NULL DEFAULT 0 CHECK (market_buy_now IN (0, 1)),
                 started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
@@ -90,6 +101,11 @@ impl ComcSync<'_> {
              CREATE TABLE IF NOT EXISTS comc_sync_market_checkpoint (
                 source_url TEXT PRIMARY KEY
              );
+             CREATE TABLE IF NOT EXISTS comc_sync_market_filter_checkpoint (
+                buy_now INTEGER NOT NULL CHECK (buy_now IN (0, 1)),
+                source_url TEXT NOT NULL,
+                PRIMARY KEY (buy_now, source_url)
+             );
              CREATE TABLE IF NOT EXISTS comc_sync_market_seen (
                 source_url TEXT PRIMARY KEY,
                 page INTEGER NOT NULL
@@ -109,6 +125,21 @@ impl ComcSync<'_> {
              CREATE INDEX IF NOT EXISTS comc_sync_sales_pending
                  ON comc_sync_sales_queue(checked_at, catalog_id);",
         )?;
+        let has_market_filter: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'market_buy_now')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_market_filter {
+            // An unfinished run and its saved checkpoint still belong to the unfiltered search.
+            tx.execute_batch(
+                "ALTER TABLE comc_sync_run ADD COLUMN market_buy_now INTEGER NOT NULL DEFAULT 0
+                 CHECK (market_buy_now IN (0, 1));
+                 INSERT OR IGNORE INTO comc_sync_market_filter_checkpoint(buy_now, source_url)
+                     SELECT 0, source_url FROM comc_sync_market_checkpoint;",
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -117,7 +148,7 @@ impl ComcSync<'_> {
         let tx = db.transaction()?;
         if tx.execute(
             "UPDATE comc_sync_run SET generation = generation + 1, phase = 0, owned = 0,
-                 market_pages = 0, market_gap = 0, market_baseline = 0,
+                 market_pages = 0, market_gap = 0, market_baseline = 0, market_buy_now = 1,
                  started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
              WHERE id = 1 AND phase = 4",
             [],
@@ -134,7 +165,7 @@ impl ComcSync<'_> {
     pub fn progress(&self) -> Result<SyncProgress, InventoryError> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
-            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at
+            "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, market_buy_now
              FROM comc_sync_run WHERE id = 1",
             [],
             |row| {
@@ -154,6 +185,11 @@ impl ComcSync<'_> {
                     started_at: row.get(5)?,
                     updated_at: row.get(6)?,
                     refresh_owned_links: phase == LEGACY_MATCH_PHASE,
+                    market_filter: if row.get(7)? {
+                        MarketFilter::BuyNow
+                    } else {
+                        MarketFilter::AllListings
+                    },
                     unmatched: 0,
                     unmatched_items: Vec::new(),
                     sales_pending: 0,
@@ -212,7 +248,10 @@ impl ComcSync<'_> {
         let db = self.0.connection()?;
         match progress.phase {
             Phase::Inventory => Ok(SyncStep::Inventory),
-            Phase::Market => Ok(SyncStep::Market(progress.market_pages + 1)),
+            Phase::Market => Ok(SyncStep::Market {
+                page: progress.market_pages + 1,
+                filter: progress.market_filter,
+            }),
             Phase::MatchOwned if progress.refresh_owned_links => Ok(SyncStep::Inventory),
             Phase::MatchOwned => {
                 let item = db.query_row(
@@ -314,9 +353,14 @@ impl ComcSync<'_> {
         market.validate()?;
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        let baseline: usize = tx.query_row(
-            "SELECT count(*) FROM comc_sync_market_checkpoint",
+        let buy_now: bool = tx.query_row(
+            "SELECT market_buy_now FROM comc_sync_run WHERE id = 1",
             [],
+            |row| row.get(0),
+        )?;
+        let baseline: usize = tx.query_row(
+            "SELECT count(*) FROM comc_sync_market_filter_checkpoint WHERE buy_now = ?1",
+            [buy_now],
             |row| row.get(0),
         )?;
         let mut new_on_page = false;
@@ -334,18 +378,26 @@ impl ComcSync<'_> {
             )? == 1;
         }
         let overlap: usize = tx.query_row(
-            "SELECT count(*) FROM comc_sync_market_seen JOIN comc_sync_market_checkpoint USING(source_url)",
-            [], |row| row.get(0),
+            "SELECT count(*) FROM comc_sync_market_seen
+                JOIN comc_sync_market_filter_checkpoint USING(source_url)
+                WHERE buy_now = ?1",
+            [buy_now], |row| row.get(0),
         )?;
         let checkpoint_reached = baseline != 0 && overlap == baseline;
         let gap =
             baseline != 0 && !checkpoint_reached && (!next || !new_on_page || number >= PAGE_LIMIT);
         let done = baseline == 0 || checkpoint_reached || gap;
-        if done && !gap {
-            tx.execute_batch(
-                "DELETE FROM comc_sync_market_checkpoint;
-                 INSERT INTO comc_sync_market_checkpoint(source_url)
-                     SELECT source_url FROM comc_sync_market_seen WHERE page = 1;",
+        if done && (!gap || buy_now) {
+            tx.execute(
+                "DELETE FROM comc_sync_market_filter_checkpoint
+                 WHERE buy_now = ?1 AND EXISTS (SELECT 1 FROM comc_sync_market_seen)",
+                [buy_now],
+            )?;
+            tx.execute(
+                "INSERT INTO comc_sync_market_filter_checkpoint(buy_now, source_url)
+                 SELECT ?1, source_url FROM comc_sync_market_seen
+                 WHERE page = (SELECT min(page) FROM comc_sync_market_seen)",
+                [buy_now],
             )?;
         }
         tx.execute(

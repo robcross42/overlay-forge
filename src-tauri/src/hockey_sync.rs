@@ -108,8 +108,8 @@ fn run_step(
                 .map_err(storage_error)?;
             sync.save_inventory(&items).map_err(storage_error)?;
         }
-        SyncStep::Market(number) => {
-            let page = browser.read_recently_added(number).map_err(page_error)?;
+        SyncStep::Market { page: number, filter } => {
+            let page = browser.read_recently_added(number, filter).map_err(page_error)?;
             let _profile = authorize()?;
             if number == 1 {
                 if let Some(market) = app.try_state::<MarketStore>() {
