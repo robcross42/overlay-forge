@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
 
-type SalesScope = "regular" | "fullCatalogue";
+type SalesScope = "regular" | "marketOnly" | "fullCatalogue";
 
 type SyncProgress = {
   phase: Phase;
@@ -76,19 +76,28 @@ export function ComcSync({ sessionId, onProgress }: {
   const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked);
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0);
   const resumable = progress && progress.phase !== "finished";
+  const phaseLabel = progress?.salesScope === "marketOnly" && progress.phase === "matchOwned"
+    ? "Preparing sales checks"
+    : progress && labels[progress.phase];
   return <section aria-label="COMC sync">
     <button type="button" disabled={running || !progress} onClick={() => void run(resumable ? progress.salesScope : "regular")}>
       {resumable ? "Resume COMC sync" : "Sync COMC"}
     </button>{" "}
-    {progress?.phase === "finished" && <button type="button" disabled={running}
-      onClick={() => void run("fullCatalogue")}>Full catalogue scan</button>}
+    {progress?.phase === "finished" && <>
+      <button type="button" disabled={running}
+        onClick={() => void run("marketOnly")}>Market only</button>{" "}
+      <button type="button" disabled={running}
+        onClick={() => void run("fullCatalogue")}>Full catalogue scan</button>
+    </>}
     {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
     {error && <p role="alert">{error}</p>}
     {progress && (running || previousRun || progress.phase !== "finished") && <div role="status">
       {progress.salesScope === "fullCatalogue" && <p>Full catalogue scan</p>}
-      <p>{progress.phase === "finished" && incomplete ? "Sync finished with gaps" : labels[progress.phase]}.
+      {progress.salesScope === "marketOnly" && <p>Market only. Inventory refresh and owned-only sales checks skipped.</p>}
+      <p>{progress.phase === "finished" && incomplete ? "Sync finished with gaps" : phaseLabel}.
         {progress.phase !== "finished" && !running ? " Progress saved." : ""}</p>
-      <p>{progress.owned.toLocaleString()} owned copies · {progress.marketPages} listing pages · {
+      <p>{progress.salesScope !== "marketOnly" && <>{progress.owned.toLocaleString()} owned copies · </>}
+        {progress.marketPages} listing pages · {
         progress.salesChecked.toLocaleString()} sales checks · {progress.salesPending.toLocaleString()} pending</p>
       <p>{progress.salesUnchanged.toLocaleString()} unchanged · {progress.salesEmpty.toLocaleString()} with no sales · {progress.salesAdded.toLocaleString()} new sale rows</p>
       {progress.unmatched > 0 && <p>{progress.unmatched.toLocaleString()} owned copies awaiting a catalogue match.</p>}

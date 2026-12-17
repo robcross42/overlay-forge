@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.13.9 - 2026-12-17
+
+### 2026-12-17
+
+#### Added
+
+- 01:16:11 EST - Add a Market only COMC sync that skips inventory refresh and owned-only sales checks (#126).
+
 ## 1.13.8 - 2026-12-17
 
 ### 2026-12-17
