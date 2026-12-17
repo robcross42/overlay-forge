@@ -1,5 +1,9 @@
 # Overlay Forge Host Scope
 
+The owner-approved [sidebar and Hockey Card Companion UI plan](HOCKEY_CARDS_UI_PLAN.md)
+records the next navigation and workspace reorganization. It is a pending implementation
+specification, not a description of current runtime behavior.
+
 Projects is an administrator-only desktop catalog inside the main shell. It supports add/edit,
 search, stage filters, Waiting on me, archive/restore and named permanent deletion from Archived.
 Entries point to existing repos/documents/workspaces; they never own or alter linked content.
