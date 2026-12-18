@@ -281,7 +281,7 @@ async function collectComcInventory(firstPage, allowPartial, includeCatalogueLin
       if (!parsed.nextTarget) throw new Error("COMC did not provide the expected next page.");
       if (page < pageLimit) {
         body = inventoryPostBody(html, "gvInventory", "Page$" + parsed.nextTarget);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
     throw new Error("Stopped at the " + pageLimit + "-page limit.");

@@ -224,7 +224,7 @@ fn run_step(
                 SyncStep::Finished => {}
             }
             trace.log(format_args!("storage_committed"));
-            const PACE: Duration = Duration::from_millis(100);
+            const PACE: Duration = Duration::from_millis(50);
             trace.log(format_args!("pacing_started wait_ms={}", PACE.as_millis()));
             thread::sleep(PACE);
         }

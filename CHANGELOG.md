@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.4 - 2026-12-18
+
+### 2026-12-18
+
+#### Changed
+
+- 01:27:42 EST - Trial 50 ms pacing between COMC sync steps, inventory pages, and Recent Sales pages.
+
 ## 1.14.3 - 2026-12-18
 
 ### 2026-12-18

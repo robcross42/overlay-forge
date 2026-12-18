@@ -182,7 +182,7 @@ When COMC sends a confirmed Cloudflare challenge during an interactive scan, Ove
 
 On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
 
-The app waits 100 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
+The app waits 50 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
 
 ### COMC card index
 
