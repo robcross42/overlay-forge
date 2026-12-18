@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge"
-version = "1.14.4"
+version = "1.14.5"
 description = "Private launcher for Overlay Forge products."
 authors = ["Overlay Forge"]
 edition = "2021"
@@ -42,6 +42,7 @@ tauri-plugin-single-instance = "=2.4.4"
 aes-gcm = { version = "=0.10.3", features = ["std"] }
 secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
 javascriptcore-rs = "=1.1.2"
+httpdate = "1.0.3"
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 [dev-dependencies]

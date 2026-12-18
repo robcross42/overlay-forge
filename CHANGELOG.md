@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.5 - 2026-12-18
+
+### 2026-12-18
+
+#### Added
+
+- 02:26:55 EST - Back off automatically on COMC HTTP 429 responses, starting at five seconds, increasing on repeated rate limiting, and honoring longer Retry-After values. Preserve saved progress and show the cooldown in Scan (#132).
+
 ## 1.14.4 - 2026-12-18
 
 ### 2026-12-18

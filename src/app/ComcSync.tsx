@@ -18,6 +18,7 @@ type SyncProgress = {
   marketStopReason?: MarketStopReason | null;
   marketMatchedListings?: number | null;
   marketCheckpointListings?: number | null;
+  rateLimit?: { attempt: number; retryAtMs: number } | null;
   salesPending: number;
   salesChecked: number;
   salesUnchanged: number;
@@ -54,6 +55,7 @@ export function ComcSync({ sessionId, onProgress }: {
   const [progress, setProgress] = useState<SyncProgress>();
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
+  const [now, setNow] = useState(Date.now);
   const stop = useRef(false);
 
   useEffect(() => {
@@ -65,6 +67,18 @@ export function ComcSync({ sessionId, onProgress }: {
     return () => { active = false; stop.current = true; };
   }, [sessionId]);
 
+  const retryAt = progress?.rateLimit?.retryAtMs ?? 0;
+  useEffect(() => {
+    if (!retryAt) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= retryAt) window.clearInterval(timer);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [retryAt]);
+
   async function run(salesScope: SalesScope) {
     stop.current = false;
     setRunning(true);
@@ -73,10 +87,15 @@ export function ComcSync({ sessionId, onProgress }: {
       let start = true;
       while (!stop.current) {
         const status = await invoke<SyncProgress>("hockey_sync_step", { sessionId, start, salesScope });
+        setNow(Date.now());
         setProgress(status);
         onProgress(status);
         if (status.phase === "finished") break;
         start = false;
+        const deadline = status.rateLimit?.retryAtMs ?? 0;
+        while (!stop.current && Date.now() < deadline) {
+          await new Promise(resolve => window.setTimeout(resolve, Math.max(0, Math.min(250, deadline - Date.now()))));
+        }
       }
     } catch (cause) {
       setError(errorMessage(cause));
@@ -85,6 +104,7 @@ export function ComcSync({ sessionId, onProgress }: {
     }
   }
 
+  const retrySeconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
   const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked);
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0);
   const resumable = progress && progress.phase !== "finished";
@@ -103,6 +123,10 @@ export function ComcSync({ sessionId, onProgress }: {
     </>}
     {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
     {error && <p role="alert">{error}</p>}
+    {progress?.rateLimit && retrySeconds > 0 && <p role="status">
+      COMC returned HTTP 429. {running ? "Retrying" : "Rate-limit cooldown ends"} in {retrySeconds}s
+      {progress.rateLimit.attempt > 1 ? ` (attempt ${progress.rateLimit.attempt})` : ""}.
+    </p>}
     {progress && (running || previousRun || progress.phase !== "finished") && <div role="status">
       {progress.salesScope === "fullCatalogue" && <p>Full catalogue scan</p>}
       {progress.salesScope === "marketOnly" && <p>Market only. Inventory refresh and owned-only sales checks skipped.</p>}

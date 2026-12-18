@@ -160,6 +160,17 @@ enum PageResult {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+enum ReaderResult {
+    Traced {
+        result: PageResult,
+        #[serde(rename = "rateLimitRetryAfterMs")]
+        rate_limit_retry_after_ms: Option<u64>,
+    },
+    Original(PageResult),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
 enum Capture {
     Inventory(InventoryCapture),
     Market(MarketView),
@@ -429,9 +440,8 @@ impl WindowManager {
         window
             .with_webview(move |view| {
                 let page = view.inner();
-                if ScanStepTrace::enabled() {
-                    monitor.trace.attach_scan(&page, COMC_SCRIPT_WORLD);
-                }
+                // Resource-level rate limiting must be observed even when detailed tracing is off.
+                monitor.trace.attach_scan(&page, COMC_SCRIPT_WORLD);
                 let crashed = monitor.clone();
                 page.connect_web_process_terminated(move |_, _| {
                     crashed.interrupt();
@@ -1357,6 +1367,17 @@ impl PendingPage {
                     return;
                 }
                 if let Some(response) = ComcResponse::main_document(&webview) {
+                    if response.status == 429 {
+                        let retry_after_ms = webview.main_resource()
+                            .and_then(|resource| resource.response())
+                            .and_then(|response| response.http_headers())
+                            .and_then(|headers| headers.one("retry-after"))
+                            .map_or(0, |value| comc_trace::retry_after_ms(value.as_str()));
+                        scan_trace.observe_rate_limit(retry_after_ms, "document");
+                        response.log(kind.phase(), "http-error", started.elapsed());
+                        let _ = send.try_send(PageEvent::Complete(Err(response.blocked(kind.operation()))));
+                        return;
+                    }
                     if response.challenge {
                         // Leave the WebView dispatcher before showing the window.
                         glib::idle_add_local_once(move || {
@@ -1396,7 +1417,16 @@ impl PendingPage {
                         .ok()
                         .and_then(|value| value.to_json(0))
                         .filter(|json| json.len() <= maximum)
-                        .and_then(|json| serde_json::from_str::<PageResult>(&json).ok());
+                        .and_then(|json| serde_json::from_str::<ReaderResult>(&json).ok());
+                    let response = response.map(|value| match value {
+                        ReaderResult::Traced { result, rate_limit_retry_after_ms } => {
+                            if let Some(delay) = rate_limit_retry_after_ms {
+                                result_trace.observe_rate_limit(delay, "reader");
+                            }
+                            result
+                        }
+                        ReaderResult::Original(result) => result,
+                    });
                     let reply = match response {
                         Some(PageResult::Capture { capture, document_timing }) => {
                             if let Some([response_start, response_end, interactive, dom_ready, load]) = document_timing {
