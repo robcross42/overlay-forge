@@ -234,7 +234,7 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
       break;
     }
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 75));
     currentPage = await load(url, "Recent Sales page " + (page + 1) + " (POST)", { method: "POST", body });
   }
   throw new Error("COMC Recent Sales exceeds the 999-page scan limit.");

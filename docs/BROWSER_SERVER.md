@@ -186,7 +186,7 @@ When COMC sends a confirmed Cloudflare challenge during an interactive scan, Ove
 
 On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
 
-The app waits 50 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
+The app waits 75 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
 
 HTTP 429 responses from COMC trigger a saved cooldown after the current sync step, including resource-level responses during a successful card read. The first cooldown is five seconds and doubles after consecutive rate-limited steps, up to five minutes, unless a longer provider Retry-After value applies. Scan displays the remaining time and automatically resumes when it expires. A successful step with no 429 resets the backoff. Stop keeps the queue and any active cooldown for a later resume. Verified data from a successful step is preserved; a provider read that fails during rate limiting remains pending.
 
