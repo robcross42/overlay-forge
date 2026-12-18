@@ -175,8 +175,12 @@ and elapsed time within the step. Browser request IDs pair the request, HTTP sta
 completion. Inventory and Recent Sales reader requests also report their own send and response times,
 including pagination. Listing document timing, parser activity, SQLite commits and deliberate pacing
 show where a step spent its time. Check the step result for progress counts, a listing checkpoint
-gap or the Recent Sales read decision. The trace uses redacted route labels and omits credentials,
-cookies, headers, request bodies and page HTML.
+gap or the Recent Sales read decision. The trace also records allowlisted HTTP headers for
+COMC and Cloudflare requests, including Retry-After, numeric rate-limit parameters, dates,
+cache and content metadata, Cloudflare identifiers, and request destination, mode, and site.
+Reader response headers share the reader request ID; WebKit headers share the resource ID.
+The trace uses redacted route labels and omits credentials, cookies, arbitrary headers,
+request bodies, and page HTML.
 
 When COMC sends a confirmed Cloudflare challenge during an interactive scan, Overlay Forge opens a COMC window for verification. A challenge timeout or HTTP denial stops the scan and shows the original HTTP status. If sign-in or verification remains blocked, choose **Reset COMC session** in the Hockey Cards controls. This closes the app's COMC windows and clears their private browser profile before opening sign-in. Use **Use saved COMC password** if you saved a password in GNOME Keyring. The reset preserves the saved password, inventory, sales, and scan checkpoints. Choose **Resume COMC sync** after sign-in.
 

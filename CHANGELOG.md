@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.6 - 2026-12-18
+
+### 2026-12-18
+
+#### Added
+
+- 02:41:27 EST - Include sanitized HTTP request and response headers in COMC scan diagnostics, including rate-limit, cache, and Cloudflare values (#134).
+
 ## 1.14.5 - 2026-12-18
 
 ### 2026-12-18
