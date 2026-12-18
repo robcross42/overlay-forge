@@ -60,6 +60,30 @@ impl MarketStopReason {
     }
 }
 
+/// A provider cooldown applies across manual stops, app restarts and scan scopes.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitBackoff {
+    pub attempt: u32,
+    pub retry_at_ms: u64,
+}
+
+impl RateLimitBackoff {
+    pub fn next(previous: Option<Self>, now_ms: u64, retry_after_ms: u64) -> Self {
+        const INITIAL_MS: u64 = 5_000;
+        const MAX_BACKOFF_MS: u64 = 300_000;
+        const MAX_TIMESTAMP_MS: u64 = 253_402_300_799_999;
+        let attempt = previous.map_or(1, |value| value.attempt.saturating_add(1));
+        let delay = (INITIAL_MS << (attempt - 1).min(6))
+            .min(MAX_BACKOFF_MS)
+            .max(retry_after_ms);
+        Self {
+            attempt,
+            retry_at_ms: now_ms.saturating_add(delay).min(MAX_TIMESTAMP_MS),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
@@ -74,6 +98,7 @@ pub struct SyncProgress {
     pub market_stop_reason: Option<MarketStopReason>,
     pub market_matched_listings: Option<usize>,
     pub market_checkpoint_listings: Option<usize>,
+    pub rate_limit: Option<RateLimitBackoff>,
     pub sales_pending: usize,
     pub sales_checked: usize,
     pub sales_unchanged: usize,
@@ -135,6 +160,11 @@ impl ComcSync<'_> {
                 stop_reason INTEGER,
                 matched_listings INTEGER NOT NULL,
                 checkpoint_listings INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS comc_sync_rate_limit (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                attempt INTEGER NOT NULL CHECK(attempt > 0),
+                retry_at_ms INTEGER NOT NULL CHECK(retry_at_ms >= 0)
              );
              CREATE TABLE IF NOT EXISTS comc_sync_owned (
                 id_card INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,8 +291,9 @@ impl ComcSync<'_> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
             "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only,
-                    stop_reason, matched_listings, checkpoint_listings
-             FROM comc_sync_run LEFT JOIN comc_sync_market_progress USING(id) WHERE id = 1",
+                    stop_reason, matched_listings, checkpoint_listings, attempt, retry_at_ms
+             FROM comc_sync_run LEFT JOIN comc_sync_market_progress USING(id)
+             LEFT JOIN comc_sync_rate_limit USING(id) WHERE id = 1",
             [],
             |row| {
                 let phase = row.get::<_, u8>(0)?;
@@ -288,6 +319,10 @@ impl ComcSync<'_> {
                     market_stop_reason: row.get::<_, Option<u8>>(10)?.and_then(MarketStopReason::from_saved),
                     market_matched_listings: row.get(11)?,
                     market_checkpoint_listings: row.get(12)?,
+                    rate_limit: match row.get::<_, Option<u32>>(13)? {
+                        Some(attempt) => Some(RateLimitBackoff { attempt, retry_at_ms: row.get(14)? }),
+                        None => None,
+                    },
                     started_at: row.get(5)?,
                     updated_at: row.get(6)?,
                     refresh_owned_links: phase == LEGACY_MATCH_PHASE,
@@ -349,6 +384,28 @@ impl ComcSync<'_> {
             },
         )?;
         Ok(status)
+    }
+
+    pub fn rate_limit(&self) -> Result<Option<RateLimitBackoff>, InventoryError> {
+        Ok(self.0.connection()?.query_row(
+            "SELECT attempt, retry_at_ms FROM comc_sync_rate_limit WHERE id = 1",
+            [],
+            |row| Ok(RateLimitBackoff { attempt: row.get(0)?, retry_at_ms: row.get(1)? }),
+        ).optional()?)
+    }
+
+    pub fn save_rate_limit(&self, backoff: RateLimitBackoff) -> Result<(), InventoryError> {
+        self.0.connection()?.execute(
+            "INSERT INTO comc_sync_rate_limit(id, attempt, retry_at_ms) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET attempt = excluded.attempt, retry_at_ms = excluded.retry_at_ms",
+            params![backoff.attempt, backoff.retry_at_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_rate_limit(&self) -> Result<(), InventoryError> {
+        self.0.connection()?.execute("DELETE FROM comc_sync_rate_limit WHERE id = 1", [])?;
+        Ok(())
     }
 
     pub fn next(&self) -> Result<SyncStep, InventoryError> {

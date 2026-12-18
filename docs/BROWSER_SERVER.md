@@ -184,6 +184,8 @@ On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to
 
 The app waits 50 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
 
+HTTP 429 responses from COMC trigger a saved cooldown after the current sync step, including resource-level responses during a successful card read. The first cooldown is five seconds and doubles after consecutive rate-limited steps, up to five minutes, unless a longer provider Retry-After value applies. Scan displays the remaining time and automatically resumes when it expires. A successful step with no 429 resets the backoff. Stop keeps the queue and any active cooldown for a later resume. Verified data from a successful step is preserved; a provider read that fails during rate limiting remains pending.
+
 ### COMC card index
 
 In the Ubuntu desktop app, **Hockey Cards → COMC Card Index** provides a manual, resumable read-only index. It searches COMC **All Items** for Young Guns and parallels from the five completed hockey seasons 2021–22 through 2025–26, plus hockey rookie and serial-numbered cards from Topps Chrome, Panini Prizm, Bowman Chrome, and Donruss Optic in the corresponding five years. Each verified COMC catalogue ID and variant gets its own record in the private database configured by `OVERLAY_FORGE_HOCKEY_SALES_DATABASE`. The index then opens each indexed hockey card through the same app-owned COMC session and saves its visible Recent Sales dates and USD prices. Previously saved cards and scope progress from other sports remain in SQLite, but catalogue discovery and sales reads for those sports are paused. It does not use paid 4 Year Sales, Brave, a scheduler, or marketplace write actions.
