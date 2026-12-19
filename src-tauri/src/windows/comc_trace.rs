@@ -20,6 +20,18 @@ static TRACE_USED: AtomicBool = AtomicBool::new(false);
 const STALL_INTERVAL: Duration = Duration::from_secs(30);
 const BODY_LIMIT: usize = 128 * 1024;
 const SCAN_MESSAGE: &str = "overlayForgeComcScan";
+const REQUEST_HEADERS: &[&str] = &[
+    "content-type", "content-length", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
+];
+const RESPONSE_HEADERS: &[&str] = &[
+    "retry-after", "ratelimit", "ratelimit-policy", "ratelimit-limit",
+    "ratelimit-remaining", "ratelimit-reset", "x-ratelimit-limit",
+    "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-retry-after",
+    "date", "server", "cf-ray", "cf-mitigated", "cf-cache-status",
+    "age", "cache-control", "expires", "last-modified",
+    "content-type", "content-length", "content-encoding",
+];
+const READER_EVENT_LIMIT: usize = 8 * 1024;
 static NEXT_STEP_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCAN_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 // Resource responses can arrive after their card's reader has completed. The
@@ -128,6 +140,7 @@ impl ScanStepTrace {
     pub(super) fn reader_script(&self, script: String) -> String {
         let Some(id) = self.id() else { return script };
         let detailed = self.detailed();
+        let response_headers = serde_json::to_string(RESPONSE_HEADERS).unwrap_or_else(|_| "[]".into());
         format!(
             r#"let rateLimitRetryAfterMs = null;
             const fetch = (() => {{
@@ -157,7 +170,12 @@ impl ScanStepTrace {
                                 rateLimitRetryAfterMs = Math.max(rateLimitRetryAfterMs ?? 0, Math.ceil(delay));
                             }}
                         }}
-                        log(id, "response", {{ status: response.status, duration: performance.now() - started }});
+                        if ({detailed}) {{
+                            const headers = Object.fromEntries({response_headers}
+                                .map(name => [name, response.headers.get(name)])
+                                .filter(([, value]) => value !== null && value.length <= 256));
+                            log(id, "response", {{ status: response.status, duration: performance.now() - started, headers }});
+                        }}
                         return response;
                     }} catch (error) {{
                         log(id, "failed", {{ duration: performance.now() - started }});
@@ -188,7 +206,12 @@ struct ReaderEvent {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum ReaderEventKind {
     Request { method: ReaderMethod },
-    Response { status: u16, duration: f64 },
+    Response {
+        status: u16,
+        duration: f64,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
     Failed { duration: f64 },
 }
 
@@ -296,7 +319,7 @@ impl ComcTrace {
                 let Some(event) = result
                     .js_value()
                     .and_then(|value| value.to_json(0))
-                    .filter(|json| json.len() <= 512)
+                    .filter(|json| json.len() <= READER_EVENT_LIMIT)
                     .and_then(|json| serde_json::from_str::<ReaderEvent>(&json).ok())
                 else {
                     return;
@@ -407,10 +430,19 @@ impl ComcTrace {
                 {
                     return;
                 }
-                let wait = response.http_headers()
-                    .and_then(|headers| headers.one("retry-after"))
-                    .map_or(0, |value| retry_after_ms(value.as_str()));
-                scan.observe_rate_limit(wait, "web_resource");
+                if let Some(headers) = response.http_headers() {
+                    if scan.detailed() {
+                        let fields = header_fields(RESPONSE_HEADERS, |name| headers.one(name).map(|v| v.to_string()));
+                        if !fields.is_empty() {
+                            scan.log(format_args!("<< #{id} rate-limit headers {}", fields.join(" | ")));
+                        }
+                    }
+                    let wait = headers.one("retry-after")
+                        .map_or(0, |value| retry_after_ms(value.as_str()));
+                    scan.observe_rate_limit(wait, "web_resource");
+                } else {
+                    scan.observe_rate_limit(0, "web_resource");
+                }
             };
             let notify = observe.clone();
             resource.connect_response_notify(move |resource| notify(resource));
@@ -573,9 +605,11 @@ impl Timeline {
             ">> #{id}.{number} sent {} {}",
             hop.method, hop.target
         ));
-        if self.scan.id().is_none() {
+        if self.scan.id().is_none() || request.uri().as_deref().is_some_and(is_diagnostic_host) {
             if let Some(headers) = request.http_headers() {
-                log_headers(self, ">>", id, number, |name| headers.one(name));
+                log_headers(self, ">>", id, number, REQUEST_HEADERS, |name| {
+                    headers.one(name).map(|value| value.to_string())
+                });
             }
         }
         self.pending.insert(id, hop);
@@ -603,12 +637,14 @@ impl Timeline {
             "<< #{id}.{number} HTTP {status} {}",
             endpoint(&uri)
         ));
-        if self.scan.id().is_some() {
+        if self.scan.id().is_some() && !is_diagnostic_host(&uri) {
             return;
         }
         if let Some(headers) = response.http_headers() {
-            log_headers(self, "<<", id, number, |name| headers.one(name));
-            if (300..400).contains(&status) {
+            log_headers(self, "<<", id, number, RESPONSE_HEADERS, |name| {
+                headers.one(name).map(|value| value.to_string())
+            });
+            if self.scan.id().is_none() && (300..400).contains(&status) {
                 if let Some(location) = headers.one("location") {
                     let destination = Url::parse(&uri)
                         .and_then(|base| base.join(&location))
@@ -633,9 +669,15 @@ impl Timeline {
             ReaderEventKind::Request { method } => self.log(format_args!(
                 "reader_request id={request} browser_ts_ms={timestamp} method={method:?}"
             )),
-            ReaderEventKind::Response { status, duration } => self.log(format_args!(
-                "reader_response id={request} browser_ts_ms={timestamp} HTTP {status} duration_ms={duration:.1}"
-            )),
+            ReaderEventKind::Response { status, duration, headers } => {
+                self.log(format_args!(
+                    "reader_response id={request} browser_ts_ms={timestamp} HTTP {status} duration_ms={duration:.1}"
+                ));
+                let fields = header_fields(RESPONSE_HEADERS, |name| headers.get(name).cloned());
+                if !fields.is_empty() {
+                    self.log(format_args!("reader_response id={request} headers {}", fields.join(" | ")));
+                }
+            }
             ReaderEventKind::Failed { duration } => self.log(format_args!(
                 "reader_failed id={request} browser_ts_ms={timestamp} duration_ms={duration:.1}"
             )),
@@ -683,27 +725,107 @@ impl Timeline {
     }
 }
 
+fn is_diagnostic_host(uri: &str) -> bool {
+    is_comc_response(uri) || Url::parse(uri).ok()
+        .and_then(|url| known_host(&url)).is_some()
+}
+
 fn log_headers(
     timeline: &Timeline,
     direction: &str,
     id: u64,
     hop: u32,
-    get: impl Fn(&str) -> Option<glib::GString>,
+    names: &[&str],
+    get: impl Fn(&str) -> Option<String>,
 ) {
-    for name in [
-        "content-type",
-        "content-length",
-        "cf-ray",
-        "cf-mitigated",
-        "sec-fetch-dest",
-    ] {
-        if let Some(value) = get(name)
-            .as_deref()
-            .and_then(|value| header_value(name, value))
-        {
-            timeline.log(format_args!("{direction} #{id}.{hop} {name}: {value}"));
+    if timeline.scan.id().is_some() && !timeline.scan.detailed() {
+        return;
+    }
+    let fields = header_fields(names, get);
+    if fields.is_empty() {
+        return;
+    }
+    if timeline.scan.id().is_some() {
+        timeline.log(format_args!("{direction} #{id}.{hop} headers {}", fields.join(" | ")));
+    } else {
+        for field in fields {
+            timeline.log(format_args!("{direction} #{id}.{hop} {field}"));
         }
     }
+}
+
+fn header_fields(names: &[&str], get: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    names.iter().filter_map(|name| {
+        let value = get(name)?;
+        let value = diagnostic_header_value(name, value.trim())?;
+        Some(format!("{name}: {value}"))
+    }).collect()
+}
+
+fn numeric_header(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 20
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
+fn diagnostic_header_value(name: &str, value: &str) -> Option<String> {
+    if value.len() > 256 || !value.is_ascii() || value.bytes().any(|byte| byte.is_ascii_control()) {
+        return None;
+    }
+    let safe = match name {
+        "retry-after" | "x-ratelimit-retry-after" => {
+            (numeric_header(value) || httpdate::parse_http_date(value).is_ok()).then_some(value)
+        }
+        "date" | "expires" | "last-modified" => {
+            httpdate::parse_http_date(value).is_ok().then_some(value)
+        }
+        "age" => numeric_header(value).then_some(value),
+        "ratelimit" | "ratelimit-policy" | "ratelimit-limit" | "ratelimit-remaining" |
+        "ratelimit-reset" | "x-ratelimit-limit" | "x-ratelimit-remaining" | "x-ratelimit-reset" => {
+            if numeric_header(value) {
+                return Some(value.into());
+            }
+            if matches!(name, "ratelimit-reset" | "x-ratelimit-reset") && httpdate::parse_http_date(value).is_ok() {
+                return Some(value.into());
+            }
+            // Structured rate-limit headers can contain opaque policy and
+            // partition identifiers. Keep only numeric quota/window parameters.
+            let groups: Vec<String> = value.split(',').filter_map(|group| {
+                let fields: Vec<&str> = group.split(';').map(str::trim).filter(|field| {
+                    numeric_header(field) || field.split_once('=').is_some_and(|(key, number)| {
+                        matches!(key.trim(), "q" | "r" | "t" | "w" | "limit" | "remaining" | "reset" | "burst")
+                            && numeric_header(number.trim())
+                    })
+                }).collect();
+                (!fields.is_empty()).then(|| fields.join(";"))
+            }).collect();
+            return (!groups.is_empty()).then(|| groups.join(","));
+        }
+        "cache-control" => {
+            let fields: Vec<&str> = value.split(',').map(str::trim).filter(|field| {
+                matches!(*field, "no-cache" | "no-store" | "private" | "public" | "must-revalidate" | "proxy-revalidate" | "immutable" | "no-transform")
+                    || field.split_once('=').is_some_and(|(key, number)| {
+                        matches!(key.trim(), "max-age" | "s-maxage" | "stale-while-revalidate" | "stale-if-error")
+                            && numeric_header(number.trim())
+                    })
+            }).collect();
+            return (!fields.is_empty()).then(|| fields.join(", "));
+        }
+        "cf-cache-status" => matches!(value, "HIT" | "MISS" | "DYNAMIC" | "BYPASS" |
+            "EXPIRED" | "STALE" | "UPDATING" | "REVALIDATED" | "NONE" | "UNKNOWN").then_some(value),
+        "server" => match value.to_ascii_lowercase().as_str() {
+            "cloudflare" => Some("cloudflare"),
+            "nginx" => Some("nginx"),
+            "apache" => Some("apache"),
+            _ if value.starts_with("Microsoft-IIS/") => Some("Microsoft-IIS"),
+            _ => Some("other"),
+        },
+        "content-encoding" => matches!(value, "gzip" | "br" | "deflate" | "zstd" | "identity").then_some(value),
+        "sec-fetch-mode" => matches!(value, "cors" | "navigate" | "no-cors" | "same-origin" | "websocket").then_some(value),
+        "sec-fetch-site" => matches!(value, "same-origin" | "same-site" | "cross-site" | "none").then_some(value),
+        _ => header_value(name, value),
+    };
+    safe.map(str::to_owned)
 }
 
 fn header_value<'a>(name: &str, value: &'a str) -> Option<&'a str> {

@@ -878,10 +878,11 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
     };
     let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
     let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
+    let pace_ms = crate::comc_pacing::delay_ms();
     format!(
-        "const {{parseComcHtml, visibleText}} = (() => {{
+        "const {{defaultComcPagePaceMs, parseComcHtml, visibleText}} = (() => {{
             {inventory}
-            return {{parseComcHtml, visibleText}};
+            return {{defaultComcPagePaceMs, parseComcHtml, visibleText}};
         }})();
         {reader}
         if (document.readyState === 'loading') {{
@@ -892,7 +893,7 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
             return {{needsSignIn: true}};
         }}
         try {{
-            return {{capture: await readAllRecentSales(document, {source}, {checkpoint}, {max_pages})}};
+            return {{capture: await readAllRecentSales(document, {source}, {checkpoint}, {max_pages}, {pace_ms})}};
         }} catch (error) {{
             if (error instanceof ComcSalesHttpError) {{
                 return {{access: {{status: error.status, challenge: error.challenge}}, step: error.step}};
@@ -1478,13 +1479,14 @@ impl PendingPage {
                         let (parser, _) = INVENTORY_PARSER
                             .rsplit_once("\nexport ")
                             .unwrap_or_default();
+                        let pace_ms = crate::comc_pacing::delay_ms();
                         let script = format!(
                             "{parser}\n\
                              if (document.readyState === 'loading') {{\n\
                                await new Promise(resolve => document.addEventListener(\n\
                                  'DOMContentLoaded', resolve, {{ once: true }}));\n\
                              }}\n\
-                             return await collectComcInventory(document, false, {include_catalogue_links});"
+                             return await collectComcInventory(document, false, {include_catalogue_links}, {pace_ms});"
                         );
                         webview.call_async_javascript_function(
                             &scan_trace.reader_script(script),

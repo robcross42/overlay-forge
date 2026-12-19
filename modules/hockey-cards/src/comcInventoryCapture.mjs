@@ -4,6 +4,7 @@ const formPrefix = "ctl00_ContentPlaceHolder1_";
 const fieldPrefix = "ctl00$ContentPlaceHolder1$";
 const pageLink =
   /^javascript:\s*__doPostBack\(\s*'ctl00\$ContentPlaceHolder1\$gvInventory'\s*,\s*'Page\$(\d+|First|Prev|Next|Last)'\s*\)\s*;?$/;
+const defaultComcPagePaceMs = 500;
 const statuses = {
   "For Sale": "forSale",
   "Not For Sale": "notForSale",
@@ -218,7 +219,7 @@ function inventoryPostBody(html, target, argument) {
   return fields;
 }
 
-async function collectComcInventory(firstPage, allowPartial, includeCatalogueLinks = false) {
+async function collectComcInventory(firstPage, allowPartial, includeCatalogueLinks = false, paceMs = defaultComcPagePaceMs) {
   const messages = [];
   const pages = [];
   const ids = new Set();
@@ -281,7 +282,7 @@ async function collectComcInventory(firstPage, allowPartial, includeCatalogueLin
       if (!parsed.nextTarget) throw new Error("COMC did not provide the expected next page.");
       if (page < pageLimit) {
         body = inventoryPostBody(html, "gvInventory", "Page$" + parsed.nextTarget);
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => setTimeout(resolve, paceMs));
       }
     }
     throw new Error("Stopped at the " + pageLimit + "-page limit.");
@@ -297,4 +298,4 @@ async function collectComcInventory(firstPage, allowPartial, includeCatalogueLin
   }
 }
 
-export { inventoryManagerUrl, parseComcHtml, parseInventoryPage, visibleText, collectComcInventory };
+export { defaultComcPagePaceMs, inventoryManagerUrl, parseComcHtml, parseInventoryPage, visibleText, collectComcInventory };

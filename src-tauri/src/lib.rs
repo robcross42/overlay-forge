@@ -20,6 +20,8 @@ mod google_client;
 mod google_session;
 #[cfg(target_os = "linux")]
 mod comc_credentials;
+#[cfg(target_os = "linux")]
+mod comc_pacing;
 mod profiles;
 mod projects;
 use commands::{launch_product, list_products, shutdown_app};

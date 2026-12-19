@@ -175,14 +175,18 @@ and elapsed time within the step. Browser request IDs pair the request, HTTP sta
 completion. Inventory and Recent Sales reader requests also report their own send and response times,
 including pagination. Listing document timing, parser activity, SQLite commits and deliberate pacing
 show where a step spent its time. Check the step result for progress counts, a listing checkpoint
-gap or the Recent Sales read decision. The trace uses redacted route labels and omits credentials,
-cookies, headers, request bodies and page HTML.
+gap or the Recent Sales read decision. The trace also records allowlisted HTTP headers for
+COMC and Cloudflare requests, including Retry-After, numeric rate-limit parameters, dates,
+cache and content metadata, Cloudflare identifiers, and request destination, mode, and site.
+Reader response headers share the reader request ID; WebKit headers share the resource ID.
+The trace uses redacted route labels and omits credentials, cookies, arbitrary headers,
+request bodies, and page HTML.
 
 When COMC sends a confirmed Cloudflare challenge during an interactive scan, Overlay Forge opens a COMC window for verification. A challenge timeout or HTTP denial stops the scan and shows the original HTTP status. If sign-in or verification remains blocked, choose **Reset COMC session** in the Hockey Cards controls. This closes the app's COMC windows and clears their private browser profile before opening sign-in. Use **Use saved COMC password** if you saved a password in GNOME Keyring. The reset preserves the saved password, inventory, sales, and scan checkpoints. Choose **Resume COMC sync** after sign-in.
 
 On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
 
-The app waits 50 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages.
+The app waits at least 500 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages. It also enforces a minimum 1.5-second interval between successful sync step starts, limiting batches of quickly completed card reads to about 40 new steps per minute. Local Ubuntu preview runs can override the base delay with `OVERLAY_FORGE_COMC_SYNC_PACE_MS` (50–5,000 ms); unset or invalid values use the default. The minimum step interval applies to every trial.
 
 HTTP 429 responses from COMC trigger a saved cooldown after the current sync step, including resource-level responses during a successful card read. The first cooldown is five seconds and doubles after consecutive rate-limited steps, up to five minutes, unless a longer provider Retry-After value applies. Scan displays the remaining time and automatically resumes when it expires. A successful step with no 429 resets the backoff. Stop keeps the queue and any active cooldown for a later resume. Verified data from a successful step is preserved; a provider read that fails during rate limiting remains pending.
 

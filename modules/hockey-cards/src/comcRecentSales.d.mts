@@ -15,6 +15,7 @@ export function readAllRecentSales(
   sourceUrl: string,
   checkpoint?: { previousHead: string | null; savedRows: SaleRow[] } | null,
   maxPages?: number,
+  paceMs?: number,
 ): Promise<{
   sales: SaleRow[];
   pages: number;

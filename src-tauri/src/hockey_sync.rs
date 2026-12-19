@@ -130,7 +130,7 @@ fn run_step(
     use std::{
         sync::Mutex,
         thread,
-        time::{Duration, Instant},
+        time::Instant,
     };
 
     static STEP: Mutex<()> = Mutex::new(());
@@ -166,6 +166,7 @@ fn run_step(
         SyncStep::Sales { .. } => "recent_sales",
         SyncStep::Finished => "finished",
     };
+    let step_started = Instant::now();
     let trace = ScanStepTrace::begin(phase, || {
         sync.progress().ok().map(|status| status.started_at)
     });
@@ -289,9 +290,9 @@ fn run_step(
                 SyncStep::Finished => {}
             }
             trace.log(format_args!("storage_committed"));
-            const PACE: Duration = Duration::from_millis(50);
-            trace.log(format_args!("pacing_started wait_ms={}", PACE.as_millis()));
-            thread::sleep(PACE);
+            let pace = crate::comc_pacing::after_step(step_started.elapsed());
+            trace.log(format_args!("pacing_started wait_ms={}", pace.as_millis()));
+            thread::sleep(pace);
         }
         Ok(())
     })();
