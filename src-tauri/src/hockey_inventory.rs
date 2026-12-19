@@ -153,11 +153,8 @@ pub async fn hockey_inventory_refresh(
                 .try_lock()
                 .map_err(|_| "A COMC inventory refresh is already running.")?;
             let browser = state.windows.open_comc_watch(&app)?;
-            let capture = browser.read_inventory(false).map_err(|error| match error {
-                crate::windows::ComcPageError::NeedsSignIn => {
-                    "Use Connect COMC to sign in, then refresh inventory again.".into()
-                }
-                crate::windows::ComcPageError::Unavailable(message) => message,
+            let capture = browser.read_inventory(false).map_err(|error| {
+                error.into_message("Use Connect COMC to sign in, then refresh inventory again.")
             })?;
             let _profile = ProfileService::require_admin(&state, &session_id)?;
             refresh
@@ -225,11 +222,8 @@ pub async fn hockey_read_recent_sales(
             let browser = state.windows.open_comc_watch(&app)?;
             let capture = browser
                 .read_recent_sales(&source_url)
-                .map_err(|error| match error {
-                    crate::windows::ComcPageError::NeedsSignIn => {
-                        "Use Connect COMC to sign in, then read Recent Sales again.".into()
-                    }
-                    crate::windows::ComcPageError::Unavailable(message) => message,
+                .map_err(|error| {
+                    error.into_message("Use Connect COMC to sign in, then read Recent Sales again.")
                 })?;
             let read = capture.sales.len();
             let _profile = ProfileService::require_admin(&state, &session_id)?;

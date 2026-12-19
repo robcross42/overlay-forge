@@ -63,16 +63,35 @@ const RECOVERY_ACTION: &str = "Use Reset COMC session if the problem persists.";
 struct ComcResponse {
     status: u32,
     challenge: bool,
+    #[serde(default, rename = "retryAfter", deserialize_with = "retry_after_header")]
+    retry_after_ms: u64,
+}
+
+fn retry_after_header<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let header = Option::<String>::deserialize(deserializer)?;
+    Ok(header
+        .as_deref()
+        .filter(|value| value.len() <= 256)
+        .map_or(0, comc_trace::retry_after_ms))
 }
 
 impl ComcResponse {
     fn main_document(view: &webkit2gtk::WebView) -> Option<Self> {
         let response = view.main_resource()?.response()?;
-        let challenge = response
-            .http_headers()
+        let headers = response.http_headers();
+        let challenge = headers
+            .as_ref()
             .and_then(|headers| headers.one("cf-mitigated"))
             .is_some_and(|value| value.eq_ignore_ascii_case("challenge"));
-        Some(Self { status: response.status_code(), challenge })
+        let retry_after_ms = headers
+            .as_ref()
+            .and_then(|headers| headers.one("retry-after"))
+            .map_or(0, |value| comc_trace::retry_after_ms(value.as_str()));
+        Some(Self {
+            status: response.status_code(),
+            challenge,
+            retry_after_ms,
+        })
     }
 
     fn log(self, phase: &str, outcome: &str, elapsed: Duration) {
@@ -84,14 +103,16 @@ impl ComcResponse {
 
     fn blocked(self, operation: &str) -> ComcPageError {
         let provider = if self.challenge { " with Cloudflare verification" } else { "" };
-        let recovery = if self.challenge || self.status == 403 {
-            format!(" Open Connect COMC before retrying. {RECOVERY_ACTION}")
+        let message = format!("{operation} returned HTTP {}{provider}.", self.status);
+        if self.challenge || matches!(self.status, 401 | 403) {
+            ComcPageError::ActionRequired(format!(
+                "{message} Open Connect COMC before retrying. {RECOVERY_ACTION}"
+            ))
+        } else if matches!(self.status, 408 | 500 | 502 | 503 | 504) {
+            ComcPageError::transient(message, self.retry_after_ms)
         } else {
-            String::new()
-        };
-        ComcPageError::Unavailable(format!(
-            "{operation} returned HTTP {}{provider}.{recovery}", self.status
-        ))
+            ComcPageError::Unavailable(message)
+        }
     }
 }
 
@@ -111,12 +132,31 @@ impl Challenge {
     fn log(self, phase: &str, outcome: &str) {
         self.response.log(phase, outcome, self.started.elapsed());
     }
+
+    fn incomplete(self) -> ComcPageError {
+        ComcPageError::ActionRequired(format!(
+            "COMC verification (HTTP {}) did not complete. Connect to COMC and try again.",
+            self.response.status
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub enum RecentSalesTimeout {
+    InitialPage,
+    ReadingSales,
 }
 
 #[derive(Debug)]
 pub enum ComcPageError {
     NeedsSignIn,
+    ActionRequired(String),
     Unavailable(String),
+    Transient {
+        message: String,
+        retry_after_ms: u64,
+        timeout: Option<RecentSalesTimeout>,
+    },
 }
 
 impl ComcPageError {
@@ -124,13 +164,28 @@ impl ComcPageError {
         Self::Unavailable(message.into())
     }
 
+    fn transient(message: String, retry_after_ms: u64) -> Self {
+        Self::Transient { message, retry_after_ms, timeout: None }
+    }
+
+    fn interrupted() -> Self {
+        Self::ActionRequired("The COMC browser stopped during the scan. Reconnect and try again.".into())
+    }
+
     pub fn is_recent_sales_timeout(&self) -> bool {
-        matches!(self, Self::Unavailable(message) if
-            message == CARD_PAGE_TIMEOUT || message == RECENT_SALES_TIMEOUT)
+        matches!(self, Self::Transient { timeout: Some(_), .. })
     }
 
     pub fn is_initial_card_timeout(&self) -> bool {
-        matches!(self, Self::Unavailable(message) if message == CARD_PAGE_TIMEOUT)
+        matches!(self, Self::Transient { timeout: Some(RecentSalesTimeout::InitialPage), .. })
+    }
+
+    pub fn into_message(self, sign_in_message: &str) -> String {
+        match self {
+            Self::NeedsSignIn => sign_in_message.into(),
+            Self::ActionRequired(message) | Self::Unavailable(message)
+            | Self::Transient { message, .. } => message,
+        }
     }
 }
 
@@ -142,12 +197,16 @@ enum PageResult {
         #[serde(default, rename = "documentTiming")]
         document_timing: Option<[f64; 5]>,
     },
-    InventoryError {
-        messages: Vec<String>,
-    },
-    SalesHttpError {
+    HttpError {
         access: ComcResponse,
         step: String,
+    },
+    ReaderTimeout {
+        #[serde(rename = "readerTimeout")]
+        reader_timeout: bool,
+    },
+    InventoryError {
+        messages: Vec<String>,
     },
     NeedsSignIn {
         #[serde(rename = "needsSignIn")]
@@ -296,6 +355,22 @@ impl CaptureKind {
 
     fn interactive(self) -> bool {
         !matches!(self, Self::Watch { manual: false, .. })
+    }
+
+    fn timeout(self, reading: bool) -> ComcPageError {
+        let (message, timeout) = match self {
+            Self::Inventory { .. } if reading => (
+                "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again.", None),
+            Self::Inventory { .. } => (
+                "COMC Inventory Manager did not respond in time. Try reconnecting to COMC.", None),
+            Self::RecentSales if reading => (RECENT_SALES_TIMEOUT, Some(RecentSalesTimeout::ReadingSales)),
+            Self::RecentSales => (CARD_PAGE_TIMEOUT, Some(RecentSalesTimeout::InitialPage)),
+            Self::Watch { .. } => ("COMC did not finish loading. Check your connection and try again.", None),
+            Self::Catalog => ("COMC catalogue did not finish loading. Check your connection and try again.", None),
+            Self::MarketSync(..) => ("COMC Recently Added did not finish loading.", None),
+            Self::OwnedCard => ("The owned COMC item did not finish loading.", None),
+        };
+        ComcPageError::Transient { message: message.into(), retry_after_ms: 0, timeout }
     }
 }
 
@@ -448,7 +523,7 @@ impl WindowManager {
                 });
                 page.connect_load_failed(move |_, _, uri, error| {
                     if !error.matches(NetworkError::Cancelled) {
-                        monitor.load_failed(uri);
+                        monitor.load_failed(uri, error.matches(webkit2gtk::gio::IOErrorEnum::TimedOut));
                     }
                     false
                 });
@@ -880,9 +955,9 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
     let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
     let pace_ms = crate::comc_pacing::delay_ms();
     format!(
-        "const {{defaultComcPagePaceMs, parseComcHtml, visibleText}} = (() => {{
+        "const {{ComcHttpError, defaultComcPagePaceMs, parseComcHtml, visibleText}} = (() => {{
             {inventory}
-            return {{defaultComcPagePaceMs, parseComcHtml, visibleText}};
+            return {{ComcHttpError, defaultComcPagePaceMs, parseComcHtml, visibleText}};
         }})();
         {reader}
         if (document.readyState === 'loading') {{
@@ -895,9 +970,10 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
         try {{
             return {{capture: await readAllRecentSales(document, {source}, {checkpoint}, {max_pages}, {pace_ms})}};
         }} catch (error) {{
-            if (error instanceof ComcSalesHttpError) {{
-                return {{access: {{status: error.status, challenge: error.challenge}}, step: error.step}};
+            if (error instanceof ComcHttpError) {{
+                return {{access: error.access, step: error.step}};
             }}
+            if (error?.name === 'TimeoutError') return {{readerTimeout: true}};
             return {{error: error instanceof TypeError
                 ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'
                 : error.message}};
@@ -1093,7 +1169,7 @@ impl ComcWatchBrowser {
             let session = state.windows.comc_session.try_lock()
                 .map_err(|_| ComcPageError::unavailable("The COMC browser is busy."))?;
             if *session != self.generation {
-                return Err(ComcPageError::unavailable("The COMC browser session was reset. Reopen the scan to continue."));
+                return Err(ComcPageError::ActionRequired("The COMC browser session was reset. Reopen the scan to continue.".into()));
             }
             let mut pending = self
                 .pending
@@ -1141,7 +1217,10 @@ impl ComcWatchBrowser {
                     })
                     .map_err(|error| {
                         self.scan_trace.log(format_args!("reader_wait_ended reason={error:?}"));
-                        self.pending.timeout(&kind)
+                        match error {
+                            mpsc::RecvTimeoutError::Timeout => self.pending.timeout(kind),
+                            mpsc::RecvTimeoutError::Disconnected => ComcPageError::interrupted(),
+                        }
                     })
                     .and_then(|event| match event {
                         PageEvent::Complete(reply) => reply,
@@ -1157,7 +1236,7 @@ impl ComcWatchBrowser {
                                 _ => {
                                     outcome = "verification-timeout";
                                     self.scan_trace.log(format_args!("verification_timeout"));
-                                    Err(ComcPageError::Unavailable(format!(
+                                    Err(ComcPageError::ActionRequired(format!(
                                         "Cloudflare verification for COMC (HTTP {}) timed out after {} seconds. Use Connect COMC and complete verification before retrying. {RECOVERY_ACTION}",
                                         response.status, verification_timeout.as_secs()
                                     )))
@@ -1209,7 +1288,7 @@ impl PendingPage {
         if let Ok(pending) = self.request.lock() {
             if let Some(request) = pending.as_ref() {
                 if let Some(challenge) = request.challenge {
-                    let _ = request.send.try_send(PageEvent::Complete(Err(ComcPageError::Unavailable(format!(
+                    let _ = request.send.try_send(PageEvent::Complete(Err(ComcPageError::ActionRequired(format!(
                         "COMC verification (HTTP {}) was closed. Connect to COMC and try again.",
                         challenge.response.status
                     )))));
@@ -1254,7 +1333,7 @@ impl PendingPage {
         }
         let event = match app.state::<crate::AppState>().windows.show_comc_verification(app, response) {
             Ok(()) => PageEvent::Verification(response),
-            Err(message) => PageEvent::Complete(Err(ComcPageError::Unavailable(format!(
+            Err(message) => PageEvent::Complete(Err(ComcPageError::ActionRequired(format!(
                 "COMC returned HTTP {} with Cloudflare verification. {message} {RECOVERY_ACTION}",
                 response.status
             )))),
@@ -1268,14 +1347,12 @@ impl PendingPage {
                 let _ =
                     request
                         .send
-                        .try_send(PageEvent::Complete(Err(ComcPageError::unavailable(
-                            "The COMC browser stopped during the scan. Reconnect and try again.",
-                        ))));
+                        .try_send(PageEvent::Complete(Err(ComcPageError::interrupted())));
             }
         }
     }
 
-    fn load_failed(&self, uri: &str) {
+    fn load_failed(&self, uri: &str, timed_out: bool) {
         if let Ok(pending) = self.request.lock() {
             if let Some(request) = pending.as_ref() {
                 if request.url.as_str() == uri {
@@ -1287,9 +1364,14 @@ impl PendingPage {
                         CaptureKind::MarketSync(..) => "The COMC Recently Added page could not load.",
                         CaptureKind::OwnedCard => "The owned COMC item could not load.",
                     };
-                    let _ = request.send.try_send(PageEvent::Complete(Err(
-                        ComcPageError::unavailable(message),
-                    )));
+                    let failure = if let Some(challenge) = request.challenge {
+                        challenge.incomplete()
+                    } else if timed_out {
+                        request.kind.timeout(request.evaluating)
+                    } else {
+                        ComcPageError::unavailable(message)
+                    };
+                    let _ = request.send.try_send(PageEvent::Complete(Err(failure)));
                 }
             }
         }
@@ -1302,24 +1384,16 @@ impl PendingPage {
             .is_some_and(|pending| pending.as_ref().is_some_and(|request| request.evaluating))
     }
 
-    fn timeout(&self, kind: &CaptureKind) -> ComcPageError {
-        let message = match kind {
-            CaptureKind::Inventory { .. } if self.is_evaluating() => {
-                "COMC Inventory Manager opened, but the inventory read timed out. Try refreshing again."
+    fn timeout(&self, kind: CaptureKind) -> ComcPageError {
+        if let Ok(pending) = self.request.lock() {
+            if let Some(request) = pending.as_ref() {
+                if let Some(challenge) = request.challenge {
+                    return challenge.incomplete();
+                }
+                return kind.timeout(request.evaluating);
             }
-            CaptureKind::Inventory { .. } => {
-                "COMC Inventory Manager did not respond in time. Try reconnecting to COMC."
-            }
-            CaptureKind::RecentSales if self.is_evaluating() => {
-                RECENT_SALES_TIMEOUT
-            }
-            CaptureKind::RecentSales => CARD_PAGE_TIMEOUT,
-            CaptureKind::Watch { .. } => "COMC did not finish loading. Check your connection and try again.",
-            CaptureKind::Catalog => "COMC catalogue did not finish loading. Check your connection and try again.",
-            CaptureKind::MarketSync(..) => "COMC Recently Added did not finish loading.",
-            CaptureKind::OwnedCard => "The owned COMC item did not finish loading.",
-        };
-        ComcPageError::unavailable(message)
+        }
+        ComcPageError::interrupted()
     }
 
     fn capture(&self, window: WebviewWindow, url: &Url, event: PageLoadEvent) {
@@ -1369,12 +1443,7 @@ impl PendingPage {
                 }
                 if let Some(response) = ComcResponse::main_document(&webview) {
                     if response.status == 429 {
-                        let retry_after_ms = webview.main_resource()
-                            .and_then(|resource| resource.response())
-                            .and_then(|response| response.http_headers())
-                            .and_then(|headers| headers.one("retry-after"))
-                            .map_or(0, |value| comc_trace::retry_after_ms(value.as_str()));
-                        scan_trace.observe_rate_limit(retry_after_ms, "document");
+                        scan_trace.observe_rate_limit(response.retry_after_ms, "document");
                         response.log(kind.phase(), "http-error", started.elapsed());
                         let _ = send.try_send(PageEvent::Complete(Err(response.blocked(kind.operation()))));
                         return;
@@ -1440,9 +1509,17 @@ impl PendingPage {
                         Some(PageResult::NeedsSignIn {
                             needs_sign_in: true,
                         }) => Err(ComcPageError::NeedsSignIn),
-                        Some(PageResult::SalesHttpError { access, step }) => {
-                            access.log("recent-sales-pagination", "http-error", started.elapsed());
+                        Some(PageResult::HttpError { access, step }) => {
+                            let phase = match kind {
+                                CaptureKind::RecentSales => "recent-sales-pagination",
+                                CaptureKind::Inventory { .. } => "inventory-pagination",
+                                _ => kind.phase(),
+                            };
+                            access.log(phase, "http-error", started.elapsed());
                             Err(access.blocked(&step))
+                        }
+                        Some(PageResult::ReaderTimeout { reader_timeout: true }) => {
+                            Err(kind.timeout(true))
                         }
                         Some(PageResult::Failed { error }) => {
                             Err(ComcPageError::Unavailable(error))

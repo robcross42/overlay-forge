@@ -12,6 +12,19 @@ const statuses = {
   "Asking Price Not Set": "unpriced",
 };
 
+class ComcHttpError extends Error {
+  constructor(response, step) {
+    super("COMC returned HTTP " + response.status + " for " + step + ".");
+    const retryAfter = response.headers.get("Retry-After");
+    this.access = {
+      status: response.status,
+      challenge: response.headers.get("cf-mitigated")?.toLowerCase() === "challenge",
+      retryAfter: retryAfter && retryAfter.length <= 256 ? retryAfter : null,
+    };
+    this.step = step;
+  }
+}
+
 function parseComcHtml(markup) {
   // A template keeps captured scripts, forms, and remote assets inert.
   const template = document.createElement("template");
@@ -244,7 +257,7 @@ async function collectComcInventory(firstPage, allowPartial, includeCatalogueLin
           signal,
         });
         if (!response.ok)
-          throw new Error("Page " + page + " returned HTTP " + response.status + ".");
+          throw new ComcHttpError(response, "COMC inventory page " + page);
         html = parseComcHtml(await response.text());
       }
       const parsed = parseInventoryPage(html, includeCatalogueLinks);
@@ -291,11 +304,13 @@ async function collectComcInventory(firstPage, allowPartial, includeCatalogueLin
       ? "COMC redirected or the request failed. Check that you are still signed in."
       : error.message;
     messages.push("Stopped after " + pages.length + " verified pages. " + detail);
-    return {
-      messages,
-      capture: allowPartial && pages.length ? { pages } : undefined,
-    };
+    if (allowPartial && pages.length) return { messages, capture: { pages } };
+    if (error instanceof ComcHttpError) {
+      return { messages, access: error.access, step: error.step };
+    }
+    if (error?.name === "TimeoutError") return { messages, readerTimeout: true };
+    return { messages };
   }
 }
 
-export { defaultComcPagePaceMs, inventoryManagerUrl, parseComcHtml, parseInventoryPage, visibleText, collectComcInventory };
+export { ComcHttpError, defaultComcPagePaceMs, inventoryManagerUrl, parseComcHtml, parseInventoryPage, visibleText, collectComcInventory };

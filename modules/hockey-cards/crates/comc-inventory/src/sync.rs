@@ -1,9 +1,10 @@
-//! Durable checkpoints for manual COMC synchronization.
+//! Durable checkpoints and job intent for COMC synchronization.
 use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference, market::MarketView,
-    sales::CardReference, InventoryError,
+    sales::{CardReference, SalesHistory, SalesObservation},
+    InventoryError,
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 // Existing runs saved phase 2 before inventory captures included catalogue links.
@@ -112,6 +113,17 @@ pub struct SyncProgress {
     market_filter: MarketFilter,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncJobState {
+    pub active: bool,
+    pub retry_attempt: u8,
+    pub retry_at_ms: Option<u64>,
+    #[serde(skip)]
+    pub retry_step: Option<String>,
+    pub message: Option<String>,
+}
+
 pub enum SyncStep {
     Inventory,
     Market { page: u16, filter: MarketFilter },
@@ -124,13 +136,26 @@ pub enum SyncStep {
     Finished,
 }
 
+impl SyncStep {
+    pub fn retry_key(&self) -> String {
+        match self {
+            Self::Inventory => "inventory".into(),
+            Self::Market { page, .. } => format!("market:{page}"),
+            Self::MatchOwned(item) => format!("owned:{item}"),
+            Self::Sales { id, .. } => format!("sales:{id}"),
+            Self::Finished => "finished".into(),
+        }
+    }
+}
+
 pub struct ComcSync<'a>(pub &'a CatalogIndex);
 
 pub struct SalesCheck {
+    pub observation: Option<SalesObservation>,
     pub head: Option<String>,
     pub unchanged: bool,
+    pub incremental: bool,
     pub no_sales: bool,
-    pub added: usize,
     pub limited: bool,
 }
 
@@ -155,6 +180,15 @@ impl ComcSync<'_> {
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
              INSERT OR IGNORE INTO comc_sync_run(id) VALUES (1);
+             CREATE TABLE IF NOT EXISTS comc_sync_job (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0, 1)),
+                retry_attempt INTEGER NOT NULL DEFAULT 0 CHECK(retry_attempt BETWEEN 0 AND 255),
+                retry_at_ms INTEGER CHECK(retry_at_ms >= 0),
+                retry_step TEXT,
+                message TEXT
+             );
+             INSERT OR IGNORE INTO comc_sync_job(id) VALUES (1);
              CREATE TABLE IF NOT EXISTS comc_sync_market_progress (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 stop_reason INTEGER,
@@ -261,8 +295,20 @@ impl ComcSync<'_> {
 
     pub fn start_or_resume(&self, scope: SalesScope) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
-        let tx = db.transaction()?;
-        if tx.execute(
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if Self::start_next_run(&tx, scope)? {
+            tx.execute(
+                "UPDATE comc_sync_job SET active = 0, retry_attempt = 0,
+                    retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn start_next_run(tx: &Transaction<'_>, scope: SalesScope) -> Result<bool, InventoryError> {
+        let started = tx.execute(
             "UPDATE comc_sync_run SET generation = generation + 1,
                  phase = CASE WHEN ?2 THEN 1 ELSE 0 END, owned = 0,
                  market_pages = 0, market_gap = 0, market_baseline = 0, full_catalogue = ?1,
@@ -275,15 +321,89 @@ impl ComcSync<'_> {
                 scope == SalesScope::MarketOnly,
                 scope != SalesScope::FullCatalogue,
             ],
-        )? != 0
-        {
+        )? != 0;
+        if started {
             tx.execute_batch(
                 "DELETE FROM comc_sync_market_seen;
                  DELETE FROM comc_sync_sales_queue;
                  DELETE FROM comc_sync_market_progress;",
             )?;
         }
+        Ok(started)
+    }
+
+    pub fn job_state(&self) -> Result<SyncJobState, InventoryError> {
+        Ok(self.0.connection()?.query_row(
+            "SELECT active, retry_attempt, retry_at_ms, retry_step, message
+             FROM comc_sync_job WHERE id = 1",
+            [],
+            |row| {
+                Ok(SyncJobState {
+                    active: row.get(0)?,
+                    retry_attempt: row.get(1)?,
+                    retry_at_ms: row.get(2)?,
+                    retry_step: row.get(3)?,
+                    message: row.get(4)?,
+                })
+            },
+        )?)
+    }
+
+    pub fn start_job(&self, scope: SalesScope, now_ms: u64) -> Result<(), InventoryError> {
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let started = Self::start_next_run(&tx, scope)?;
+        tx.execute(
+            "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
+                retry_step = NULL, message = NULL
+             WHERE id = 1 AND (?1 OR retry_at_ms IS NULL OR retry_at_ms <= ?2)",
+            params![started, now_ms],
+        )?;
+        // A manual resume grants a fresh retry budget, but an unexpired
+        // provider deadline still applies before the next request.
+        tx.execute("UPDATE comc_sync_job SET active = 1, retry_attempt = 0, retry_step = NULL WHERE id = 1", [])?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_job_retry(
+        &self,
+        attempt: u8,
+        retry_at_ms: u64,
+        step: &str,
+        message: &str,
+    ) -> Result<(), InventoryError> {
+        self.0.connection()?.execute(
+            "UPDATE comc_sync_job SET retry_attempt = ?1, retry_at_ms = ?2,
+                retry_step = ?3, message = ?4 WHERE id = 1",
+            params![attempt, retry_at_ms, step, message],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_job_retry(&self) -> Result<(), InventoryError> {
+        self.0.connection()?.execute(
+            "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
+                retry_step = NULL, message = NULL WHERE id = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn stop_job(&self, message: Option<&str>) -> Result<(), InventoryError> {
+        self.0.connection()?.execute(
+            "UPDATE comc_sync_job SET active = 0, message = coalesce(?1, message) WHERE id = 1",
+            [message],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_job(&self) -> Result<(), InventoryError> {
+        self.0.connection()?.execute(
+            "UPDATE comc_sync_job SET active = 0, retry_attempt = 0,
+                retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1",
+            [],
+        )?;
         Ok(())
     }
 
@@ -627,7 +747,30 @@ impl ComcSync<'_> {
 
     pub fn save_sales(&self, id: &str, check: SalesCheck) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
-        let tx = db.transaction()?;
+        // Save observations and their checkpoint together so a retry cannot lose
+        // the added-row count after importing sales but before recording progress.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pending: Option<bool> = tx
+            .query_row(
+                "SELECT checked_at IS NULL FROM comc_sync_sales_queue WHERE catalog_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match pending {
+            Some(true) => {}
+            Some(false) => return Ok(()),
+            None => {
+                return Err(InventoryError::Invalid("The COMC sales check is no longer queued."));
+            }
+        }
+        let added = match check.observation {
+            Some(observation) => {
+                SalesHistory::save_in_transaction(&tx, observation, id)?.added
+            }
+            None => 0,
+        };
+        let unchanged = check.unchanged || check.incremental && added == 0;
         // A bounded read saves observed rows but leaves the verified history
         // checkpoint in place when overlap could not be established.
         if !check.limited {
@@ -646,7 +789,7 @@ impl ComcSync<'_> {
         }
         tx.execute(
             "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, unchanged = ?2, sales_added = ?3, no_sales = ?4
-             WHERE catalog_id = ?1", params![id, check.unchanged, check.added, check.no_sales],
+             WHERE catalog_id = ?1", params![id, unchanged, added, check.no_sales],
         )?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",

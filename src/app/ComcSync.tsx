@@ -28,6 +28,15 @@ type SyncProgress = {
   updatedAt: string;
 };
 
+type SyncStatus = {
+  progress: SyncProgress;
+  running: boolean;
+  stopping: boolean;
+  retryAttempt: number;
+  retryAtMs: number | null;
+  message: string | null;
+};
+
 const labels: Record<Phase, string> = {
   inventory: "Reading owned inventory",
   market: "Reading Recently Added hockey listings",
@@ -52,58 +61,95 @@ export function ComcSync({ sessionId, onProgress }: {
   sessionId: string;
   onProgress: (progress: SyncProgress) => void;
 }) {
-  const [progress, setProgress] = useState<SyncProgress>();
-  const [running, setRunning] = useState(false);
+  const [status, setStatus] = useState<SyncStatus>();
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const stop = useRef(false);
+  const actionPending = useRef(false);
+  const requestVersion = useRef(0);
+  const previousProgress = useRef<SyncProgress | undefined>(undefined);
+  const progressChanged = useRef(onProgress);
+  progressChanged.current = onProgress;
+
+  function apply(next: SyncStatus) {
+    const previous = previousProgress.current;
+    previousProgress.current = next.progress;
+    setStatus(next);
+    setNow(Date.now());
+    setError("");
+    if (previous && next.progress.phase === "finished" &&
+        (previous.phase !== "finished" || previous.startedAt !== next.progress.startedAt)) {
+      progressChanged.current(next.progress);
+    }
+  }
 
   useEffect(() => {
     let active = true;
-    void invoke<SyncProgress>("hockey_sync_status", { sessionId }).then(
-      status => { if (active) setProgress(status); },
-      cause => { if (active) setError(errorMessage(cause)); },
-    );
-    return () => { active = false; stop.current = true; };
+    let timer: number | undefined;
+    previousProgress.current = undefined;
+    actionPending.current = false;
+    setStatus(undefined);
+    setPending(false);
+    setError("");
+    async function refresh() {
+      if (!actionPending.current) {
+        const request = ++requestVersion.current;
+        try {
+          const next = await invoke<SyncStatus>("hockey_sync_status", { sessionId });
+          if (active && request === requestVersion.current) apply(next);
+        } catch (cause) {
+          if (active && request === requestVersion.current) setError(errorMessage(cause));
+        }
+      }
+      if (active) timer = window.setTimeout(refresh, 1_000);
+    }
+    void refresh();
+    return () => {
+      active = false;
+      ++requestVersion.current;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [sessionId]);
 
-  const retryAt = progress?.rateLimit?.retryAtMs ?? 0;
+  async function perform(action: "start" | "stop", salesScope?: SalesScope) {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setPending(true);
+    setError("");
+    const request = ++requestVersion.current;
+    try {
+      const next = action === "start"
+        ? await invoke<SyncStatus>("hockey_sync_start", { sessionId, salesScope })
+        : await invoke<SyncStatus>("hockey_sync_stop", { sessionId });
+      if (request === requestVersion.current) apply(next);
+    } catch (cause) {
+      if (request === requestVersion.current) setError(errorMessage(cause));
+    } finally {
+      if (request === requestVersion.current) {
+        actionPending.current = false;
+        setPending(false);
+      }
+    }
+  }
+
+  const progress = status?.progress;
+  const running = status?.running ?? false;
+  const stopping = status?.stopping ?? false;
+  const rateLimitAt = progress?.rateLimit?.retryAtMs ?? 0;
+  const retryAt = status?.retryAtMs ?? 0;
+  const deadline = Math.max(rateLimitAt, retryAt);
   useEffect(() => {
-    if (!retryAt) return;
+    if (!deadline) return;
     setNow(Date.now());
     const timer = window.setInterval(() => {
       const current = Date.now();
       setNow(current);
-      if (current >= retryAt) window.clearInterval(timer);
+      if (current >= deadline) window.clearInterval(timer);
     }, 250);
     return () => window.clearInterval(timer);
-  }, [retryAt]);
+  }, [deadline]);
 
-  async function run(salesScope: SalesScope) {
-    stop.current = false;
-    setRunning(true);
-    setError("");
-    try {
-      let start = true;
-      while (!stop.current) {
-        const status = await invoke<SyncProgress>("hockey_sync_step", { sessionId, start, salesScope });
-        setNow(Date.now());
-        setProgress(status);
-        onProgress(status);
-        if (status.phase === "finished") break;
-        start = false;
-        const deadline = status.rateLimit?.retryAtMs ?? 0;
-        while (!stop.current && Date.now() < deadline) {
-          await new Promise(resolve => window.setTimeout(resolve, Math.max(0, Math.min(250, deadline - Date.now()))));
-        }
-      }
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setRunning(false);
-    }
-  }
-
+  const rateLimitSeconds = Math.max(0, Math.ceil((rateLimitAt - now) / 1000));
   const retrySeconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
   const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked);
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0);
@@ -112,19 +158,27 @@ export function ComcSync({ sessionId, onProgress }: {
     ? "Preparing sales checks"
     : progress && labels[progress.phase];
   return <section aria-label="COMC sync">
-    <button type="button" disabled={running || !progress} onClick={() => void run(resumable ? progress.salesScope : "regular")}>
+    <button type="button" disabled={running || pending || !progress} onClick={() => void perform("start", resumable ? progress.salesScope : "regular")}>
       {resumable ? "Resume COMC sync" : "Sync COMC"}
     </button>{" "}
     {progress?.phase === "finished" && <>
-      <button type="button" disabled={running}
-        onClick={() => void run("marketOnly")}>Market only</button>{" "}
-      <button type="button" disabled={running}
-        onClick={() => void run("fullCatalogue")}>Full catalogue scan</button>
+      <button type="button" disabled={running || pending}
+        onClick={() => void perform("start", "marketOnly")}>Market only</button>{" "}
+      <button type="button" disabled={running || pending}
+        onClick={() => void perform("start", "fullCatalogue")}>Full catalogue scan</button>
     </>}
-    {running && <button type="button" onClick={() => { stop.current = true; }}>Stop after current step</button>}
+    {running && <button type="button" disabled={stopping || pending} onClick={() => void perform("stop")}>
+      {stopping ? "Stopping after current step…" : "Stop after current step"}
+    </button>}
     {error && <p role="alert">{error}</p>}
-    {progress?.rateLimit && retrySeconds > 0 && <p role="status">
-      COMC returned HTTP 429. {running ? "Retrying" : "Rate-limit cooldown ends"} in {retrySeconds}s
+    {status?.message && <p role={running ? "status" : "alert"}>
+      {status.message}
+      {running && status.retryAttempt > 0 && <> Retry {status.retryAttempt} of 3{retrySeconds > 0 ? ` in ${retrySeconds}s` : " now"}.</>}
+      {running && status.retryAttempt === 0 && retrySeconds > 0 && ` Retrying in ${retrySeconds}s.`}
+      {!running && retrySeconds > 0 && ` Retry available in ${retrySeconds}s.`}
+    </p>}
+    {progress?.rateLimit && rateLimitSeconds > 0 && <p role="status">
+      COMC returned HTTP 429. {running ? "Retrying" : "Rate-limit cooldown ends"} in {rateLimitSeconds}s
       {progress.rateLimit.attempt > 1 ? ` (attempt ${progress.rateLimit.attempt})` : ""}.
     </p>}
     {progress && (running || previousRun || progress.phase !== "finished") && <div role="status">

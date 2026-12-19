@@ -158,9 +158,5 @@ fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<I
 }
 
 fn page_error(error: crate::windows::ComcPageError) -> String {
-    match error {
-        crate::windows::ComcPageError::NeedsSignIn =>
-            "Connect COMC in Overlay Forge, then resume indexing.".into(),
-        crate::windows::ComcPageError::Unavailable(message) => message,
-    }
+    error.into_message("Connect COMC in Overlay Forge, then resume indexing.")
 }
