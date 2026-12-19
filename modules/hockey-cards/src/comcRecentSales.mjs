@@ -1,4 +1,4 @@
-import { parseComcHtml, visibleText } from "./comcInventoryCapture.mjs";
+import { defaultComcPagePaceMs, parseComcHtml, visibleText } from "./comcInventoryCapture.mjs";
 
 const formPrefix = "ctl00_ContentPlaceHolder1_";
 const salesTableId = formPrefix + "gvItemsSold";
@@ -182,7 +182,7 @@ class ComcSalesHttpError extends Error {
   }
 }
 
-async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit) {
+async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit, paceMs = defaultComcPagePaceMs) {
   const lastPage = Math.min(maxPages, salesPageLimit);
   const signal = AbortSignal.timeout(1_200_000);
   const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal };
@@ -234,7 +234,7 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
       break;
     }
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);
-    await new Promise((resolve) => setTimeout(resolve, 75));
+    await new Promise((resolve) => setTimeout(resolve, paceMs));
     currentPage = await load(url, "Recent Sales page " + (page + 1) + " (POST)", { method: "POST", body });
   }
   throw new Error("COMC Recent Sales exceeds the 999-page scan limit.");

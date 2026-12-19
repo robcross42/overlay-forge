@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.8 - 2026-12-19
+
+### 2026-12-19
+
+#### Changed
+
+- 04:33:39 EST - Tune COMC request pacing using a 500 ms base delay and a minimum 1.5-second interval between sync step starts. Use a single bounded preview override for the base delay and preserve provider Retry-After cooldowns (#122).
+
+#### Validation
+
+- 04:50:31 EST - Completed the remaining 460 sales checks with zero HTTP 429 responses, including 388 unchanged checks. One unrelated page timeout retained the checkpoint and resumed after the monitor selected Resume. Minimum observed successful step-start spacing was 1,506 ms. Frontend and Ubuntu native debug builds passed.
+
 ## 1.14.7 - 2026-12-18
 
 ### 2026-12-18

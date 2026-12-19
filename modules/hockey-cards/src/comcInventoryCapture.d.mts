@@ -6,6 +6,7 @@ export type CapturedPage = {
 };
 export type InventoryCapture = { pages: CapturedPage[] };
 
+export const defaultComcPagePaceMs: number;
 export const inventoryManagerUrl: string;
 export function parseComcHtml(markup: string): DocumentFragment;
 export function visibleText(element: Element): string;
@@ -15,7 +16,7 @@ export function parseInventoryPage(html: Document | DocumentFragment, includeCat
   nextTarget: string | undefined;
   pageSize: HTMLSelectElement;
 } | null;
-export function collectComcInventory(firstPage: Document | undefined, allowPartial: boolean, includeCatalogueLinks?: boolean): Promise<{
+export function collectComcInventory(firstPage: Document | undefined, allowPartial: boolean, includeCatalogueLinks?: boolean, paceMs?: number): Promise<{
   messages: string[];
   capture?: InventoryCapture;
 }>;
