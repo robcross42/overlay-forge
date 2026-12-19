@@ -253,7 +253,7 @@ async fn hockey_inventory_query(
         let inventory = state.hockey_inventory.as_ref().ok_or_else(ApiError::forbidden)?;
         inventory.query(query).map(Json).map_err(|error| match error {
             InventoryError::Invalid(message) => ApiError(StatusCode::BAD_REQUEST, message),
-            InventoryError::Unavailable => ApiError::unavailable(),
+            InventoryError::Busy | InventoryError::Unavailable => ApiError::unavailable(),
         })
     })
     .await

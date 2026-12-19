@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.15.0 - 2026-12-19
+
+### 2026-12-19
+
+#### Added
+
+- 04:57:25 EST - Run COMC sync in an app-owned background worker with saved running intent, scope, checkpoints, and up to three bounded retries of recoverable failures. Preserve provider Retry-After, report retry state in Scan, and keep sales imports and their queue checkpoints atomic (#116).
+
+#### Validation
+
+- 05:06:08 EST - Ubuntu preview advanced sales checks while Home was open, recovered a deliberately brief SQLite write lock on the first automatic retry, and retained a stopped checkpoint across restart. An interrupted active job was reclaimed after administrator login and paused safely for COMC sign-in. A real card-page timeout exhausted the 0/5/30-second retry sequence and displayed the paused checkpoint. Frontend and native debug builds passed. Server check was blocked by the existing locked `bytes` dependency version being unavailable from the configured registry.
+
 ## 1.14.8 - 2026-12-19
 
 ### 2026-12-19

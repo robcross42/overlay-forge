@@ -82,9 +82,13 @@ impl ScanStepTrace {
         PENDING_RATE_LIMIT.swap(0, Ordering::AcqRel).checked_sub(1)
     }
 
+    pub(crate) fn restore_rate_limit_ms(retry_after_ms: u64) {
+        PENDING_RATE_LIMIT.fetch_max(retry_after_ms.saturating_add(1), Ordering::AcqRel);
+    }
+
     pub(super) fn observe_rate_limit(&self, retry_after_ms: u64, source: &str) {
         if self.0.is_some() {
-            PENDING_RATE_LIMIT.fetch_max(retry_after_ms.saturating_add(1), Ordering::AcqRel);
+            Self::restore_rate_limit_ms(retry_after_ms);
             self.log_rate_limit(format_args!(
                 "http_429 source={source} retry_after_ms={retry_after_ms}"
             ));

@@ -1,5 +1,5 @@
 //! Product-owned SQLite storage for completed sales observed on COMC card pages.
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
@@ -391,6 +391,40 @@ impl SalesHistory {
         observation: SalesObservation,
         transcribed: bool,
     ) -> Result<SalesImport, InventoryError> {
+        let capture = PreparedSalesCapture::new(observation, transcribed)?;
+        let mut db = self.connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let imported = capture.save(&tx)?;
+        tx.commit()?;
+        Ok(imported)
+    }
+
+    pub(crate) fn save_in_transaction(
+        tx: &Transaction<'_>,
+        observation: SalesObservation,
+        expected_catalog_id: &str,
+    ) -> Result<SalesImport, InventoryError> {
+        let capture = PreparedSalesCapture::new(observation, false)?;
+        if capture.catalog_id != expected_catalog_id {
+            return Err(InventoryError::Invalid(
+                "The COMC sales page does not match the queued card.",
+            ));
+        }
+        capture.save(tx)
+    }
+}
+
+struct PreparedSalesCapture {
+    catalog_id: String,
+    base: String,
+    evidence: String,
+    currency_basis: &'static str,
+    capture: String,
+    sales: Vec<SaleRow>,
+}
+
+impl PreparedSalesCapture {
+    fn new(observation: SalesObservation, transcribed: bool) -> Result<Self, InventoryError> {
         let card = CardReference::from_market_url(&observation.source_url)?;
         let source = card
             .source_url
@@ -403,7 +437,8 @@ impl SalesHistory {
                 .rsplitn(4, '/')
                 .nth(3)
                 .ok_or(InventoryError::Unavailable)?
-        };
+        }
+        .to_owned();
         let evidence = if transcribed {
             format!("User-provided COMC Recent Sales transcription from {source}")
         } else {
@@ -424,9 +459,18 @@ impl SalesHistory {
         }
         let mut sales = observation.sales;
         let capture = fingerprint(&card.catalog_id, &mut sales);
-        let mut db = self.connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if !has_catalog_cards(&tx)? {
+        Ok(Self {
+            catalog_id: card.catalog_id,
+            base,
+            evidence,
+            currency_basis,
+            capture,
+            sales,
+        })
+    }
+
+    fn save(self, tx: &Transaction<'_>) -> Result<SalesImport, InventoryError> {
+        if !has_catalog_cards(tx)? {
             tx.execute_batch(
                 "CREATE TABLE comc_sales_cards (
                     catalog_id TEXT PRIMARY KEY NOT NULL
@@ -442,16 +486,15 @@ impl SalesHistory {
         tx.execute(
             "INSERT INTO comc_sales_cards(catalog_id, source_url) VALUES(?1, ?2)
              ON CONFLICT(catalog_id) DO UPDATE SET source_url = excluded.source_url",
-            params![card.catalog_id, base],
+            params![self.catalog_id, self.base],
         )?;
         let inserted = tx.execute(
             "INSERT INTO comc_sales_captures(capture_sha256, source_file, source_url, captured_at, currency_basis)
              VALUES(?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?4)
              ON CONFLICT(capture_sha256) DO NOTHING",
-            params![capture, evidence, base, currency_basis],
+            params![self.capture, self.evidence, self.base, self.currency_basis],
         )?;
         if inserted == 0 {
-            tx.commit()?;
             return Ok(SalesImport { added: 0 });
         }
         let mut known = BTreeMap::<SaleRow, usize>::new();
@@ -462,7 +505,7 @@ impl SalesHistory {
                  GROUP BY sold_on, price_cents, currency, item_uid",
             )?;
             for row in
-                statement.query_map([&card.catalog_id], |row| Ok((read_row(row)?, row.get(4)?)))?
+                statement.query_map([&self.catalog_id], |row| Ok((read_row(row)?, row.get(4)?)))?
             {
                 let (sale, count) = row?;
                 known.insert(sale, count);
@@ -470,18 +513,17 @@ impl SalesHistory {
         }
         let mut seen = BTreeMap::new();
         let mut added = 0;
-        for (index, sale) in sales.into_iter().enumerate() {
+        for (index, sale) in self.sales.into_iter().enumerate() {
             let count = seen.entry(sale.clone()).or_insert(0);
             *count += 1;
             if *count > known.get(&sale).copied().unwrap_or(0) {
                 added += tx.execute(
                     "INSERT INTO comc_sales_observations(capture_sha256, row_number, catalog_id, item_uid, sold_on, price_cents, currency)
                      VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![capture, index + 1, card.catalog_id, sale.item_uid, sale.sold_on, sale.price_cents, sale.currency],
+                    params![self.capture, index + 1, self.catalog_id, sale.item_uid, sale.sold_on, sale.price_cents, sale.currency],
                 )?;
             }
         }
-        tx.commit()?;
         Ok(SalesImport { added })
     }
 }

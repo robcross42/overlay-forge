@@ -167,7 +167,7 @@ pub(crate) async fn authorized_input<T: DeserializeOwned>(
 pub(crate) fn api_error(error: InventoryError) -> ApiError {
     match error {
         InventoryError::Invalid(message) => ApiError(StatusCode::BAD_REQUEST, message),
-        InventoryError::Unavailable => ApiError::unavailable(),
+        InventoryError::Busy | InventoryError::Unavailable => ApiError::unavailable(),
     }
 }
 
