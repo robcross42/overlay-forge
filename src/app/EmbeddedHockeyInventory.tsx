@@ -1,4 +1,6 @@
 import { ComcSync } from "./ComcSync";
+import { HockeyBrowse } from "./HockeyBrowse";
+import type { SearchCriteria } from "./comcSearch";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComcInventory, type InventoryRefresh, type InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
@@ -14,6 +16,7 @@ const sections = [
   { id: "inventory", label: "Inventory" },
   { id: "history", label: "My COMC History" },
   { id: "sales", label: "Sales Index" },
+  { id: "browse", label: "Browse" },
   { id: "scan", label: "Scan" },
   { id: "settings", label: "Settings" },
 ] as const;
@@ -26,6 +29,8 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
 }) {
   const [section, setSection] = useState<HockeySection>("inventory");
   const [requestedCard, setRequestedCard] = useState<{ url: string }>();
+  const [requestedCriteria, setRequestedCriteria] = useState<SearchCriteria>();
+  const [requestedResults, setRequestedResults] = useState<{ criteria: SearchCriteria }>();
   const pane = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
   const [available, setAvailable] = useState<HockeyAvailability>();
@@ -65,6 +70,21 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
     pane.current?.scrollTo(0, 0);
   }, [section, requestedCard]);
 
+  function viewSales(url: string) {
+    setRequestedCard({ url });
+    setSection("sales");
+  }
+
+  function scanCriteria(criteria: SearchCriteria) {
+    setRequestedCriteria({ ...criteria });
+    setSection("scan");
+  }
+
+  function viewResults(criteria: SearchCriteria) {
+    setRequestedResults({ criteria: { ...criteria } });
+    setSection("browse");
+  }
+
   return <div className="hockey-workspace">
     <nav className="hockey-section-nav" aria-label="Hockey Cards sections">
       <p className="hockey-connection" data-connected={panels.connected} role="status">
@@ -100,8 +120,13 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
         </details>}
         {available && !available.sales && !available.market && <p>Saved sales and listings are unavailable.</p>}
       </section>
+      <section id="hockey-browse" hidden={section !== "browse"} aria-label="Browse">
+        {available?.sales && <HockeyBrowse key={sessionId} sessionId={sessionId} visible={section === "browse"} revision={revision}
+          requestedResults={requestedResults} onScan={scanCriteria} onViewSales={viewSales} />}
+        {available && !available.sales && <p>The saved catalogue is unavailable.</p>}
+      </section>
       <section id="hockey-scan" hidden={section !== "scan"} aria-label="Scan">
-        {available?.inventoryRefresh && available.sales ? <ComcSync sessionId={sessionId}
+        {available?.inventoryRefresh && available.sales ? <ComcSync sessionId={sessionId} revision={revision} requestedCriteria={requestedCriteria} onViewResults={viewResults}
           onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />
           : available && <p>COMC sync is unavailable.</p>}
         <div className="hockey-hourly">

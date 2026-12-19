@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
-    catalog_index::CatalogPage, import::InventoryCapture, market::MarketView,
+    catalog_index::CatalogPage, import::InventoryCapture, market::{AuctionListing, MarketView, valid_auction_url},
     sync::MarketFilter,
     sales::{SaleRow, SalesReadCheckpoint},
 };
@@ -256,6 +256,8 @@ pub struct RecentSalesCapture {
 #[derive(Deserialize)]
 pub struct MarketSyncPage {
     pub market: Option<MarketView>,
+    #[serde(default)]
+    pub auctions: Vec<AuctionListing>,
     pub next: bool,
 }
 
@@ -273,7 +275,9 @@ enum CaptureKind {
     RecentSales,
     Catalog,
     MarketSync(u16, MarketFilter),
+    ScopedMarket(u16),
     OwnedCard,
+    AuctionCard,
 }
 
 type PageReply = Result<Capture, ComcPageError>;
@@ -337,8 +341,9 @@ impl CaptureKind {
             Self::Inventory { .. } => "inventory",
             Self::RecentSales => "recent-sales-card",
             Self::Catalog => "catalogue",
-            Self::MarketSync(..) => "recently-added",
+            Self::MarketSync(..) | Self::ScopedMarket(_) => "recently-added",
             Self::OwnedCard => "owned-card-match",
+            Self::AuctionCard => "auction-card-match",
         }
     }
 
@@ -348,8 +353,9 @@ impl CaptureKind {
             Self::Inventory { .. } => "COMC Inventory Manager",
             Self::RecentSales => "COMC card page (initial GET)",
             Self::Catalog => "COMC catalogue page (initial GET)",
-            Self::MarketSync(..) => "COMC Recently Added page",
+            Self::MarketSync(..) | Self::ScopedMarket(_) => "COMC Recently Added page",
             Self::OwnedCard => "COMC owned card page",
+            Self::AuctionCard => "COMC auction listing page",
         }
     }
 
@@ -367,8 +373,9 @@ impl CaptureKind {
             Self::RecentSales => (CARD_PAGE_TIMEOUT, Some(RecentSalesTimeout::InitialPage)),
             Self::Watch { .. } => ("COMC did not finish loading. Check your connection and try again.", None),
             Self::Catalog => ("COMC catalogue did not finish loading. Check your connection and try again.", None),
-            Self::MarketSync(..) => ("COMC Recently Added did not finish loading.", None),
+            Self::MarketSync(..) | Self::ScopedMarket(_) => ("COMC Recently Added did not finish loading.", None),
             Self::OwnedCard => ("The owned COMC item did not finish loading.", None),
+            Self::AuctionCard => ("The COMC auction listing did not finish loading.", None),
         };
         ComcPageError::Transient { message: message.into(), retry_after_ms: 0, timeout }
     }
@@ -1138,6 +1145,31 @@ impl ComcWatchBrowser {
         }
     }
 
+    pub fn read_scoped_market(&self, path: &str, page: u16) -> Result<MarketSyncPage, ComcPageError> {
+        if !path.starts_with("/Cards/Hockey/") || !(1..=100).contains(&page) {
+            return Err(ComcPageError::unavailable("Invalid COMC search page."));
+        }
+        let Some(path_without_size) = path.strip_suffix(",i100") else {
+            return Err(ComcPageError::unavailable("Invalid COMC search page size."));
+        };
+        let base = format!("https://www.comc.com{path_without_size}");
+        let url = if page == 1 { format!("{base},i100") } else { format!("{base},p{page},i100") };
+        match self.read(&url, CaptureKind::ScopedMarket(page), PAGE_TIMEOUT)? {
+            Capture::MarketSync(result) => Ok(result),
+            _ => Err(ComcPageError::unavailable("Invalid COMC search response.")),
+        }
+    }
+
+    pub fn resolve_auction_card(&self, url: &str) -> Result<Option<String>, ComcPageError> {
+        if !valid_auction_url(url) {
+            return Err(ComcPageError::unavailable("Invalid COMC auction listing URL."));
+        }
+        match self.read(url, CaptureKind::AuctionCard, PAGE_TIMEOUT)? {
+            Capture::OwnedCard(result) => Ok(result.url),
+            _ => Err(ComcPageError::unavailable("Invalid COMC auction card response.")),
+        }
+    }
+
     pub fn resolve_owned_card(&self, item_id: &str) -> Result<Option<String>, ComcPageError> {
         if item_id.is_empty() || item_id.len() > 20 || !item_id.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(ComcPageError::unavailable("Invalid COMC item ID."));
@@ -1361,8 +1393,9 @@ impl PendingPage {
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch { .. } => "The COMC watch page could not load.",
                         CaptureKind::Catalog => "The COMC catalogue page could not load.",
-                        CaptureKind::MarketSync(..) => "The COMC Recently Added page could not load.",
+                        CaptureKind::MarketSync(..) | CaptureKind::ScopedMarket(_) => "The COMC Recently Added page could not load.",
                         CaptureKind::OwnedCard => "The owned COMC item could not load.",
+                        CaptureKind::AuctionCard => "The COMC auction listing could not load.",
                     };
                     let failure = if let Some(challenge) = request.challenge {
                         challenge.incomplete()
@@ -1406,7 +1439,8 @@ impl PendingPage {
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
             CaptureKind::Inventory { .. } | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
-            CaptureKind::Watch { .. } | CaptureKind::MarketSync(..) | CaptureKind::OwnedCard => PageLoadEvent::Finished,
+            CaptureKind::Watch { .. } | CaptureKind::MarketSync(..) | CaptureKind::ScopedMarket(_)
+                | CaptureKind::OwnedCard | CaptureKind::AuctionCard => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
         if !(can_read || event == PageLoadEvent::Started) {
@@ -1420,6 +1454,7 @@ impl PendingPage {
         }
         request.evaluating = can_read;
         let expected_url = url.clone();
+        let requested_url = request.url.clone();
         let kind = request.kind;
         let scan_trace = request.scan_trace.clone();
         let started = request.started;
@@ -1459,7 +1494,7 @@ impl PendingPage {
                         if event != PageLoadEvent::Started {
                             return;
                         }
-                        if matches!(kind, CaptureKind::OwnedCard) && matches!(response.status, 404 | 410) {
+                        if matches!(kind, CaptureKind::OwnedCard | CaptureKind::AuctionCard) && matches!(response.status, 404 | 410) {
                             let _ = send.try_send(PageEvent::Complete(Ok(Capture::OwnedCard(OwnedCard { url: None }))));
                             return;
                         }
@@ -1591,6 +1626,25 @@ impl PendingPage {
                             "readRecentlyAddedSync(document, location, {page}, {})",
                             filter == MarketFilter::BuyNow
                         ));
+                        webview.evaluate_javascript(
+                            &scan_trace.document_script(script.as_deref().unwrap_or("null")),
+                            Some(COMC_SCRIPT_WORLD), None,
+                            None::<&webkit2gtk::gio::Cancellable>, handle_result,
+                        );
+                    }
+                    CaptureKind::ScopedMarket(page) => {
+                        let path = serde_json::to_string(requested_url.path()).unwrap_or_default();
+                        let script = comc_script(&format!(
+                            "readScopedRecentlyAdded(document, location, {path}, {page})"
+                        ));
+                        webview.evaluate_javascript(
+                            &scan_trace.document_script(script.as_deref().unwrap_or("null")),
+                            Some(COMC_SCRIPT_WORLD), None,
+                            None::<&webkit2gtk::gio::Cancellable>, handle_result,
+                        );
+                    }
+                    CaptureKind::AuctionCard => {
+                        let script = comc_script("readAuctionCard(document, location)");
                         webview.evaluate_javascript(
                             &scan_trace.document_script(script.as_deref().unwrap_or("null")),
                             Some(COMC_SCRIPT_WORLD), None,

@@ -1,0 +1,179 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import {
+  describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
+  type BrowseCardPage, type BrowseSet, type SearchCriteria,
+} from "./comcSearch";
+
+const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+function observedDate(value: string) {
+  const time = new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
+  return Number.isNaN(time.getTime()) ? value : time.toLocaleDateString();
+}
+
+type ResultQuery =
+  | { year: number; set: string }
+  | { criteria: SearchCriteria };
+
+function CardResults({ sessionId, query, revision, onViewSales }: {
+  sessionId: string;
+  query: ResultQuery;
+  revision: number;
+  onViewSales: (url: string) => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<BrowseCardPage>();
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setPage(undefined);
+    setError("");
+    const command = "criteria" in query ? "hockey_search_results" : "hockey_browse_cards";
+    void invoke<BrowseCardPage>(command, { sessionId, ...query, offset }).then(
+      result => {
+        if (!active) return;
+        if (offset > 0 && result.total <= offset) setOffset(0);
+        else setPage(result);
+      },
+      cause => { if (active) setError(searchError(cause, "Could not load indexed cards.")); },
+    );
+    return () => { active = false; };
+  }, [sessionId, query, offset, revision, reload]);
+
+  return <>
+    {error && <p role="alert">{error} <button type="button" onClick={() => setReload(value => value + 1)}>Retry</button></p>}
+    {!page && !error && <p role="status">Loading indexed cards…</p>}
+    {page && <>
+      <div className="comc-inventory-summary">
+        <p role="status">{page.total > 0
+          ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${"criteria" in query ? "listing results" : "indexed cards"}.`
+          : "No cards indexed for this search yet."}</p>
+        <div className="hockey-inline-actions">
+          <button type="button" disabled={page.offset === 0} onClick={() => setOffset(Math.max(0, page.offset - page.pageSize))}>Previous</button>
+          <button type="button" disabled={page.offset + page.rows.length >= page.total} onClick={() => setOffset(page.offset + page.pageSize)}>Next</button>
+        </div>
+      </div>
+      {page.rows.length > 0 && <div className="comc-inventory-table" tabIndex={0} aria-label="Indexed cards">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Card</th>
+              <th scope="col">Copies for sale</th>
+              <th scope="col">Saved listing price (USD)</th>
+              <th scope="col">Sales</th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.rows.map(card => <tr key={`${card.catalogId}:${card.listingFormat ?? ""}`}>
+              <th scope="row">
+                {card.sourceUrl ? <a href={card.sourceUrl} target="_blank" rel="noreferrer">{card.title}</a> : card.title}
+              </th>
+              <td>{card.copiesForSale ?? "Unknown"}</td>
+              <td>
+                {card.askingCents != null && <>
+                  {card.listingFormat === "auction" ? "Bid " : card.listingFormat === "fixedPrice" ? "Asking " : ""}
+                  {dollars.format(card.askingCents / 100)}
+                </>}
+                {card.askingCents == null && "Unknown"}
+                {card.listingFormat === "auction" && card.listingUrl && <><br />
+                  <a href={card.listingUrl} target="_blank" rel="noreferrer">Open auction</a>
+                </>}
+                {card.observedAt && <small className="hockey-observed-at">
+                  {observedDate(card.observedAt)}
+                </small>}
+              </td>
+              <td><button type="button" onClick={() => onViewSales(card.sourceUrl || card.catalogId)}>View sales</button></td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>}
+    </>}
+  </>;
+}
+
+export function HockeyBrowse({ sessionId, visible, revision, requestedResults, onScan, onViewSales }: {
+  sessionId: string;
+  visible: boolean;
+  revision: number;
+  requestedResults?: { criteria: SearchCriteria };
+  onScan: (criteria: SearchCriteria) => void;
+  onViewSales: (url: string) => void;
+}) {
+  const [year, setYear] = useState(hockeyYears[0]);
+  const [selectedSet, setSelectedSet] = useState<BrowseSet>();
+  const [setFilter, setSetFilter] = useState("");
+  const [resultQuery, setResultQuery] = useState<ResultQuery>();
+  const [setRevision, setSetRevision] = useState(0);
+  const searchResults = !!resultQuery && "criteria" in resultQuery;
+  const { sets, error } = useIndexedSets(sessionId, year, visible && !searchResults, revision + setRevision);
+
+  useEffect(() => {
+    if (requestedResults) setResultQuery(requestedResults);
+  }, [requestedResults]);
+
+  function selectYear(value: number) {
+    setYear(value);
+    setSelectedSet(undefined);
+    setSetFilter("");
+    setResultQuery(undefined);
+  }
+
+  function selectSet(value: BrowseSet) {
+    setSelectedSet(value);
+    setResultQuery({ year, set: value.path });
+  }
+
+  const filtered = sets?.filter(set => set.name.toLocaleLowerCase().includes(setFilter.trim().toLocaleLowerCase()));
+
+  return <div className="hockey-browse">
+    {searchResults && resultQuery && "criteria" in resultQuery ? <section className="panel" aria-label="Search results">
+      <div className="comc-inventory-actions">
+        <button type="button" onClick={() => selectYear(resultQuery.criteria.year ?? year)}>Browse by year</button>
+        <button type="button" onClick={() => onScan(resultQuery.criteria)}>Scan again</button>
+      </div>
+      <h2>Search results</h2>
+      <p>{describeCriteria(resultQuery.criteria)}</p>
+      {visible && <CardResults key={JSON.stringify(resultQuery)} sessionId={sessionId} query={resultQuery}
+        revision={revision} onViewSales={onViewSales} />}
+    </section> : <>
+      <section className="panel" aria-label="Browse indexed hockey cards">
+        <h2>Browse years</h2>
+        <div className="hockey-year-buttons">
+          {hockeyYears.map(value => <button key={value} type="button" aria-pressed={value === year}
+            onClick={() => selectYear(value)}>{value}</button>)}
+        </div>
+        <div className="comc-inventory-summary">
+          <h3>{year} sets</h3>
+          <button type="button" onClick={() => onScan(newSearchCriteria(year))}>Scan this year</button>
+        </div>
+        {error && <p role="alert">{error} <button type="button" onClick={() => setSetRevision(value => value + 1)}>Retry</button></p>}
+        {!sets && !error && <p role="status">Loading indexed sets…</p>}
+        {sets?.length === 0 && <p>No sets are indexed for {year} yet.</p>}
+        {sets && sets.length > 0 && <>
+          <label>Filter indexed sets
+            <input value={setFilter} onChange={event => setSetFilter(event.target.value)} />
+          </label>
+          {filtered?.length === 0 && <p>No sets match the filter.</p>}
+          <ul className="hockey-set-list">
+            {filtered?.map(set => <li key={set.path}>
+              <button type="button" aria-pressed={set.path === selectedSet?.path} onClick={() => selectSet(set)}>
+                <span>{set.name}</span><small>{set.count.toLocaleString()} cards</small>
+              </button>
+            </li>)}
+          </ul>
+        </>}
+      </section>
+      {selectedSet && resultQuery && !("criteria" in resultQuery) && <section className="panel" aria-label="Cards in set">
+        <div className="comc-inventory-summary">
+          <h2>{selectedSet.name || setLabel(selectedSet.path)}</h2>
+          <button type="button" onClick={() => onScan(newSearchCriteria(year, selectedSet.path))}>Scan this set</button>
+        </div>
+        {visible && <CardResults key={`${year}:${selectedSet.path}`} sessionId={sessionId} query={resultQuery}
+          revision={revision} onViewSales={onViewSales} />}
+      </section>}
+    </>}
+  </div>;
+}

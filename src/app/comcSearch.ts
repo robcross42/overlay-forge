@@ -1,0 +1,115 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+
+export type SearchCriteria = {
+  year: number | null;
+  set: string | null;
+  autographed: boolean;
+  rookieCard: boolean;
+  serialNumbered: boolean;
+  matchAll: boolean;
+  available: boolean;
+  onSale: boolean;
+  auction: boolean;
+  buyNow: boolean;
+};
+
+export type SearchProfile = {
+  id: number;
+  name: string;
+  criteria: SearchCriteria;
+};
+
+export type SearchSelection = {
+  profileIds: number[];
+  criteria?: SearchCriteria;
+  includeBroad: boolean;
+};
+
+export type BrowseSet = {
+  path: string;
+  name: string;
+  count: number;
+};
+
+export type BrowseCard = {
+  catalogId: string;
+  title: string;
+  sourceUrl: string;
+  askingCents: number | null;
+  copiesForSale: number | null;
+  observedAt: string | null;
+  listingFormat?: "fixedPrice" | "auction" | "unknown" | null;
+  listingUrl?: string | null;
+};
+
+export type BrowseCardPage = {
+  total: number;
+  offset: number;
+  pageSize: number;
+  rows: BrowseCard[];
+};
+
+const currentYear = new Date().getFullYear();
+export const hockeyYears = Array.from({ length: Math.max(1, currentYear - 2019) }, (_, index) => currentYear - index);
+
+export function newSearchCriteria(year: number | null = currentYear, set: string | null = null): SearchCriteria {
+  return {
+    year,
+    set,
+    autographed: false,
+    rookieCard: false,
+    serialNumbered: false,
+    matchAll: false,
+    available: false,
+    onSale: false,
+    auction: false,
+    buyNow: false,
+  };
+}
+
+export function setLabel(path: string) {
+  return path.replace(/_/g, " ").replace(/\//g, " / ");
+}
+
+export function describeCriteria(criteria: SearchCriteria) {
+  const attributes = [
+    criteria.autographed && "Autographed",
+    criteria.rookieCard && "Rookie Card",
+    criteria.serialNumbered && "Serial Numbered",
+  ].filter(Boolean).join(criteria.matchAll ? " + " : " or ");
+  const listing = criteria.auction === criteria.buyNow ? "" : criteria.auction ? "Auction" : "Buy Now";
+  return [
+    criteria.set ? setLabel(criteria.set) : criteria.year ?? "2020 onward",
+    attributes,
+    criteria.onSale && !criteria.available ? "On Sale" : "",
+    listing,
+  ].filter(Boolean).join(" · ");
+}
+
+export function searchError(cause: unknown, fallback: string) {
+  return typeof cause === "string" ? cause : cause instanceof Error ? cause.message : fallback;
+}
+
+type SetState = {
+  key: string;
+  sets?: BrowseSet[];
+  error?: string;
+};
+
+export function useIndexedSets(sessionId: string, year: number | null, enabled: boolean, revision: number): SetState {
+  const key = `${sessionId}:${year}:${revision}`;
+  const [state, setState] = useState<SetState>();
+  useEffect(() => {
+    if (!enabled || year === null) return;
+    let active = true;
+    setState({ key });
+    void invoke<BrowseSet[]>("hockey_browse_sets", { sessionId, year }).then(
+      sets => { if (active) setState({ key, sets }); },
+      cause => { if (active) setState({ key, error: searchError(cause, "Could not load indexed sets.") }); },
+    );
+    return () => { active = false; };
+  }, [key, enabled, sessionId, year]);
+
+  return state?.key === key && enabled ? state : { key };
+}

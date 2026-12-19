@@ -156,8 +156,9 @@ pub(crate) fn run_step(
     let finished = matches!(&work, SyncStep::Finished);
     let phase = match &work {
         SyncStep::Inventory => "inventory",
-        SyncStep::Market { .. } => "recently_added",
+        SyncStep::Market { .. } | SyncStep::Search { .. } => "recently_added",
         SyncStep::MatchOwned(_) => "match_owned",
+        SyncStep::MatchAuction { .. } => "match_auction",
         SyncStep::Sales { .. } => "recent_sales",
         SyncStep::Finished => "finished",
     };
@@ -215,6 +216,34 @@ pub(crate) fn run_step(
                         }
                     }
                     sync.save_market_page(number, page.market, page.next)?;
+                }
+                SyncStep::Search { branch_id, page: number, path, broad } => {
+                    trace.log(format_args!("listing_page branch={branch_id} page={number}"));
+                    let page = browser
+                        .read_scoped_market(&path, number)
+                        .map_err(|error| StepFailure::page(error, Some(format!("COMC search {path}, page {number}"))))?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!(
+                        "storage_started page={number} rows={} auctions={} next={}",
+                        page.market.as_ref().map_or(0, |market| market.card_count()),
+                        page.auctions.len(), page.next
+                    ));
+                    if broad && number == 1 {
+                        if let (Some(market), Some(capture)) =
+                            (app.try_state::<MarketStore>(), page.market.as_ref())
+                        {
+                            market.save_recently_added(capture.clone())?;
+                        }
+                    }
+                    sync.save_search_page(branch_id, number, page.market, page.next, page.auctions)?;
+                }
+                SyncStep::MatchAuction { id, url } => {
+                    let source = browser.resolve_auction_card(&url).map_err(|error| {
+                        StepFailure::page(error, Some(format!("COMC auction catalogue ID {id}")))
+                    })?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!("storage_started auction_card_matched={}", source.is_some()));
+                    sync.save_auction_match(&id, source.as_deref())?;
                 }
                 SyncStep::MatchOwned(item) => {
                     let source = browser.resolve_owned_card(&item).map_err(|error| {

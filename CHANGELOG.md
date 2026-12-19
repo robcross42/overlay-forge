@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.16.0 - 2026-12-19
+
+### 2026-12-19
+
+#### Added
+
+- 08:04:16 EST - Add 2020s Recently Added discovery, year and indexed-set browsing, named and ad hoc COMC search profiles, attribute/availability/listing-format filters, Match any and Match all, and scoped results with auction bids and exact catalogue links. Preserve separate branch checkpoints and deduplicate the shared sales queue (#120).
+
+#### Validation
+
+- 08:07:59 EST - Verified the supported filters and auction catalogue link against COMC's live browse controls. Frontend and Ubuntu native debug builds passed. Reapplied the schema to an in-memory copy of the existing sales database, verified the original row counts and foreign keys, and prepared the new scoped SQL statements. Restarted the idle desktop preview and confirmed the existing 1,748,486 sale rows and finished sync were preserved. Live scoped scans and automated test suites were not run.
+
 ## 1.15.0 - 2026-12-19
 
 ### 2026-12-19

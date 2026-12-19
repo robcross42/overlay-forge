@@ -5,10 +5,11 @@ use crate::{
 };
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    sync::{ComcSync, Phase, SalesScope, SyncProgress},
+    search::{SearchCriteria, SearchStore},
+    sync::{ComcSync, Phase, PlannedSearch, SalesScope, SyncProgress},
     InventoryError,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     sync::{Condvar, Mutex},
     thread,
@@ -45,8 +46,39 @@ pub struct SyncStatus {
 
 enum JobAction {
     Status,
-    Start(SalesScope),
+    Start(SalesScope, Option<ScanSelection>),
     Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanSelection {
+    profile_ids: Vec<i64>,
+    criteria: Option<SearchCriteria>,
+    include_broad: bool,
+}
+
+impl ScanSelection {
+    fn plan(self, store: &SearchStore<'_>) -> Result<Vec<PlannedSearch>, InventoryError> {
+        let mut searches = Vec::new();
+        let mut add = |criteria: SearchCriteria, label: String, targeted: bool| -> Result<(), InventoryError> {
+            for branch in criteria.branches()? {
+                searches.push(PlannedSearch { branch, label: label.clone(), targeted });
+            }
+            Ok(())
+        };
+        if self.include_broad {
+            add(SearchCriteria::default(), "Recently Added (2020 onward)".into(), false)?;
+        }
+        for id in self.profile_ids {
+            let profile = store.profile(id)?;
+            add(profile.criteria, profile.name, true)?;
+        }
+        if let Some(criteria) = self.criteria {
+            add(criteria, "Custom search".into(), true)?;
+        }
+        Ok(searches)
+    }
 }
 
 #[tauri::command]
@@ -62,11 +94,12 @@ pub async fn hockey_sync_start(
     window: WebviewWindow,
     session_id: String,
     sales_scope: Option<SalesScope>,
+    selection: Option<ScanSelection>,
 ) -> Result<SyncStatus, String> {
     command(
         window,
         session_id,
-        JobAction::Start(sales_scope.unwrap_or_default()),
+        JobAction::Start(sales_scope.unwrap_or_default(), selection),
     )
     .await
 }
@@ -99,8 +132,8 @@ async fn command(
         job.initialize(&sync).map_err(message)?;
         match action {
             JobAction::Status => {}
-            JobAction::Start(scope) => job
-                .start(&app, &sync, session, Some(scope))
+            JobAction::Start(scope, selection) => job
+                .start(&app, &sync, session, Some((scope, selection)))
                 .map_err(message)?,
             JobAction::Stop => job.stop(&sync).map_err(message)?,
         }
@@ -149,10 +182,10 @@ impl HockeySyncJob {
         app: &AppHandle,
         sync: &ComcSync<'_>,
         session: String,
-        scope: Option<SalesScope>,
+        start: Option<(SalesScope, Option<ScanSelection>)>,
     ) -> Result<(), StepFailure> {
         if !cfg!(target_os = "linux") {
-            return if scope.is_some() {
+            return if start.is_some() {
                 Err("Manual COMC sync is available on Ubuntu desktop.".into())
             } else {
                 Ok(())
@@ -165,8 +198,16 @@ impl HockeySyncJob {
         if runtime.running {
             return Ok(());
         }
-        if let Some(scope) = scope {
-            sync.start_job(scope, now_ms())?;
+        if let Some((scope, selection)) = start {
+            let new_run = sync.progress()?.phase == Phase::Finished;
+            if let Some(selection) = selection.filter(|_| new_run) {
+                let store = SearchStore(sync.0);
+                store.initialize()?;
+                let searches = selection.plan(&store)?;
+                sync.start_job_with_searches(scope, searches, now_ms())?;
+            } else {
+                sync.start_job(scope, now_ms())?;
+            }
         } else {
             if !sync.job_state()?.active {
                 return Ok(());

@@ -2,6 +2,7 @@
 pub mod import;
 pub mod catalog_index;
 pub mod sync;
+pub mod search;
 pub mod market;
 pub mod research;
 pub mod sales;
