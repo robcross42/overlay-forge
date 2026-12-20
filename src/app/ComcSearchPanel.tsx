@@ -18,12 +18,13 @@ function SearchCheckbox({ checked, onChange, children }: {
   </label>;
 }
 
-export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canStart, pageLimit, onStart, onViewResults }: {
+export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canStart, pageLimit, activityValid, onStart, onViewResults }: {
   sessionId: string;
   revision: number;
   requestedCriteria?: SearchCriteria;
   canStart: boolean;
   pageLimit: number | null;
+  activityValid: boolean;
   onStart: (selection: SearchSelection) => void;
   onViewResults: (criteria: SearchCriteria) => void;
 }) {
@@ -133,7 +134,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     }
   }
 
-  const canRun = canStart && pageLimit !== null && !busy && (includeCurrent || selected.length > 0);
+  const canRun = canStart && pageLimit !== null && activityValid && !busy && (includeCurrent || selected.length > 0);
 
   return <section className="panel hockey-search-panel" aria-labelledby="hockey-targeted-scans">
     <h2 id="hockey-targeted-scans">Targeted scans</h2>
@@ -237,6 +238,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
         })}>{includeBroad ? "Sync overall and selected searches" : "Run targeted scan"}</button>
         {!canStart && <span className="muted">Finish or resume the current sync to start a new scan.</span>}
         {canStart && pageLimit === null && <span className="muted">Choose a page limit from 1 to 100 above.</span>}
+        {canStart && !activityValid && <span className="muted">Correct the activity settings above.</span>}
       </div>
     </div>
   </section>;

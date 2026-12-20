@@ -32,6 +32,18 @@ export type BrowseSet = {
   count: number;
 };
 
+export type SalesActivity = {
+  evidence: {
+    asOf: string;
+    latestSaleOn: string | null;
+    noRecordedSales: boolean;
+    counts: { days: number; count: number; complete: boolean }[];
+  };
+  checkedAt: string;
+  deferralReason?: "inactive" | "noRecordedSales" | "lowVolume" | null;
+  recheckAt?: string | null;
+};
+
 export type BrowseCard = {
   catalogId: string;
   title: string;
@@ -48,6 +60,7 @@ export type BrowseCard = {
     recheckAt: string;
     reason: "belowMinimum" | "aboveMaximum";
   } | null;
+  salesActivity?: SalesActivity | null;
 };
 
 export type BrowseCardPage = {

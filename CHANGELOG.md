@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.17.0 - 2026-12-20
+
+### 2026-12-20
+
+#### Added
+
+- 00:16:53 EST - Add configurable market sales-activity rules for inactive cards, cards with no recorded sales, and optional minimum sale counts. Preserve exact-card observations, configurable cooldowns, latest sale date and complete or partial recent activity counts. Exclude active price and activity deferrals before committing the sales queue, keeping normal owned, full catalogue and manual reads available (#145, #143).
+
+#### Validation
+
+- Frontend and native debug builds passed. Reviewed the additive migration on an in-memory database copy, and confirmed the updated desktop preview retained all 684 eligible no-sales observations with their original check timestamps and seven-day deadlines. The completed sync remained inactive. No live discovery scan or automated test suite was run.
+
 ## 1.16.3 - 2026-12-19
 
 ### 2026-12-19

@@ -197,6 +197,76 @@ function marketPriceDeferral(latestSale, checkpoint) {
   return undefined;
 }
 
+function calendarDay(value) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? "");
+  if (!parts) return undefined;
+  const [year, month, day] = parts.slice(1).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (year < 2000 || year > 2100 || date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return undefined;
+  return date.getTime() / 86_400_000;
+}
+
+function activityDate() {
+  const now = new Date();
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0")].join("-");
+}
+
+function verifiedNoSalesLayout(html) {
+  // The native window has already verified the exact signed-in card URL. A
+  // missing grid alone may be an incomplete/malformed card page, not zero sales.
+  return html.querySelector('meta[itemprop="priceCurrency"][content="USD"]') !== null &&
+    html.getElementById(formPrefix + "sportLink") !== null &&
+    Boolean(html.querySelector("h1")?.textContent?.trim()) &&
+    html.querySelector("#itemDetailsContainer, #ctl00_ContentPlaceHolder1_itemDetailsContainer, .itemDetailsContainer") !== null &&
+    /Hello,\s*[^!]+!/i.test(html.getElementById("userButton")?.textContent ?? "") &&
+    !html.querySelector('[id*="gvItemsSold" i], [id*="RecentSales" i]');
+}
+
+function salesActivity(sales, hasMore, ordered, asOf, settings, noRecordedSales = false) {
+  const windows = [...new Set([7, 30, ...(settings?.minimumSales > 0 ? [settings.minimumLookbackDays] : [])])]
+    .sort((a, b) => a - b);
+  const today = calendarDay(asOf);
+  const ages = sales.map(sale => {
+    const day = calendarDay(sale.soldOn);
+    return day === undefined ? undefined : today - day;
+  }).filter(age => Number.isFinite(age) && age >= 0);
+  const verified = ordered && ages.length === sales.length;
+  return {
+    asOf,
+    latestSaleOn: verified && sales.length ? sales[0].soldOn : null,
+    noRecordedSales,
+    counts: windows.map(days => ({
+      days,
+      count: ages.filter(age => age <= days).length,
+      complete: noRecordedSales || (verified && sales.length > 0 &&
+        (!hasMore || ages.at(-1) > days)),
+    })),
+  };
+}
+
+function activityDeferral(activity, settings) {
+  if (!settings) return undefined;
+  if (activity.noRecordedSales) {
+    return settings.noSalesCooldownDays > 0 ? "noRecordedSales" : undefined;
+  }
+  if (!activity.latestSaleOn) return undefined;
+  const age = calendarDay(activity.asOf) - calendarDay(activity.latestSaleOn);
+  if (settings.inactivityDays > 0 && age > settings.inactivityDays) return "inactive";
+  const window = activity.counts.find(value => value.days === settings.minimumLookbackDays);
+  if (settings.minimumSales > 0 && window?.complete && window.count < settings.minimumSales) {
+    return "lowVolume";
+  }
+  return undefined;
+}
+
+function minimumVolumeResolved(activity, settings) {
+  if (!settings?.minimumSales || activity.noRecordedSales) return true;
+  const window = activity.counts.find(value => value.days === settings.minimumLookbackDays);
+  return Boolean(window && (window.complete || window.count >= settings.minimumSales));
+}
+
 async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit, paceMs = defaultComcPagePaceMs) {
   const lastPage = Math.min(maxPages, salesPageLimit);
   const signal = AbortSignal.timeout(1_200_000);
@@ -211,8 +281,15 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
     return parseRecentSalesPage(html);
   }
 
+  const asOf = activityDate();
+  const settings = checkpoint?.marketActivity;
   let currentPage = parseRecentSalesPage(initial);
-  if (!currentPage) return { sales: [], pages: 0 };
+  if (!currentPage) {
+    const noRecordedSales = verifiedNoSalesLayout(initial);
+    const activity = salesActivity([], !noRecordedSales, true, asOf, settings, noRecordedSales);
+    return { sales: [], pages: 0, limited: !noRecordedSales, salesActivity: activity,
+      activityDeferralReason: activityDeferral(activity, settings) };
+  }
   if (currentPage.pager && selectedSalesPage(currentPage.pager) !== 1) {
     // The toolbar action can start on a page the user previously paged to.
     currentPage = await load(sourceUrl, "COMC card page (GET)");
@@ -221,6 +298,7 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
   const sales = [];
   let overlap = trackVerifiedOverlap(checkpoint?.savedRows ?? []);
   let head;
+  let unchangedHead = false;
   let ordered = true;
   let latestSale;
   for (let page = 1; page <= lastPage; page += 1) {
@@ -243,25 +321,38 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
     // If the first page is all one date, read further before applying price triage.
     if (ordered && !latestSale) latestSale = latestCompleteSale(sales, Boolean(argument));
     const priceDeferralReason = marketPriceDeferral(latestSale, checkpoint);
+    const activity = salesActivity(sales, Boolean(argument), ordered, asOf, settings,
+      sales.length === 0 && !argument);
+    const activityDeferralReason = activityDeferral(activity, settings);
+    const defer = priceDeferralReason || activityDeferralReason;
+    const volumeResolved = minimumVolumeResolved(activity, settings);
+    const evidence = { latestSale, priceDeferralReason, salesActivity: activity, activityDeferralReason };
     if (page === 1 && currentPage.sales.length > 0) {
       if (newestFirst && (!argument || currentPage.sales[0].soldOn > currentPage.sales.at(-1).soldOn)) {
         head = JSON.stringify([Boolean(argument), currentPage.sales]);
-        if (head === checkpoint?.previousHead) {
-          return { sales: [], pages: page, head, unchanged: true, latestSale, priceDeferralReason,
-            limited: Boolean(priceDeferralReason && argument) };
+        unchangedHead = head === checkpoint?.previousHead;
+        if (unchangedHead && (defer || volumeResolved)) {
+          return { sales: [], pages: page, head, unchanged: true, ...evidence,
+            limited: Boolean(defer && argument) };
         }
       }
     }
-    if (priceDeferralReason) {
-      return { sales, pages: page, head, latestSale, priceDeferralReason, limited: Boolean(argument) };
+    if (defer) {
+      return { sales, pages: page, head, ...evidence, limited: Boolean(argument) };
     }
-    if (!argument) return { sales, pages: page, head, latestSale };
-    const verifiedThrough = overlap?.(sales);
+    if (!argument) return { sales, pages: page, head, ...evidence };
+    // An unchanged head or overlap can establish import idempotency without
+    // establishing the selected turnover window. Continue until the rule is
+    // resolved, but keep any pages read while gathering the extra evidence.
+    if (unchangedHead && ordered && volumeResolved) {
+      return { sales, pages: page, head, ...evidence, limited: true };
+    }
+    const verifiedThrough = volumeResolved ? overlap?.(sales) : undefined;
     if (verifiedThrough) {
-      return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true, latestSale };
+      return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true, ...evidence };
     }
     if (page === lastPage) {
-      if (lastPage < salesPageLimit) return { sales, pages: page, limited: true, latestSale };
+      if (lastPage < salesPageLimit) return { sales, pages: page, limited: true, ...evidence };
       break;
     }
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);

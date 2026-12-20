@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { ComcSearchPanel } from "./ComcSearchPanel";
+import { activityDraft, ComcActivitySettings, readActivitySettings, type ActivitySettings } from "./ComcActivitySettings";
 import { newSearchCriteria, type SearchCriteria, type SearchSelection } from "./comcSearch";
 
 type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
@@ -8,7 +9,14 @@ type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
 type SalesScope = "regular" | "marketOnly" | "fullCatalogue";
 
 type MarketStopReason = "baselineCreated" | "checkpointReached" | "endOfResults" | "repeatedPage" | "pageLimit";
-type SearchProgress = {
+type ActivityProgress = {
+  salesInactive?: number;
+  salesNoRecorded?: number;
+  salesLowVolume?: number;
+  salesDeferredActivity?: number;
+};
+
+type SearchProgress = ActivityProgress & {
   label: string;
   path: string;
   pages: number;
@@ -26,7 +34,7 @@ type SearchProgress = {
   salesDeferredPrice?: number;
 };
 
-type SyncProgress = {
+type SyncProgress = ActivityProgress & {
   phase: Phase;
   endedEarly?: boolean;
   salesScope: SalesScope;
@@ -36,6 +44,7 @@ type SyncProgress = {
   unmatchedAuctions?: number;
   marketPages: number;
   pageLimit?: number;
+  activity?: ActivitySettings | null;
   searches?: SearchProgress[];
   marketGap: boolean;
   marketBaseline: boolean;
@@ -89,6 +98,15 @@ const marketStopLabels: Record<MarketStopReason, string> = {
   pageLimit: "Recently Added reached the page limit.",
 };
 
+function activitySummary(progress: ActivityProgress) {
+  return [
+    `${(progress.salesInactive ?? 0).toLocaleString()} inactive on check`,
+    `${(progress.salesNoRecorded ?? 0).toLocaleString()} with no recorded sales on check`,
+    `${(progress.salesLowVolume ?? 0).toLocaleString()} low volume on check`,
+    `${(progress.salesDeferredActivity ?? 0).toLocaleString()} cached activity deferrals`,
+  ].join(" · ");
+}
+
 function errorMessage(cause: unknown) {
   return typeof cause === "string" ? cause : "COMC sync could not continue.";
 }
@@ -104,6 +122,8 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [pageLimitInput, setPageLimitInput] = useState("25");
+  const [activityInput, setActivityInput] = useState(() => activityDraft());
+  const activitySettings = readActivitySettings(activityInput);
   const pageLimit = Number(pageLimitInput);
   const validPageLimit = Number.isInteger(pageLimit) && pageLimit >= 1 && pageLimit <= 100;
   const [now, setNow] = useState(Date.now);
@@ -115,6 +135,9 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
 
   function apply(next: SyncStatus) {
     const previous = previousProgress.current;
+    const newProgress = !previous || previous.startedAt !== next.progress.startedAt ||
+      (previous.phase === "finished" && next.progress.phase !== "finished");
+    if (newProgress && next.progress.activity) setActivityInput(activityDraft(next.progress.activity));
     previousProgress.current = next.progress;
     setStatus(next);
     setNow(Date.now());
@@ -132,6 +155,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
     actionPending.current = false;
     setStatus(undefined);
     setPending(false);
+    setActivityInput(activityDraft());
     setError("");
     async function refresh() {
       if (!actionPending.current) {
@@ -156,7 +180,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
   async function perform(action: "start" | "stop" | "end", salesScope?: SalesScope, selection?: SearchSelection) {
     if (actionPending.current) return;
     const newRun = action === "start" && previousProgress.current?.phase === "finished";
-    if (newRun && !validPageLimit) return;
+    if (newRun && (!validPageLimit || !activitySettings)) return;
     actionPending.current = true;
     setPending(true);
     setError("");
@@ -164,7 +188,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
     try {
       const next = action === "start"
         ? await invoke<SyncStatus>("hockey_sync_start", { sessionId, salesScope, selection,
-            options: newRun ? { pageLimit } : undefined,
+            options: newRun && activitySettings ? { pageLimit, activity: activitySettings } : undefined,
           })
         : await invoke<SyncStatus>(action === "end" ? "hockey_sync_end" : "hockey_sync_stop", { sessionId });
       if (request === requestVersion.current) apply(next);
@@ -198,10 +222,11 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
   const rateLimitSeconds = Math.max(0, Math.ceil((rateLimitAt - now) / 1000));
   const retrySeconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
   const searches = progress?.searches ?? [];
-  const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked || progress.salesDeferredPrice || searches.length);
+  const previousRun = progress && (progress.owned || progress.marketPages || progress.salesChecked || progress.salesDeferredPrice || progress.salesDeferredActivity || searches.length);
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0 || (progress.unmatchedAuctions ?? 0) > 0);
   const resumable = progress && progress.phase !== "finished";
   const activeRun = running || resumable;
+  const validDiscoverySettings = validPageLimit && activitySettings !== null;
   const canEnd = progress?.phase === "sales" && !running && !stopping;
   const savedPageLimit = progress?.pageLimit ?? 100;
   const phaseLabel = progress?.salesScope === "marketOnly" && progress.phase === "matchOwned"
@@ -225,14 +250,20 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
           : "Choose 1–100 pages for each discovery search in the next run."}</small>
       </div>
       {!activeRun && !validPageLimit && <p role="alert">Enter a whole-number page limit from 1 to 100.</p>}
+      <ComcActivitySettings draft={activeRun && progress?.activity ? activityDraft(progress.activity) : activityInput}
+        locked={!!activeRun || pending || !progress}
+        activeRun={!!activeRun}
+        legacy={!!activeRun && !progress?.activity}
+        onChange={setActivityInput} />
+      {!activeRun && !activitySettings && <p role="alert">Use 0–365 days for inactivity and no recorded sales, 1–365 days for activity cooldown and lookback, and 0–1,000 minimum sales.</p>}
       <div className="comc-inventory-actions">
-        <button type="button" disabled={running || pending || !progress || (!resumable && !validPageLimit)} onClick={() => void perform("start", resumable ? progress.salesScope : "regular")}>
+        <button type="button" disabled={running || pending || !progress || (!resumable && !validDiscoverySettings)} onClick={() => void perform("start", resumable ? progress.salesScope : "regular")}>
           {resumable ? "Resume COMC sync" : "Sync COMC"}
         </button>{" "}
         {progress?.phase === "finished" && <>
-          <button type="button" disabled={running || pending || !validPageLimit}
+          <button type="button" disabled={running || pending || !validDiscoverySettings}
             onClick={() => void perform("start", "marketOnly")}>Market only</button>{" "}
-          <button type="button" disabled={running || pending || !validPageLimit}
+          <button type="button" disabled={running || pending || !validDiscoverySettings}
             onClick={() => void perform("start", "fullCatalogue")}>Full catalogue scan</button>
         </>}
         {running && <button type="button" disabled={stopping || pending} onClick={() => void perform("stop")}>
@@ -245,7 +276,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
       </div>
       {canEnd && <small className="muted">End sync early saves the unfinished cards for later targeted scans and allows a new scan to start.</small>}
       <p className="muted">Overall sync reads Buy Now Recently Added pages from 2020 onward. A regular sync also checks owned inventory across all years.</p>
-      <p className="muted">When a market card’s latest sale is below $1 or above $250, sync saves the first Recent Sales page and defers that card’s market rechecks for seven days. Owned cards and full catalogue sales checks follow the normal history rules.</p>
+      <p className="muted">When a market card’s latest sale is below $1 or above $250, sync saves the first Recent Sales page and defers that card’s market rechecks for seven days. Owned cards and full catalogue sales checks follow the normal history rules for both price and activity.</p>
       {error && <p role="alert">{error}</p>}
       {status?.message && <p role={running ? "status" : "alert"}>
         {status.message}
@@ -267,7 +298,8 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
           progress.salesChecked.toLocaleString()} sales checks · {progress.salesPending.toLocaleString()} pending</p>
         {progress.endedEarly && <p>{(progress.salesRemainingAtEnd ?? 0).toLocaleString()} unfinished sales checks saved for later.</p>}
         <p>{progress.salesUnchanged.toLocaleString()} unchanged · {progress.salesEmpty.toLocaleString()} with no sales · {progress.salesAdded.toLocaleString()} new sale rows</p>
-        <p>{(progress.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(progress.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(progress.salesDeferredPrice ?? 0).toLocaleString()} deferred until recheck</p>
+        <p>{(progress.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(progress.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(progress.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</p>
+        {progress.activity && <p>{activitySummary(progress)}</p>}
         {progress.unmatched > 0 && <p>{progress.unmatched.toLocaleString()} owned copies awaiting a catalogue match.</p>}
         {!!progress.unmatchedAuctions && <p>{progress.unmatchedAuctions.toLocaleString()} auction catalogue matches unresolved.</p>}
         {progress.unmatchedItems.length > 0 && <details>
@@ -282,6 +314,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
             {search.gap && " · Gap"}
             <small>{search.listings.toLocaleString()} listings · {search.salesChecked.toLocaleString()} sales checked · {search.salesPending.toLocaleString()} {progress.endedEarly ? "left unfinished" : "pending"}</small>
             <small>{(search.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(search.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(search.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</small>
+            {progress.activity && <small>{activitySummary(search)}</small>}
             {search.checkpointListings > 0 && <small>{search.matchedListings} of {search.checkpointListings} checkpoint listings found</small>}
             <small><a href={`https://www.comc.com${search.path}`} target="_blank" rel="noreferrer">{search.path}</a></small>
           </li>)}
@@ -297,6 +330,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
     <ComcSearchPanel key={sessionId} sessionId={sessionId} revision={revision} requestedCriteria={requestedCriteria}
       canStart={!!progress && progress.phase === "finished" && !running && !pending}
       pageLimit={activeRun ? savedPageLimit : validPageLimit ? pageLimit : null}
+      activityValid={activitySettings !== null}
       onStart={selection => void perform("start", selection.includeBroad ? "regular" : "marketOnly", selection)}
       onViewResults={onViewResults} />
   </section>;

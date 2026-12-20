@@ -127,6 +127,7 @@ fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<I
                     let count = capture.sales.len();
                     match sales.save_verified_read(
                         SalesObservation { source_url: url, sales: capture.sales }, capture.latest_sale,
+                        capture.sales_activity,
                     ) {
                         Ok(saved) => sales_added += saved.added,
                         Err(error) => {

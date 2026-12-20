@@ -18,6 +18,13 @@ export function readAllRecentSales(
     savedRows: SaleRow[];
     stopBelowCents?: number;
     stopAboveCents?: number;
+    marketActivity?: {
+      inactivityDays: number;
+      inactivityCooldownDays: number;
+      noSalesCooldownDays: number;
+      minimumSales: number;
+      minimumLookbackDays: number;
+    };
   } | null,
   maxPages?: number,
   paceMs?: number,
@@ -30,4 +37,11 @@ export function readAllRecentSales(
   limited?: boolean;
   latestSale?: { soldOn: string; minPriceCents: number; maxPriceCents: number };
   priceDeferralReason?: "belowMinimum" | "aboveMaximum";
+  salesActivity: {
+    asOf: string;
+    latestSaleOn: string | null;
+    noRecordedSales: boolean;
+    counts: { days: number; count: number; complete: boolean }[];
+  };
+  activityDeferralReason?: "inactive" | "noRecordedSales" | "lowVolume";
 }>;

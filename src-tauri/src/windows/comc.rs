@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
+    activity::{ActivityReason, SalesActivity},
     catalog_index::CatalogPage, import::InventoryCapture, market::{AuctionListing, MarketView, valid_auction_url},
     sync::MarketFilter,
     sales::{LatestSale, PriceDeferralReason, SaleRow, SalesReadCheckpoint},
@@ -255,6 +256,10 @@ pub struct RecentSalesCapture {
     pub latest_sale: Option<LatestSale>,
     #[serde(default, rename = "priceDeferralReason")]
     pub price_deferral_reason: Option<PriceDeferralReason>,
+    #[serde(default, rename = "salesActivity")]
+    pub sales_activity: Option<SalesActivity>,
+    #[serde(default, rename = "activityDeferralReason")]
+    pub activity_deferral_reason: Option<ActivityReason>,
 }
 
 #[derive(Deserialize)]

@@ -2,14 +2,50 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import {
   describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
-  type BrowseCardPage, type BrowseSet, type SearchCriteria,
+  type BrowseCardPage, type BrowseSet, type SalesActivity, type SearchCriteria,
 } from "./comcSearch";
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
+function observedTime(value: string) {
+  return new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
+}
+
 function observedDate(value: string) {
-  const time = new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const time = observedTime(value);
   return Number.isNaN(time.getTime()) ? value : time.toLocaleDateString();
+}
+
+function recheckDate(value: string) {
+  return `Market recheck ${observedTime(value).getTime() <= Date.now() ? "due since " : ""}${observedDate(value)}`;
+}
+
+const activityReasonLabels: Record<NonNullable<SalesActivity["deferralReason"]>, string> = {
+  inactive: "Inactive",
+  noRecordedSales: "No recorded sales",
+  lowVolume: "Low sales volume",
+};
+
+function CardSalesActivity({ activity, priceSaleOn }: { activity?: SalesActivity | null; priceSaleOn?: string }) {
+  if (!activity) return <small className="hockey-sales-activity">Sales activity unknown</small>;
+  const { evidence, deferralReason, checkedAt, recheckAt } = activity;
+  const windows = [7, 30, ...evidence.counts.map(count => count.days).filter(days => days !== 7 && days !== 30)];
+  const counts = windows.map(days => {
+    const entry = evidence.counts.find(count => count.days === days);
+    return `${days}d sales ${entry ? (entry.complete ? "" : "≥") + entry.count.toLocaleString() : "unknown"}`;
+  });
+  const latest = evidence.noRecordedSales ? "No recorded sales" : evidence.latestSaleOn
+    ? `Latest sale ${evidence.latestSaleOn}` : "Latest sale unknown";
+
+  return <div className="hockey-sales-activity">
+    {deferralReason && <strong>{activityReasonLabels[deferralReason]}</strong>}
+    {!(deferralReason === "noRecordedSales" && evidence.noRecordedSales) &&
+      evidence.latestSaleOn !== priceSaleOn && <small>{latest}</small>}
+    <small>{counts.join(" · ")}</small>
+    <small>Counts as of {observedDate(evidence.asOf)} · Checked {observedDate(checkedAt)}</small>
+    {deferralReason && recheckAt && <small>{recheckDate(recheckAt)}</small>}
+  </div>;
 }
 
 type ResultQuery =
@@ -91,8 +127,9 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
                   <strong>{card.priceDeferral.reason === "belowMinimum" ? "Below $1" : "Above $250"} · {dollars.format(card.priceDeferral.priceCents / 100)}</strong>
                   <small>Latest sale {card.priceDeferral.soldOn}</small>
                   <small>First page checked {observedDate(card.priceDeferral.checkedAt)}</small>
-                  <small>Market recheck {observedDate(card.priceDeferral.recheckAt)}</small>
+                  <small>{recheckDate(card.priceDeferral.recheckAt)}</small>
                 </div>}
+                <CardSalesActivity activity={card.salesActivity} priceSaleOn={card.priceDeferral?.soldOn} />
               </td>
             </tr>)}
           </tbody>

@@ -141,7 +141,8 @@
 }
 
 .hockey-search-editor,
-.hockey-filter-groups fieldset {
+.hockey-filter-groups fieldset,
+.hockey-activity-settings {
   min-width: 0;
   padding: 12px;
   border: 1px solid #354255;
@@ -169,7 +170,8 @@
 }
 
 .hockey-filter-groups legend,
-.hockey-search-editor legend {
+.hockey-search-editor legend,
+.hockey-activity-settings legend {
   padding: 0 5px;
   color: #c5d6e9;
   font-weight: 600;
@@ -261,14 +263,29 @@
   flex: 1 1 220px;
 }
 
-.hockey-price-deferral {
+.hockey-price-deferral,
+.hockey-sales-activity {
   display: grid;
   gap: 2px;
   margin-top: 6px;
   white-space: normal;
 }
 
-.hockey-price-deferral strong {
+.hockey-price-deferral strong,
+.hockey-sales-activity strong {
   color: #f3c987;
   font-size: .9rem;
+}
+
+.hockey-activity-settings {
+  margin: 0 0 12px;
+}
+
+.hockey-activity-settings .comc-inventory-filters {
+  align-items: start;
+}
+
+.hockey-activity-settings > small {
+  display: block;
+  margin-top: 6px;
 }

@@ -231,6 +231,7 @@ pub async fn hockey_read_recent_sales(
                 .save_verified_read(
                     SalesObservation { source_url, sales: capture.sales },
                     capture.latest_sale,
+                    capture.sales_activity,
                 )
                 .map_err(|error| error.to_string())?
                 .added;
