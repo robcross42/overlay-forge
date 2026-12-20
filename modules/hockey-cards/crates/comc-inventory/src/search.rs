@@ -43,8 +43,14 @@ pub struct SearchBranch {
 
 impl SearchBranch {
     pub fn validate(&self) -> Result<(), InventoryError> {
-        let branches =
-            SearchCriteria::from_url(&format!("{COMC_ORIGIN}{}", self.path))?.branches()?;
+        let mut criteria = SearchCriteria::from_url(&format!("{COMC_ORIGIN}{}", self.path))?;
+        // A saved provider branch without a format token represents both
+        // formats. Imported searches with no selection use the Buy Now default.
+        if !criteria.auction && !criteria.buy_now {
+            criteria.auction = true;
+            criteria.buy_now = true;
+        }
+        let branches = criteria.branches()?;
         if branches.as_slice() != std::slice::from_ref(self) {
             return Err(INVALID_SEARCH);
         }
@@ -95,8 +101,8 @@ impl SearchCriteria {
                 }
                 match (self.auction, self.buy_now) {
                     (true, false) => path.push_str(",fa"),
-                    (false, true) => path.push_str(",fb"),
-                    _ => {}
+                    (true, true) => {}
+                    (false, _) => path.push_str(",fb"),
                 }
                 path.push_str(",i100");
                 SearchBranch {
@@ -411,10 +417,12 @@ impl SearchStore<'_> {
                      WHERE search_key = ?1 ORDER BY observed_at, source_url",
                     &branch.key,
                 )? {
-                    merge_result(&mut cards, record.card);
+                    if criteria.auction || record.card.listing_format.as_deref() != Some("auction") {
+                        merge_result(&mut cards, record.card);
+                    }
                 }
             }
-            if has_auctions {
+            if criteria.auction && has_auctions {
                 for card in auction_cards(
                     &db,
                     "SELECT catalog_id, listing_url, source_url, title, bid_cents, observed_at
@@ -481,21 +489,7 @@ impl SearchStore<'_> {
                  WHERE source_url LIKE ?1 ORDER BY observed_at, source_url",
                 &prefix,
             )? {
-                merge_browse_record(&mut cards, year, record);
-            }
-        }
-        if table_exists(&db, "comc_sync_search_auction_results")? {
-            for card in auction_cards(
-                &db,
-                "SELECT catalog_id, listing_url, source_url, title, bid_cents, observed_at
-                 FROM comc_sync_search_auction_results WHERE source_url LIKE ?1
-                 ORDER BY observed_at, listing_url",
-                &prefix,
-            )? {
-                if let Some(mut record) =
-                    BrowseRecord::from_source(&card.catalog_id, &card.source_url, None)
-                {
-                    record.card = card;
+                if record.card.listing_format.as_deref() != Some("auction") {
                     merge_browse_record(&mut cards, year, record);
                 }
             }

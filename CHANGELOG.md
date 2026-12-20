@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.16.1 - 2026-12-19
+
+### 2026-12-19
+
+#### Changed
+
+- 21:22:40 EST - Default Recently Added and ordinary targeted scans to Buy Now, keeping auction discovery explicit. Preserve fixed-price captures from the paused mixed-format broad run and skip its remaining auction-only matching and sales work (#120).
+
+#### Validation
+
+- 21:24:03 EST - Frontend and Ubuntu debug builds passed. Reviewed the migration against an in-memory copy of the paused run, which retained 9,143 fixed-price results and produced an expected 2,871-card sales queue after owned matching. Updated the running preview and confirmed all 100 captured discovery pages remained saved, the auction matching queue was empty, and the sync stayed paused. Live sales checks were not restarted.
+
 ## 1.16.0 - 2026-12-19
 
 ### 2026-12-19

@@ -68,7 +68,7 @@ impl ScanSelection {
             Ok(())
         };
         if self.include_broad {
-            add(SearchCriteria::default(), "Recently Added (2020 onward)".into(), false)?;
+            add(SearchCriteria::default(), "Recently Added (Buy Now, 2020 onward)".into(), false)?;
         }
         for id in self.profile_ids {
             let profile = store.profile(id)?;

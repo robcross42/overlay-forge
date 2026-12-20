@@ -211,7 +211,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
           <SearchCheckbox checked={criteria.buyNow} onChange={value => flag("buyNow", value)}>Buy Now</SearchCheckbox>
         </fieldset>
       </div>
-      <small>Empty groups use COMC defaults. Available includes On Sale listings, and both formats are included by default.</small>
+      <small>Available includes On Sale listings. Searches use Buy Now unless Auction is selected explicitly.</small>
       <div className="hockey-search-url">
         <label>Search name
           <input maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="2026 rookies" />

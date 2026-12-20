@@ -1,7 +1,7 @@
 //! Durable checkpoints and job intent for COMC synchronization.
 use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference,
-    market::{valid_auction_url, AuctionListing, MarketCard, MarketView},
+    market::{valid_auction_url, AuctionListing, ListingFormat, MarketCard, MarketView},
     sales::{CardReference, SalesHistory, SalesObservation},
     search::{SearchBranch, SearchCriteria},
     InventoryError,
@@ -405,7 +405,93 @@ impl ComcSync<'_> {
                      SELECT 0, source_url FROM comc_sync_market_checkpoint;",
             )?;
         }
+        Self::retain_fixed_price_run(&tx)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Upgrade the original implicit mixed-format broad scan without replaying its
+    /// captured pages. Explicit targeted auction searches keep their own work.
+    fn retain_fixed_price_run(tx: &Transaction<'_>) -> Result<(), InventoryError> {
+        let mixed = SearchCriteria { auction: true, buy_now: true, ..SearchCriteria::default() };
+        let mixed = mixed.branches()?.into_iter().next().ok_or(InventoryError::Unavailable)?;
+        let previous: Option<(i64, bool, u8)> = tx.query_row(
+            "SELECT p.id, p.stop_reason IS NOT NULL, r.phase
+             FROM comc_sync_search_plan p JOIN comc_sync_run r ON p.generation = r.generation
+             WHERE p.search_key = ?1 AND p.broad = 1 AND p.targeted = 0",
+            [&mixed.key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((branch_id, complete, phase)) = previous else { return Ok(()); };
+        if complete {
+            Self::copy_fixed_results(tx, &mixed.key)?;
+        }
+        if phase == 4 {
+            return Ok(());
+        }
+        // If a previous run already reached sales, remove only unchecked IDs
+        // queued exclusively by the implicit auction branch. Owned and other
+        // explicitly selected search cards are still eligible.
+        tx.execute(
+            "DELETE FROM comc_sync_sales_queue AS q WHERE q.checked_at IS NULL
+             AND q.catalog_id IN (
+                 SELECT catalog_id FROM comc_sync_search_auction_seen WHERE branch_id = ?1
+                 UNION SELECT catalog_id FROM comc_sync_search_seen
+                 WHERE branch_id = ?1 AND json_extract(card, '$.format') = 'auction'
+             )
+             AND NOT EXISTS (SELECT 1 FROM comc_sync_owned o JOIN comc_sync_run r
+                 ON o.seen_generation = r.generation
+                 WHERE r.market_only = 0 AND o.catalog_id = q.catalog_id)
+             AND NOT EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.catalog_id = q.catalog_id
+                 AND (s.branch_id <> ?1 OR json_extract(s.card, '$.format') <> 'auction'))
+             AND NOT EXISTS (SELECT 1 FROM comc_sync_search_auction_seen a
+                 WHERE a.catalog_id = q.catalog_id AND a.branch_id <> ?1)",
+            [branch_id],
+        )?;
+        tx.execute("DELETE FROM comc_sync_search_auction_seen WHERE branch_id = ?1", [branch_id])?;
+        tx.execute(
+            "DELETE FROM comc_sync_search_seen WHERE branch_id = ?1 AND json_extract(card, '$.format') = 'auction'",
+            [branch_id],
+        )?;
+        tx.execute(
+            "DELETE FROM comc_sync_search_auction_match WHERE NOT EXISTS (
+                 SELECT 1 FROM comc_sync_search_auction_seen s
+                 WHERE s.catalog_id = comc_sync_search_auction_match.catalog_id
+             )",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE comc_sync_search_plan SET
+                 label = 'Recently Added Hockey (Buy Now results)',
+                 listings = (SELECT count(*) FROM comc_sync_search_seen WHERE branch_id = ?1),
+                 sales_checked = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.checked_at IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id)),
+                 sales_pending = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.checked_at IS NULL
+                     AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id))
+             WHERE id = ?1",
+            [branch_id],
+        )?;
+        Ok(())
+    }
+
+    fn copy_fixed_results(tx: &Transaction<'_>, mixed_key: &str) -> Result<(), InventoryError> {
+        let fixed = SearchCriteria::default().branches()?.into_iter().next().ok_or(InventoryError::Unavailable)?;
+        if fixed.key == mixed_key {
+            return Ok(());
+        }
+        // The captured fixed-price listings remain browseable. The new native
+        // Buy Now scope establishes its own checkpoint on the next new scan.
+        let already_captured: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM comc_sync_search_results WHERE search_key = ?1)",
+            [&fixed.key], |row| row.get(0),
+        )?;
+        if !already_captured {
+            tx.execute(
+                "INSERT INTO comc_sync_search_results(search_key, source_url, catalog_id, card, observed_at)
+                 SELECT ?1, source_url, catalog_id, card, observed_at FROM comc_sync_search_results
+                 WHERE search_key = ?2 AND json_extract(card, '$.format') <> 'auction'",
+                params![fixed.key, mixed_key],
+            )?;
+        }
         Ok(())
     }
 
@@ -439,7 +525,7 @@ impl ComcSync<'_> {
             [
                 scope == SalesScope::FullCatalogue,
                 scope == SalesScope::MarketOnly,
-                scope != SalesScope::FullCatalogue,
+                true,
             ],
         )? != 0;
         if started {
@@ -470,7 +556,7 @@ impl ComcSync<'_> {
             Some(searches) => searches,
             None => SearchCriteria::default().branches()?.into_iter().map(|branch| PlannedSearch {
                 branch,
-                label: "Recently Added Hockey (2020s)".into(),
+                label: "Recently Added Hockey (Buy Now, 2020s)".into(),
                 targeted: false,
             }).collect(),
         };
@@ -838,9 +924,8 @@ impl ComcSync<'_> {
                         "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
                              SELECT catalog_id, source_url FROM comc_index_cards WHERE sport = 'Hockey';
                          INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                             SELECT catalog_id, source_url FROM comc_sync_market ORDER BY observed_at DESC;
-                         INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
-                             SELECT catalog_id, source_url FROM comc_sync_auction_catalog WHERE source_url IS NOT NULL;",
+                             SELECT catalog_id, source_url FROM comc_sync_market
+                             WHERE json_extract(card, '$.format') <> 'auction' ORDER BY observed_at DESC;",
                     )?,
                     SalesScope::Regular | SalesScope::MarketOnly if progress.searches.is_empty() => tx.execute_batch(
                         "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
@@ -1080,7 +1165,6 @@ impl ComcSync<'_> {
         }
         if let Some(market) = &market { market.validate()?; }
         for auction in &auctions { auction.validate()?; }
-        let has_cards = market.is_some() || !auctions.is_empty();
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (key, targeted, broad, previous_listings): (String, bool, bool, usize) = tx.query_row(
@@ -1091,9 +1175,13 @@ impl ComcSync<'_> {
             params![branch_id, number],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).optional()?.ok_or(InventoryError::Invalid("Stale COMC search page."))?;
+        let include_auctions = targeted && !key.split(',').any(|option| option == "fb");
+        let has_cards = market.as_ref().is_some_and(|market| market.cards.iter().any(
+            |card| include_auctions || card.format != ListingFormat::Auction
+        )) || include_auctions && !auctions.is_empty();
         let mut new_listings = 0_usize;
         if let Some(market) = market {
-            for card in market.cards {
+            for card in market.cards.into_iter().filter(|card| include_auctions || card.format != ListingFormat::Auction) {
                 let (catalog_id, data) = Self::persist_market_card(&tx, &card, &market.captured_at)?;
                 let inserted = tx.execute(
                     "INSERT OR IGNORE INTO comc_sync_search_seen
@@ -1110,8 +1198,10 @@ impl ComcSync<'_> {
                 }
             }
         }
-        for auction in auctions {
-            new_listings += Self::persist_search_auction(&tx, branch_id, number, &auction)?;
+        if include_auctions {
+            for auction in auctions {
+                new_listings += Self::persist_search_auction(&tx, branch_id, number, &auction)?;
+            }
         }
         let listings = previous_listings + new_listings;
         let (baseline, overlap): (usize, usize) = tx.query_row(
@@ -1142,6 +1232,9 @@ impl ComcSync<'_> {
         let baseline_created = reason.is_some() && baseline == 0 && listings > 0;
         if reason.is_some() {
             Self::finish_search_branch(&tx, branch_id, &key, !gap && (listings > 0 || !broad))?;
+            if broad && !targeted {
+                Self::copy_fixed_results(&tx, &key)?;
+            }
         }
         tx.execute(
             "UPDATE comc_sync_search_plan SET pages = ?2, stop_reason = ?3, matched_listings = ?4,

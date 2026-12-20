@@ -78,7 +78,7 @@ export function describeCriteria(criteria: SearchCriteria) {
     criteria.rookieCard && "Rookie Card",
     criteria.serialNumbered && "Serial Numbered",
   ].filter(Boolean).join(criteria.matchAll ? " + " : " or ");
-  const listing = criteria.auction === criteria.buyNow ? "" : criteria.auction ? "Auction" : "Buy Now";
+  const listing = criteria.auction ? (criteria.buyNow ? "Auction + Buy Now" : "Auction") : "Buy Now";
   return [
     criteria.set ? setLabel(criteria.set) : criteria.year ?? "2020 onward",
     attributes,

@@ -207,7 +207,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
         </button>}
         <button type="button" onClick={() => onViewResults(newSearchCriteria(null))}>View overall results</button>
       </div>
-      <p className="muted">Overall sync reads up to 100 Recently Added pages from 2020 onward in both listing formats. A regular sync also checks owned inventory across all years.</p>
+      <p className="muted">Overall sync reads up to 100 Buy Now Recently Added pages from 2020 onward. A regular sync also checks owned inventory across all years.</p>
       {error && <p role="alert">{error}</p>}
       {status?.message && <p role={running ? "status" : "alert"}>
         {status.message}
