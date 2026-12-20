@@ -85,7 +85,15 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
                   {observedDate(card.observedAt)}
                 </small>}
               </td>
-              <td><button type="button" onClick={() => onViewSales(card.sourceUrl || card.catalogId)}>View sales</button></td>
+              <td>
+                <button type="button" onClick={() => onViewSales(card.sourceUrl || card.catalogId)}>View sales</button>
+                {card.priceDeferral && <div className="hockey-price-deferral">
+                  <strong>{card.priceDeferral.reason === "belowMinimum" ? "Below $1" : "Above $250"} · {dollars.format(card.priceDeferral.priceCents / 100)}</strong>
+                  <small>Latest sale {card.priceDeferral.soldOn}</small>
+                  <small>First page checked {observedDate(card.priceDeferral.checkedAt)}</small>
+                  <small>Market recheck {observedDate(card.priceDeferral.recheckAt)}</small>
+                </div>}
+              </td>
             </tr>)}
           </tbody>
         </table>

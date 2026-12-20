@@ -7,7 +7,7 @@ use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
     catalog_index::CatalogPage, import::InventoryCapture, market::{AuctionListing, MarketView, valid_auction_url},
     sync::MarketFilter,
-    sales::{SaleRow, SalesReadCheckpoint},
+    sales::{LatestSale, PriceDeferralReason, SaleRow, SalesReadCheckpoint},
 };
 use javascriptcore::ValueExt;
 use serde::Deserialize;
@@ -251,6 +251,10 @@ pub struct RecentSalesCapture {
     pub incremental: bool,
     #[serde(default)]
     pub limited: bool,
+    #[serde(default, rename = "latestSale")]
+    pub latest_sale: Option<LatestSale>,
+    #[serde(default, rename = "priceDeferralReason")]
+    pub price_deferral_reason: Option<PriceDeferralReason>,
 }
 
 #[derive(Deserialize)]

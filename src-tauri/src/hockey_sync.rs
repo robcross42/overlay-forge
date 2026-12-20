@@ -130,7 +130,7 @@ pub(crate) fn run_step(
     };
     use hockey_comc_inventory::{
         market::MarketStore,
-        sales::{SalesHistory, SalesObservation},
+        sales::{PriceDeferralReason, SalesHistory, SalesObservation},
         sync::SalesCheck,
     };
     use std::{thread, time::Instant};
@@ -144,6 +144,11 @@ pub(crate) fn run_step(
     let state = app.state::<crate::AppState>();
     let authorize = || ProfileService::require_admin(&state, session);
     drop(authorize()?);
+    // The SQLite checkpoint has already been advanced for a cached deferral.
+    // No provider request or pacing delay is needed.
+    if matches!(&work, SyncStep::DeferredPrice { .. }) {
+        return Ok(StepOutcome::Committed);
+    }
     let prepared = Instant::now();
     let previous_backoff = sync.rate_limit()?;
     if let Some(delay) = ScanStepTrace::take_rate_limit_ms() {
@@ -160,6 +165,7 @@ pub(crate) fn run_step(
         SyncStep::MatchOwned(_) => "match_owned",
         SyncStep::MatchAuction { .. } => "match_auction",
         SyncStep::Sales { .. } => "recent_sales",
+        SyncStep::DeferredPrice { .. } => "deferred_price",
         SyncStep::Finished => "finished",
     };
     let step_started = Instant::now();
@@ -253,9 +259,10 @@ pub(crate) fn run_step(
                     trace.log(format_args!("storage_started matched={}", source.is_some()));
                     sync.save_match(&item, source.as_deref())?;
                 }
-                SyncStep::Sales { id, url, head } => {
+                SyncStep::Sales { id, url, head, price_deferral_eligible } => {
                     trace.log(format_args!("sales_checkpoint_started"));
-                    let checkpoint = sales.sync_checkpoint(&url, head)?;
+                    let checkpoint = sales.sync_checkpoint(&url, head)?
+                        .with_market_price_range(price_deferral_eligible);
                     trace.log(format_args!(
                         "sales_checkpoint_ready previous_page={} saved_overlap_rows={}",
                         checkpoint.has_previous_page(),
@@ -271,7 +278,12 @@ pub(crate) fn run_step(
                         && !data.unchanged
                         && !data.incremental
                         && !data.limited;
-                    let decision = if data.unchanged {
+                    let decision = if let Some(reason) = data.price_deferral_reason.as_ref() {
+                        match reason {
+                            PriceDeferralReason::BelowMinimum => "below_one_dollar",
+                            PriceDeferralReason::AboveMaximum => "above_250_dollars",
+                        }
+                    } else if data.unchanged {
                         "first_page_unchanged"
                     } else if data.incremental {
                         "verified_overlap"
@@ -304,10 +316,12 @@ pub(crate) fn run_step(
                             no_sales,
                             observation,
                             limited: data.limited,
+                            latest_sale: data.latest_sale,
+                            price_deferral_reason: data.price_deferral_reason,
                         },
                     )?;
                 }
-                SyncStep::Finished => {}
+                SyncStep::Finished | SyncStep::DeferredPrice { .. } => {}
             }
             trace.log(format_args!("storage_committed"));
             let pace = crate::comc_pacing::after_step(step_started.elapsed());

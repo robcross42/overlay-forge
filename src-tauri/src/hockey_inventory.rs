@@ -227,17 +227,13 @@ pub async fn hockey_read_recent_sales(
                 })?;
             let read = capture.sales.len();
             let _profile = ProfileService::require_admin(&state, &session_id)?;
-            let added = if read == 0 {
-                0
-            } else {
-                store
-                    .save(SalesObservation {
-                        source_url,
-                        sales: capture.sales,
-                    })
-                    .map_err(|error| error.to_string())?
-                    .added
-            };
+            let added = store
+                .save_verified_read(
+                    SalesObservation { source_url, sales: capture.sales },
+                    capture.latest_sale,
+                )
+                .map_err(|error| error.to_string())?
+                .added;
             Ok(RecentSalesImport {
                 read,
                 pages: capture.pages,

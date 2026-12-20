@@ -13,7 +13,12 @@ export function nextSalesPageArgument(pager: Element, page: number): string | nu
 export function readAllRecentSales(
   initial: Document,
   sourceUrl: string,
-  checkpoint?: { previousHead: string | null; savedRows: SaleRow[] } | null,
+  checkpoint?: {
+    previousHead: string | null;
+    savedRows: SaleRow[];
+    stopBelowCents?: number;
+    stopAboveCents?: number;
+  } | null,
   maxPages?: number,
   paceMs?: number,
 ): Promise<{
@@ -23,4 +28,6 @@ export function readAllRecentSales(
   unchanged?: boolean;
   incremental?: boolean;
   limited?: boolean;
+  latestSale?: { soldOn: string; minPriceCents: number; maxPriceCents: number };
+  priceDeferralReason?: "belowMinimum" | "aboveMaximum";
 }>;

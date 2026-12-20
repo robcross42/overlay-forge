@@ -18,11 +18,12 @@ function SearchCheckbox({ checked, onChange, children }: {
   </label>;
 }
 
-export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canStart, onStart, onViewResults }: {
+export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canStart, pageLimit, onStart, onViewResults }: {
   sessionId: string;
   revision: number;
   requestedCriteria?: SearchCriteria;
   canStart: boolean;
+  pageLimit: number | null;
   onStart: (selection: SearchSelection) => void;
   onViewResults: (criteria: SearchCriteria) => void;
 }) {
@@ -132,7 +133,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     }
   }
 
-  const canRun = canStart && !busy && (includeCurrent || selected.length > 0);
+  const canRun = canStart && pageLimit !== null && !busy && (includeCurrent || selected.length > 0);
 
   return <section className="panel hockey-search-panel" aria-labelledby="hockey-targeted-scans">
     <h2 id="hockey-targeted-scans">Targeted scans</h2>
@@ -227,7 +228,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     <div className="hockey-search-run">
       <SearchCheckbox checked={includeCurrent} onChange={setIncludeCurrent}>Include the search in the editor</SearchCheckbox>
       <SearchCheckbox checked={includeBroad} onChange={setIncludeBroad}>Include overall sync and owned inventory</SearchCheckbox>
-      <small>Selected saved searches and the editor search use their own checkpoints. Saved sales history is shared.</small>
+      <small>Each search uses its own checkpoint and the shared discovery page limit{pageLimit !== null ? ` of ${pageLimit} pages` : ""}. Saved sales history is shared.</small>
       <div className="comc-inventory-actions">
         <button type="button" disabled={!canRun} onClick={() => onStart({
           profileIds: selected,
@@ -235,6 +236,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
           includeBroad,
         })}>{includeBroad ? "Sync overall and selected searches" : "Run targeted scan"}</button>
         {!canStart && <span className="muted">Finish or resume the current sync to start a new scan.</span>}
+        {canStart && pageLimit === null && <span className="muted">Choose a page limit from 1 to 100 above.</span>}
       </div>
     </div>
   </section>;

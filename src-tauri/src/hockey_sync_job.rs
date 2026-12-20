@@ -6,7 +6,7 @@ use crate::{
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
     search::{SearchCriteria, SearchStore},
-    sync::{ComcSync, Phase, PlannedSearch, SalesScope, SyncProgress},
+    sync::{ComcSync, Phase, PlannedSearch, SalesScope, ScanOptions, SyncProgress},
     InventoryError,
 };
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ pub struct SyncStatus {
 
 enum JobAction {
     Status,
-    Start(SalesScope, Option<ScanSelection>),
+    Start(SalesScope, Option<ScanSelection>, ScanOptions),
     Stop,
 }
 
@@ -95,11 +95,12 @@ pub async fn hockey_sync_start(
     session_id: String,
     sales_scope: Option<SalesScope>,
     selection: Option<ScanSelection>,
+    options: Option<ScanOptions>,
 ) -> Result<SyncStatus, String> {
     command(
         window,
         session_id,
-        JobAction::Start(sales_scope.unwrap_or_default(), selection),
+        JobAction::Start(sales_scope.unwrap_or_default(), selection, options.unwrap_or_default()),
     )
     .await
 }
@@ -132,8 +133,8 @@ async fn command(
         job.initialize(&sync).map_err(message)?;
         match action {
             JobAction::Status => {}
-            JobAction::Start(scope, selection) => job
-                .start(&app, &sync, session, Some((scope, selection)))
+            JobAction::Start(scope, selection, options) => job
+                .start(&app, &sync, session, Some((scope, selection, options)))
                 .map_err(message)?,
             JobAction::Stop => job.stop(&sync).map_err(message)?,
         }
@@ -182,7 +183,7 @@ impl HockeySyncJob {
         app: &AppHandle,
         sync: &ComcSync<'_>,
         session: String,
-        start: Option<(SalesScope, Option<ScanSelection>)>,
+        start: Option<(SalesScope, Option<ScanSelection>, ScanOptions)>,
     ) -> Result<(), StepFailure> {
         if !cfg!(target_os = "linux") {
             return if start.is_some() {
@@ -198,15 +199,15 @@ impl HockeySyncJob {
         if runtime.running {
             return Ok(());
         }
-        if let Some((scope, selection)) = start {
+        if let Some((scope, selection, options)) = start {
             let new_run = sync.progress()?.phase == Phase::Finished;
             if let Some(selection) = selection.filter(|_| new_run) {
                 let store = SearchStore(sync.0);
                 store.initialize()?;
                 let searches = selection.plan(&store)?;
-                sync.start_job_with_searches(scope, searches, now_ms())?;
+                sync.start_job_with_searches(scope, searches, options, now_ms())?;
             } else {
-                sync.start_job(scope, now_ms())?;
+                sync.start_job(scope, options, now_ms())?;
             }
         } else {
             if !sync.job_state()?.active {

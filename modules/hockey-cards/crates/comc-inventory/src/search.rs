@@ -2,7 +2,7 @@
 use crate::{
     catalog_index::CatalogIndex,
     market::{ListingFormat, MarketCard},
-    sales::CardReference,
+    sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory},
     InventoryError,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -252,6 +252,7 @@ pub struct BrowseCard {
     pub observed_at: Option<String>,
     pub listing_format: Option<String>,
     pub listing_url: Option<String>,
+    pub price_deferral: Option<PriceDeferralEvidence>,
 }
 
 #[derive(Debug, Serialize)]
@@ -396,7 +397,9 @@ impl SearchStore<'_> {
             .filter(|record| record.family == set || record.set == set)
             .map(|record| record.card)
             .collect();
-        Ok(page(rows, offset))
+        let mut result = page(rows, offset);
+        enrich_price_deferrals(&self.0.connection()?, &mut result.rows)?;
+        Ok(result)
     }
 
     pub fn results(
@@ -447,7 +450,9 @@ impl SearchStore<'_> {
                 }
             }
         }
-        Ok(page(rows, offset))
+        let mut result = page(rows, offset);
+        enrich_price_deferrals(&db, &mut result.rows)?;
+        Ok(result)
     }
 
     fn browse_year(&self, year: u16) -> Result<BTreeMap<String, BrowseRecord>, InventoryError> {
@@ -554,6 +559,7 @@ impl BrowseRecord {
                 observed_at: None,
                 listing_format: None,
                 listing_url: None,
+                price_deferral: None,
             },
         })
     }
@@ -687,6 +693,7 @@ fn auction_cards(
             observed_at: Some(observed_at),
             listing_format: Some("auction".to_owned()),
             listing_url: Some(listing_url),
+            price_deferral: None,
         });
     }
     Ok(cards)
@@ -764,6 +771,35 @@ fn merge_result(cards: &mut BTreeMap<(String, String), BrowseCard>, mut incoming
     } else if existing.source_url.is_empty() {
         existing.source_url = incoming.source_url;
     }
+}
+
+fn enrich_price_deferrals(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), InventoryError> {
+    if rows.is_empty() || !table_exists(db, "comc_sync_price_deferral")? {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    let mut statement = tx.prepare(
+        "SELECT sold_on, price_cents, checked_at, recheck_at, reason FROM comc_sync_price_deferral
+         WHERE source_url = ?1 AND catalog_id = ?2
+           AND julianday(recheck_at) > julianday(checked_at)"
+    )?;
+    // Only look up visible cards, using the source URL primary key. Keep the
+    // stored observation and deadline visible when the next check is due.
+    for card in rows.iter_mut().filter(|card| !card.source_url.is_empty()) {
+        let Some((sold_on, price_cents, checked_at, recheck_at, reason)) = statement.query_row(
+            params![card.source_url, card.catalog_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
+        ).optional()? else { continue };
+        let Some(reason) = PriceDeferralReason::from_saved(&reason) else { continue };
+        let evidence = PriceDeferralEvidence { sold_on, price_cents, checked_at, recheck_at, reason };
+        if evidence.valid()
+            && !SalesHistory::price_deferral_superseded(&tx, &card.source_url, &card.catalog_id, &evidence)?
+        {
+            card.price_deferral = Some(evidence);
+        }
+    }
+    Ok(())
 }
 
 fn page(mut rows: Vec<BrowseCard>, offset: u32) -> BrowseCardPage {

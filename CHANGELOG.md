@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.16.2 - 2026-12-19
+
+### 2026-12-19
+
+#### Changed
+
+- 21:47:06 EST - Default market discovery to 25 pages with a selectable per-search limit of 1–100. For non-owned market discoveries, retain recent-sale evidence outside the inclusive $1–$250 range, stop deeper paging when the newest date is verified and defer repeat checks for seven days. Show price-deferral details and counts while retaining owned/full sales checks and active run checkpoints (#140).
+
+#### Validation
+
+- 21:52:45 EST - Frontend and Ubuntu native debug builds passed, as did the Recent Sales reader syntax check. Validated the additive SQL migration and 25 new SQL statements against an in-memory copy of the paused run. Confirmed market-only eligibility, strict inclusive price-range boundaries, cached completion counts, unchanged recheck date, and immutable saved page cap. Updated the desktop preview and confirmed generation 21 remained paused with 100 discovery pages, 237 sales checks completed and 2,634 pending. No live sync or automated test suite was run.
+
 ## 1.16.1 - 2026-12-19
 
 ### 2026-12-19

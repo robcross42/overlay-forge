@@ -41,6 +41,13 @@ export type BrowseCard = {
   observedAt: string | null;
   listingFormat?: "fixedPrice" | "auction" | "unknown" | null;
   listingUrl?: string | null;
+  priceDeferral?: {
+    soldOn: string;
+    priceCents: number;
+    checkedAt: string;
+    recheckAt: string;
+    reason: "belowMinimum" | "aboveMaximum";
+  } | null;
 };
 
 export type BrowseCardPage = {

@@ -173,6 +173,30 @@ function trackVerifiedOverlap(savedRows) {
   };
 }
 
+function latestCompleteSale(sales, hasMore) {
+  if (!sales.length || (hasMore && sales[0].soldOn === sales.at(-1).soldOn)) return undefined;
+  const soldOn = sales[0].soldOn;
+  let minPriceCents = sales[0].priceCents;
+  let maxPriceCents = minPriceCents;
+  for (const sale of sales) {
+    if (sale.soldOn !== soldOn) break;
+    minPriceCents = Math.min(minPriceCents, sale.priceCents);
+    maxPriceCents = Math.max(maxPriceCents, sale.priceCents);
+  }
+  return { soldOn, minPriceCents, maxPriceCents };
+}
+
+function marketPriceDeferral(latestSale, checkpoint) {
+  if (!latestSale) return undefined;
+  if (Number.isInteger(checkpoint?.stopBelowCents) && latestSale.maxPriceCents < checkpoint.stopBelowCents) {
+    return "belowMinimum";
+  }
+  if (Number.isInteger(checkpoint?.stopAboveCents) && latestSale.minPriceCents > checkpoint.stopAboveCents) {
+    return "aboveMaximum";
+  }
+  return undefined;
+}
+
 async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPages = salesPageLimit, paceMs = defaultComcPagePaceMs) {
   const lastPage = Math.min(maxPages, salesPageLimit);
   const signal = AbortSignal.timeout(1_200_000);
@@ -197,6 +221,8 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
   const sales = [];
   let overlap = trackVerifiedOverlap(checkpoint?.savedRows ?? []);
   let head;
+  let ordered = true;
+  let latestSale;
   for (let page = 1; page <= lastPage; page += 1) {
     if (!currentPage || (currentPage.pager ? selectedSalesPage(currentPage.pager) !== page : page !== 1)) {
       throw new Error("COMC did not return the expected Recent Sales page " + page + ".");
@@ -205,23 +231,37 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
       const preceding = i ? rows[i - 1] : sales.at(-1);
       return !preceding || preceding.soldOn >= sale.soldOn;
     });
-    if (!newestFirst) overlap = null;
+    ordered = ordered && newestFirst;
+    if (!ordered) {
+      overlap = null;
+      latestSale = undefined;
+    }
     sales.push(...currentPage.sales);
     if (sales.length > salesRowLimit) throw new Error("The Recent Sales table exceeds the 20,000-sale scan limit.");
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
+    // An older row (or the end of the table) closes the newest full sale day.
+    // If the first page is all one date, read further before applying price triage.
+    if (ordered && !latestSale) latestSale = latestCompleteSale(sales, Boolean(argument));
+    const priceDeferralReason = marketPriceDeferral(latestSale, checkpoint);
     if (page === 1 && currentPage.sales.length > 0) {
       if (newestFirst && (!argument || currentPage.sales[0].soldOn > currentPage.sales.at(-1).soldOn)) {
         head = JSON.stringify([Boolean(argument), currentPage.sales]);
-        if (head === checkpoint?.previousHead) return { sales: [], pages: page, head, unchanged: true };
+        if (head === checkpoint?.previousHead) {
+          return { sales: [], pages: page, head, unchanged: true, latestSale, priceDeferralReason,
+            limited: Boolean(priceDeferralReason && argument) };
+        }
       }
     }
-    if (!argument) return { sales, pages: page, head };
+    if (priceDeferralReason) {
+      return { sales, pages: page, head, latestSale, priceDeferralReason, limited: Boolean(argument) };
+    }
+    if (!argument) return { sales, pages: page, head, latestSale };
     const verifiedThrough = overlap?.(sales);
     if (verifiedThrough) {
-      return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true };
+      return { sales: sales.slice(0, verifiedThrough), pages: page, head, incremental: true, latestSale };
     }
     if (page === lastPage) {
-      if (lastPage < salesPageLimit) return { sales, pages: page, limited: true };
+      if (lastPage < salesPageLimit) return { sales, pages: page, limited: true, latestSale };
       break;
     }
     const { url, body } = pageTurn(currentPage.pager, sourceUrl, argument);

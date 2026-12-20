@@ -2,7 +2,7 @@
 use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference,
     market::{valid_auction_url, AuctionListing, ListingFormat, MarketCard, MarketView},
-    sales::{CardReference, SalesHistory, SalesObservation},
+    sales::{CardReference, LatestSale, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SalesObservation},
     search::{SearchBranch, SearchCriteria},
     InventoryError,
 };
@@ -14,7 +14,8 @@ use std::collections::HashMap;
 // Phase 5 records that the inventory has been read with the new matcher.
 const LEGACY_MATCH_PHASE: u8 = 2;
 const MATCH_PHASE: u8 = 5;
-const PAGE_LIMIT: u16 = 100;
+const MAX_PAGE_LIMIT: u16 = 100;
+const DEFAULT_PAGE_LIMIT: u16 = 25;
 const CHECKPOINT_OVERLAP_PERCENT: usize = 95;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -34,6 +35,25 @@ pub enum SalesScope {
     Regular,
     MarketOnly,
     FullCatalogue,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanOptions {
+    pub page_limit: u16,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self { Self { page_limit: DEFAULT_PAGE_LIMIT } }
+}
+
+impl ScanOptions {
+    fn validate(self) -> Result<(), InventoryError> {
+        if !(1..=MAX_PAGE_LIMIT).contains(&self.page_limit) {
+            return Err(InventoryError::Invalid("Choose a COMC page limit from 1 to 100."));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +120,7 @@ pub struct SyncProgress {
     pub unmatched_items: Vec<String>,
     pub unmatched_auctions: usize,
     pub market_pages: u16,
+    pub page_limit: u16,
     pub market_gap: bool,
     pub market_baseline: bool,
     pub market_stop_reason: Option<MarketStopReason>,
@@ -112,6 +133,9 @@ pub struct SyncProgress {
     pub sales_unchanged: usize,
     pub sales_empty: usize,
     pub sales_added: usize,
+    pub sales_below_minimum: usize,
+    pub sales_above_maximum: usize,
+    pub sales_deferred_price: usize,
     pub started_at: String,
     pub updated_at: String,
     #[serde(skip)]
@@ -144,6 +168,9 @@ pub struct SearchProgress {
     pub listings: usize,
     pub sales_checked: usize,
     pub sales_pending: usize,
+    pub sales_below_minimum: usize,
+    pub sales_above_maximum: usize,
+    pub sales_deferred_price: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -167,7 +194,9 @@ pub enum SyncStep {
         id: String,
         url: String,
         head: Option<String>,
+        price_deferral_eligible: bool,
     },
+    DeferredPrice { id: String },
     Finished,
 }
 
@@ -179,7 +208,7 @@ impl SyncStep {
             Self::Search { branch_id, page, .. } => format!("search:{branch_id}:{page}"),
             Self::MatchOwned(item) => format!("owned:{item}"),
             Self::MatchAuction { id, .. } => format!("auction:{id}"),
-            Self::Sales { id, .. } => format!("sales:{id}"),
+            Self::Sales { id, .. } | Self::DeferredPrice { id } => format!("sales:{id}"),
             Self::Finished => "finished".into(),
         }
     }
@@ -194,6 +223,8 @@ pub struct SalesCheck {
     pub incremental: bool,
     pub no_sales: bool,
     pub limited: bool,
+    pub latest_sale: Option<LatestSale>,
+    pub price_deferral_reason: Option<PriceDeferralReason>,
 }
 
 impl ComcSync<'_> {
@@ -210,6 +241,8 @@ impl ComcSync<'_> {
                 market_only INTEGER NOT NULL DEFAULT 0 CHECK (market_only IN (0, 1)),
                 owned INTEGER NOT NULL DEFAULT 0,
                 market_pages INTEGER NOT NULL DEFAULT 0,
+                page_limit INTEGER NOT NULL DEFAULT 25 CHECK(page_limit BETWEEN 1 AND 100),
+                latest_owned_generation INTEGER,
                 market_gap INTEGER NOT NULL DEFAULT 0,
                 market_baseline INTEGER NOT NULL DEFAULT 0,
                 market_buy_now INTEGER NOT NULL DEFAULT 0 CHECK (market_buy_now IN (0, 1)),
@@ -283,6 +316,9 @@ impl ComcSync<'_> {
                 listings INTEGER NOT NULL DEFAULT 0 CHECK(listings >= 0),
                 sales_checked INTEGER NOT NULL DEFAULT 0 CHECK(sales_checked >= 0),
                 sales_pending INTEGER NOT NULL DEFAULT 0 CHECK(sales_pending >= 0),
+                sales_below_minimum INTEGER NOT NULL DEFAULT 0 CHECK(sales_below_minimum >= 0),
+                sales_above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(sales_above_maximum >= 0),
+                sales_deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(sales_deferred_price >= 0),
                 UNIQUE(generation, search_key)
              );
              CREATE TABLE IF NOT EXISTS comc_sync_search_seen (
@@ -355,8 +391,25 @@ impl ComcSync<'_> {
                 checked_at TEXT,
                 unchanged INTEGER NOT NULL DEFAULT 0,
                 no_sales INTEGER NOT NULL DEFAULT 0,
-                sales_added INTEGER NOT NULL DEFAULT 0
+                sales_added INTEGER NOT NULL DEFAULT 0,
+                below_minimum INTEGER NOT NULL DEFAULT 0 CHECK(below_minimum IN (0, 1)),
+                above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(above_maximum IN (0, 1)),
+                deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(deferred_price IN (0, 1))
              );
+             CREATE TABLE IF NOT EXISTS comc_sync_price_deferral (
+                source_url TEXT PRIMARY KEY,
+                catalog_id TEXT NOT NULL,
+                sold_on TEXT NOT NULL,
+                price_cents INTEGER NOT NULL CHECK(price_cents >= 0),
+                checked_at TEXT NOT NULL,
+                recheck_at TEXT NOT NULL,
+                reason TEXT NOT NULL CHECK(
+                    (reason = 'belowMinimum' AND price_cents < 100)
+                    OR (reason = 'aboveMaximum' AND price_cents > 25000)
+                )
+             );
+             CREATE INDEX IF NOT EXISTS comc_sync_price_deferral_catalog
+                ON comc_sync_price_deferral(catalog_id);
              CREATE INDEX IF NOT EXISTS comc_sync_sales_pending
                  ON comc_sync_sales_queue(checked_at, catalog_id);",
         )?;
@@ -404,6 +457,36 @@ impl ComcSync<'_> {
                  INSERT OR IGNORE INTO comc_sync_market_filter_checkpoint(buy_now, source_url)
                      SELECT 0, source_url FROM comc_sync_market_checkpoint;",
             )?;
+        }
+        // A saved run retains the old 100-page limit. New scans explicitly
+        // capture their selected options, and old checked rows are real visits.
+        for (table, column, migration) in [
+            ("comc_sync_run", "page_limit", "ALTER TABLE comc_sync_run ADD COLUMN page_limit INTEGER NOT NULL DEFAULT 100 CHECK(page_limit BETWEEN 1 AND 100);"),
+            ("comc_sync_run", "latest_owned_generation", "ALTER TABLE comc_sync_run ADD COLUMN latest_owned_generation INTEGER;"),
+            ("comc_sync_sales_queue", "below_minimum", "ALTER TABLE comc_sync_sales_queue ADD COLUMN below_minimum INTEGER NOT NULL DEFAULT 0 CHECK(below_minimum IN (0, 1));"),
+            ("comc_sync_sales_queue", "above_maximum", "ALTER TABLE comc_sync_sales_queue ADD COLUMN above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(above_maximum IN (0, 1));"),
+            ("comc_sync_sales_queue", "deferred_price", "ALTER TABLE comc_sync_sales_queue ADD COLUMN deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(deferred_price IN (0, 1));"),
+            ("comc_sync_search_plan", "sales_below_minimum", "ALTER TABLE comc_sync_search_plan ADD COLUMN sales_below_minimum INTEGER NOT NULL DEFAULT 0 CHECK(sales_below_minimum >= 0);"),
+            ("comc_sync_search_plan", "sales_above_maximum", "ALTER TABLE comc_sync_search_plan ADD COLUMN sales_above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(sales_above_maximum >= 0);"),
+            ("comc_sync_search_plan", "sales_deferred_price", "ALTER TABLE comc_sync_search_plan ADD COLUMN sales_deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(sales_deferred_price >= 0);"),
+        ] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                params![table, column], |row| row.get(0),
+            )?;
+            if !exists { tx.execute_batch(migration)?; }
+        }
+        tx.execute(
+            "UPDATE comc_sync_run SET latest_owned_generation = (SELECT max(seen_generation) FROM comc_sync_owned)
+             WHERE id = 1 AND latest_owned_generation IS NULL",
+            [],
+        )?;
+        let has_captures: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'comc_sales_captures' AND type = 'table')",
+            [], |row| row.get(0),
+        )?;
+        if has_captures {
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS comc_sales_captures_by_source ON comc_sales_captures(source_file, captured_at);")?;
         }
         Self::retain_fixed_price_run(&tx)?;
         tx.commit()?;
@@ -463,7 +546,13 @@ impl ComcSync<'_> {
             "UPDATE comc_sync_search_plan SET
                  label = 'Recently Added Hockey (Buy Now results)',
                  listings = (SELECT count(*) FROM comc_sync_search_seen WHERE branch_id = ?1),
-                 sales_checked = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.checked_at IS NOT NULL
+                 sales_checked = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.checked_at IS NOT NULL AND q.deferred_price = 0
+                     AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id)),
+                 sales_below_minimum = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.below_minimum = 1
+                     AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id)),
+                 sales_above_maximum = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.above_maximum = 1
+                     AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id)),
+                 sales_deferred_price = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.deferred_price = 1
                      AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id)),
                  sales_pending = (SELECT count(*) FROM comc_sync_sales_queue q WHERE q.checked_at IS NULL
                      AND EXISTS (SELECT 1 FROM comc_sync_search_seen s WHERE s.branch_id = ?1 AND s.catalog_id = q.catalog_id))
@@ -498,7 +587,7 @@ impl ComcSync<'_> {
     pub fn start_or_resume(&self, scope: SalesScope) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if Self::start_next_run(&tx, scope, None)? {
+        if Self::start_next_run(&tx, scope, None, ScanOptions::default())? {
             tx.execute(
                 "UPDATE comc_sync_job SET active = 0, retry_attempt = 0,
                     retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1",
@@ -513,19 +602,25 @@ impl ComcSync<'_> {
         tx: &Transaction<'_>,
         scope: SalesScope,
         searches: Option<Vec<PlannedSearch>>,
+        options: ScanOptions,
     ) -> Result<bool, InventoryError> {
+        let finished: bool = tx.query_row(
+            "SELECT phase = 4 FROM comc_sync_run WHERE id = 1", [], |row| row.get(0),
+        )?;
+        if !finished { return Ok(false); }
+        options.validate()?;
         let started = tx.execute(
             "UPDATE comc_sync_run SET generation = generation + 1,
                  phase = CASE WHEN ?2 THEN 1 ELSE 0 END, owned = 0,
                  market_pages = 0, market_gap = 0, market_baseline = 0, full_catalogue = ?1,
                  market_only = ?2,
-                 market_buy_now = ?3,
+                 market_buy_now = 1, page_limit = ?3,
                  started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
              WHERE id = 1 AND phase = 4",
-            [
+            params![
                 scope == SalesScope::FullCatalogue,
                 scope == SalesScope::MarketOnly,
-                true,
+                options.page_limit,
             ],
         )? != 0;
         if started {
@@ -536,7 +631,7 @@ impl ComcSync<'_> {
                  DELETE FROM comc_sync_search_plan;
                  DELETE FROM comc_sync_search_auction_match;",
             )?;
-            Self::save_search_plan(tx, scope, searches)?;
+            Self::save_search_plan(tx, scope, searches, options.page_limit)?;
         }
         Ok(started)
     }
@@ -545,6 +640,7 @@ impl ComcSync<'_> {
         tx: &Transaction<'_>,
         scope: SalesScope,
         searches: Option<Vec<PlannedSearch>>,
+        page_limit: u16,
     ) -> Result<(), InventoryError> {
         if scope == SalesScope::FullCatalogue {
             if searches.is_some_and(|searches| !searches.is_empty()) {
@@ -585,7 +681,7 @@ impl ComcSync<'_> {
         }
         // The published aggregate page count is u16. A plan must remain
         // representable even if all its branches hit the individual page limit.
-        if unique.len() > usize::from(u16::MAX / PAGE_LIMIT) {
+        if unique.len() > usize::from(u16::MAX / page_limit) {
             return Err(InventoryError::Invalid("Too many COMC search branches for one scan."));
         }
         let mut insert = tx.prepare(
@@ -617,28 +713,30 @@ impl ComcSync<'_> {
         )?)
     }
 
-    pub fn start_job(&self, scope: SalesScope, now_ms: u64) -> Result<(), InventoryError> {
-        self.start_job_inner(scope, None, now_ms)
+    pub fn start_job(&self, scope: SalesScope, options: ScanOptions, now_ms: u64) -> Result<(), InventoryError> {
+        self.start_job_inner(scope, None, options, now_ms)
     }
 
     pub fn start_job_with_searches(
         &self,
         scope: SalesScope,
         searches: Vec<PlannedSearch>,
+        options: ScanOptions,
         now_ms: u64,
     ) -> Result<(), InventoryError> {
-        self.start_job_inner(scope, Some(searches), now_ms)
+        self.start_job_inner(scope, Some(searches), options, now_ms)
     }
 
     fn start_job_inner(
         &self,
         scope: SalesScope,
         searches: Option<Vec<PlannedSearch>>,
+        options: ScanOptions,
         now_ms: u64,
     ) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let started = Self::start_next_run(&tx, scope, searches)?;
+        let started = Self::start_next_run(&tx, scope, searches, options)?;
         tx.execute(
             "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
                 retry_step = NULL, message = NULL
@@ -697,7 +795,7 @@ impl ComcSync<'_> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
             "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only,
-                    stop_reason, matched_listings, checkpoint_listings, attempt, retry_at_ms
+                    stop_reason, matched_listings, checkpoint_listings, attempt, retry_at_ms, page_limit
              FROM comc_sync_run LEFT JOIN comc_sync_market_progress USING(id)
              LEFT JOIN comc_sync_rate_limit USING(id) WHERE id = 1",
             [],
@@ -720,6 +818,7 @@ impl ComcSync<'_> {
                     },
                     owned: row.get(1)?,
                     market_pages: row.get(2)?,
+                    page_limit: row.get(15)?,
                     market_gap: row.get(3)?,
                     market_baseline: row.get(4)?,
                     market_stop_reason: row.get::<_, Option<u8>>(10)?.and_then(MarketStopReason::from_saved),
@@ -746,6 +845,9 @@ impl ComcSync<'_> {
                     sales_unchanged: 0,
                     sales_empty: 0,
                     sales_added: 0,
+                    sales_below_minimum: 0,
+                    sales_above_maximum: 0,
+                    sales_deferred_price: 0,
                 })
             },
         )?;
@@ -753,7 +855,8 @@ impl ComcSync<'_> {
             let mut statement = db.prepare(
                 "SELECT p.label, p.path, p.pages, p.targeted, p.broad, p.stop_reason,
                         p.matched_listings, p.checkpoint_listings, p.gap, p.baseline_created,
-                        p.listings, p.sales_checked, p.sales_pending
+                        p.listings, p.sales_checked, p.sales_pending,
+                        p.sales_below_minimum, p.sales_above_maximum, p.sales_deferred_price
                  FROM comc_sync_search_plan p JOIN comc_sync_run r ON p.generation = r.generation
                  ORDER BY p.id",
             )?;
@@ -774,6 +877,9 @@ impl ComcSync<'_> {
                     listings: row.get(10)?,
                     sales_checked: row.get(11)?,
                     sales_pending: row.get(12)?,
+                    sales_below_minimum: row.get(13)?,
+                    sales_above_maximum: row.get(14)?,
+                    sales_deferred_price: row.get(15)?,
                 })
             })?.collect::<Result<Vec<_>, _>>()?;
         }
@@ -813,10 +919,14 @@ impl ComcSync<'_> {
             status.sales_unchanged,
             status.sales_empty,
             status.sales_added,
+            status.sales_below_minimum,
+            status.sales_above_maximum,
+            status.sales_deferred_price,
         ) = db.query_row(
-            "SELECT count(*) - count(checked_at), count(checked_at),
+            "SELECT count(*) - count(checked_at), count(checked_at) - coalesce(sum(deferred_price), 0),
                     coalesce(sum(unchanged), 0), coalesce(sum(no_sales), 0),
-                    coalesce(sum(sales_added), 0)
+                    coalesce(sum(sales_added), 0), coalesce(sum(below_minimum), 0),
+                    coalesce(sum(above_maximum), 0), coalesce(sum(deferred_price), 0)
              FROM comc_sync_sales_queue",
             [],
             |row| {
@@ -826,6 +936,9 @@ impl ComcSync<'_> {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )?;
@@ -859,10 +972,13 @@ impl ComcSync<'_> {
         let db = self.0.connection()?;
         match progress.phase {
             Phase::Inventory => Ok(SyncStep::Inventory),
-            Phase::Market if progress.searches.is_empty() => Ok(SyncStep::Market {
-                page: progress.market_pages + 1,
-                filter: progress.market_filter,
-            }),
+            Phase::Market if progress.searches.is_empty() => {
+                let page = progress.market_pages.saturating_add(1);
+                if !(1..=progress.page_limit).contains(&page) {
+                    return Err(InventoryError::Invalid("Invalid COMC market page checkpoint."));
+                }
+                Ok(SyncStep::Market { page, filter: progress.market_filter })
+            }
             Phase::Market => {
                 let (branch_id, branch, page, broad) = db.query_row(
                     "SELECT p.id, p.search_key, p.path, p.pages + 1, p.broad
@@ -873,7 +989,7 @@ impl ComcSync<'_> {
                     }, row.get::<_, u16>(3)?, row.get::<_, bool>(4)?)),
                 ).optional()?.ok_or(InventoryError::Invalid("No unfinished COMC search branch."))?;
                 branch.validate()?;
-                if !(1..=PAGE_LIMIT).contains(&page) {
+                if !(1..=progress.page_limit).contains(&page) {
                     return Err(InventoryError::Invalid("Invalid COMC search page checkpoint."));
                 }
                 Ok(SyncStep::Search { branch_id, page, path: branch.path, broad })
@@ -930,7 +1046,12 @@ impl ComcSync<'_> {
                     SalesScope::Regular | SalesScope::MarketOnly if progress.searches.is_empty() => tx.execute_batch(
                         "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
                              SELECT m.catalog_id, m.source_url FROM comc_sync_market m
-                             JOIN comc_sync_run r ON r.id = 1 AND m.first_seen_generation = r.generation;",
+                             JOIN comc_sync_run r ON r.id = 1
+                             WHERE m.first_seen_generation = r.generation OR (
+                                 EXISTS (SELECT 1 FROM comc_sync_market_seen s WHERE s.source_url = m.source_url)
+                                 AND EXISTS (SELECT 1 FROM comc_sync_price_deferral d
+                                     WHERE d.source_url = m.source_url AND d.catalog_id = m.catalog_id)
+                             );",
                     )?,
                     SalesScope::Regular | SalesScope::MarketOnly => Self::queue_search_sales(&tx)?,
                 }
@@ -939,25 +1060,26 @@ impl ComcSync<'_> {
                 self.next()
             }
             Phase::Sales => {
-                let next = db
-                    .query_row(
+                let tx = db.unchecked_transaction()?;
+                let next = tx.query_row(
                         "SELECT q.catalog_id, q.source_url, h.head FROM comc_sync_sales_queue q
                      LEFT JOIN comc_sync_sales_head h ON q.catalog_id = h.catalog_id
                      WHERE q.checked_at IS NULL ORDER BY q.catalog_id LIMIT 1",
                         [],
-                        |row| {
-                            Ok(SyncStep::Sales {
-                                id: row.get(0)?,
-                                url: row.get(1)?,
-                                head: row.get(2)?,
-                            })
-                        },
-                    )
-                    .optional()?;
-                if let Some(next) = next {
-                    return Ok(next);
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?)),
+                    ).optional()?;
+                if let Some((id, url, head)) = next {
+                    let price_deferral_eligible = Self::price_deferral_eligible(&tx, &id)?;
+                    if price_deferral_eligible && Self::defer_from_saved_price(&tx, &id, &url)? {
+                        Self::complete_price_deferral(&tx, &id)?;
+                        tx.commit()?;
+                        return Ok(SyncStep::DeferredPrice { id });
+                    }
+                    tx.commit()?;
+                    return Ok(SyncStep::Sales { id, url, head, price_deferral_eligible });
                 }
-                db.execute("UPDATE comc_sync_run SET phase = 4, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
+                tx.execute("UPDATE comc_sync_run SET phase = 4, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
+                tx.commit()?;
                 Ok(SyncStep::Finished)
             }
             Phase::Finished => Ok(SyncStep::Finished),
@@ -975,6 +1097,8 @@ impl ComcSync<'_> {
                 OR EXISTS (SELECT 1 FROM comc_sync_auction_catalog a WHERE a.catalog_id = seen.catalog_id
                     AND (a.first_seen_generation = r.generation OR (a.first_seen_generation IS NOT NULL
                          AND a.source_url IS NOT NULL AND a.sales_checked_at IS NULL)))
+                OR EXISTS (SELECT 1 FROM comc_sync_price_deferral d
+                    WHERE d.source_url = seen.source_url AND d.catalog_id = seen.catalog_id)
              ))
              ORDER BY p.id, seen.source_url;
              INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
@@ -987,9 +1111,12 @@ impl ComcSync<'_> {
                 OR EXISTS (SELECT 1 FROM comc_sync_auction_catalog a WHERE a.catalog_id = seen.catalog_id
                     AND (a.first_seen_generation = r.generation OR (a.first_seen_generation IS NOT NULL
                          AND a.source_url IS NOT NULL AND a.sales_checked_at IS NULL)))
+                OR EXISTS (SELECT 1 FROM comc_sync_price_deferral d
+                    WHERE d.source_url = resolved.source_url AND d.catalog_id = seen.catalog_id)
              )))
              ORDER BY p.id, seen.listing_url;
-             UPDATE comc_sync_search_plan SET sales_checked = 0, sales_pending = (
+             UPDATE comc_sync_search_plan SET sales_checked = 0, sales_below_minimum = 0,
+                sales_above_maximum = 0, sales_deferred_price = 0, sales_pending = (
                 SELECT count(*) FROM comc_sync_sales_queue q
                 WHERE EXISTS (SELECT 1 FROM comc_sync_search_seen seen
                               WHERE seen.branch_id = comc_sync_search_plan.id AND seen.catalog_id = q.catalog_id)
@@ -997,6 +1124,87 @@ impl ComcSync<'_> {
                               WHERE seen.branch_id = comc_sync_search_plan.id AND seen.catalog_id = q.catalog_id)
              ) WHERE generation = (SELECT generation FROM comc_sync_run WHERE id = 1);",
         )?;
+        Ok(())
+    }
+
+    fn price_deferral_eligible(tx: &Transaction<'_>, id: &str) -> Result<bool, InventoryError> {
+        Ok(tx.query_row(
+            "SELECT r.full_catalogue = 0 AND NOT EXISTS (
+                SELECT 1 FROM comc_sync_owned o WHERE o.catalog_id = ?1
+                  AND o.seen_generation = CASE WHEN r.market_only = 1
+                      THEN r.latest_owned_generation ELSE r.generation END
+             ) FROM comc_sync_run r WHERE r.id = 1",
+            [id], |row| row.get(0),
+        )?)
+    }
+
+    fn price_source(id: &str, source: &str) -> Result<String, InventoryError> {
+        let reference = CardReference::from_market_url(source)?;
+        if reference.catalog_id != id {
+            return Err(InventoryError::Invalid("The COMC card URL does not match the queued catalogue card."));
+        }
+        reference.source_url.ok_or(InventoryError::Unavailable)
+    }
+
+    fn record_price_deferral(
+        tx: &Transaction<'_>, id: &str, source: &str, evidence: &PriceDeferralEvidence,
+    ) -> Result<(), InventoryError> {
+        if !evidence.valid() {
+            return Err(InventoryError::Invalid("Invalid COMC price deferral evidence."));
+        }
+        tx.execute(
+            "INSERT INTO comc_sync_price_deferral(source_url, catalog_id, sold_on, price_cents, checked_at, recheck_at, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(source_url) DO UPDATE SET catalog_id = excluded.catalog_id, sold_on = excluded.sold_on,
+                price_cents = excluded.price_cents, checked_at = excluded.checked_at,
+                recheck_at = excluded.recheck_at, reason = excluded.reason",
+            params![source, id, evidence.sold_on, evidence.price_cents, evidence.checked_at,
+                evidence.recheck_at, evidence.reason.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn defer_from_saved_price(tx: &Transaction<'_>, id: &str, source: &str) -> Result<bool, InventoryError> {
+        let source = Self::price_source(id, source)?;
+        let stored = tx.query_row(
+            "SELECT sold_on, price_cents, checked_at, recheck_at, reason,
+                    coalesce(julianday(recheck_at) > julianday('now')
+                        AND julianday(checked_at) <= julianday('now'), 0)
+             FROM comc_sync_price_deferral WHERE source_url = ?1 AND catalog_id = ?2",
+            params![source, id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, bool>(5)?)),
+        ).optional()?;
+        if let Some((sold_on, price_cents, checked_at, recheck_at, reason, still_valid)) = stored {
+            // An expired saved marker always triggers a fresh read. Do not renew
+            // its expiry by reinterpreting an older history capture.
+            if !still_valid { return Ok(false); }
+            let Some(reason) = PriceDeferralReason::from_saved(&reason) else { return Ok(false); };
+            let evidence = PriceDeferralEvidence { sold_on, price_cents, checked_at, recheck_at, reason };
+            if !evidence.valid() { return Ok(false); }
+            if SalesHistory::price_deferral_superseded(tx, &source, id, &evidence)? {
+                // Keep the expired marker so retrying this queued step still requires
+                // current evidence instead of falling back to the contradicted capture.
+                tx.execute("UPDATE comc_sync_price_deferral SET recheck_at = CURRENT_TIMESTAMP WHERE source_url = ?1", [&source])?;
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        if let Some(evidence) = SalesHistory::recent_price_deferral(tx, &source, id)? {
+            Self::record_price_deferral(tx, id, &source, &evidence)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn complete_price_deferral(tx: &Transaction<'_>, id: &str) -> Result<(), InventoryError> {
+        tx.execute(
+            "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, deferred_price = 1
+             WHERE catalog_id = ?1 AND checked_at IS NULL",
+            [id],
+        )?;
+        Self::advance_search_sales(tx, id, true, None)?;
+        tx.execute("UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
         Ok(())
     }
 
@@ -1030,7 +1238,8 @@ impl ComcSync<'_> {
         )?;
         tx.execute(
             "UPDATE comc_sync_run SET phase = CASE WHEN phase = ?1 THEN ?2 ELSE 1 END,
-                 owned = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+                 owned = ?3, latest_owned_generation = generation,
+                 updated_at = CURRENT_TIMESTAMP WHERE id = 1",
             params![LEGACY_MATCH_PHASE, MATCH_PHASE, items.len()],
         )?;
         tx.commit()?;
@@ -1046,13 +1255,13 @@ impl ComcSync<'_> {
         let has_cards = market.is_some();
         let mut db = self.0.connection()?;
         let tx = db.transaction()?;
-        let buy_now: bool = tx.query_row(
-            "SELECT market_buy_now FROM comc_sync_run r WHERE id = 1 AND phase = 1
-               AND market_pages + 1 = ?1 AND NOT EXISTS (
+        let (buy_now, page_limit): (bool, u16) = tx.query_row(
+            "SELECT market_buy_now, page_limit FROM comc_sync_run r WHERE id = 1 AND phase = 1
+               AND market_pages + 1 = ?1 AND ?1 BETWEEN 1 AND page_limit AND NOT EXISTS (
                     SELECT 1 FROM comc_sync_search_plan p WHERE p.generation = r.generation
                )",
             [number],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?.ok_or(InventoryError::Invalid("Stale COMC market page."))?;
         let baseline: usize = tx.query_row(
             "SELECT count(*) FROM comc_sync_market_filter_checkpoint WHERE buy_now = ?1",
@@ -1087,7 +1296,7 @@ impl ComcSync<'_> {
             Some(MarketStopReason::EndOfResults)
         } else if has_cards && !new_on_page {
             Some(MarketStopReason::RepeatedPage)
-        } else if number >= PAGE_LIMIT {
+        } else if number >= page_limit {
             Some(MarketStopReason::PageLimit)
         } else {
             None
@@ -1160,20 +1369,20 @@ impl ComcSync<'_> {
         next: bool,
         auctions: Vec<AuctionListing>,
     ) -> Result<(), InventoryError> {
-        if !(1..=PAGE_LIMIT).contains(&number) || auctions.len() > 500 {
+        if !(1..=MAX_PAGE_LIMIT).contains(&number) || auctions.len() > 500 {
             return Err(InventoryError::Invalid("Invalid COMC search result page."));
         }
         if let Some(market) = &market { market.validate()?; }
         for auction in &auctions { auction.validate()?; }
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (key, targeted, broad, previous_listings): (String, bool, bool, usize) = tx.query_row(
-            "SELECT p.search_key, p.targeted, p.broad, p.listings
+        let (key, targeted, broad, previous_listings, page_limit): (String, bool, bool, usize, u16) = tx.query_row(
+            "SELECT p.search_key, p.targeted, p.broad, p.listings, r.page_limit
              FROM comc_sync_search_plan p JOIN comc_sync_run r ON p.generation = r.generation
-             WHERE r.phase = 1 AND p.id = ?1 AND p.stop_reason IS NULL AND p.pages + 1 = ?2
+             WHERE r.phase = 1 AND p.id = ?1 AND p.stop_reason IS NULL AND p.pages + 1 = ?2 AND ?2 <= r.page_limit
                AND p.id = (SELECT min(id) FROM comc_sync_search_plan WHERE generation = r.generation AND stop_reason IS NULL)",
             params![branch_id, number],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?.ok_or(InventoryError::Invalid("Stale COMC search page."))?;
         let include_auctions = targeted && !key.split(',').any(|option| option == "fb");
         let has_cards = market.as_ref().is_some_and(|market| market.cards.iter().any(
@@ -1223,7 +1432,7 @@ impl ComcSync<'_> {
             Some(MarketStopReason::EndOfResults)
         } else if has_cards && new_listings == 0 {
             Some(MarketStopReason::RepeatedPage)
-        } else if number >= PAGE_LIMIT {
+        } else if number >= page_limit {
             Some(MarketStopReason::PageLimit)
         } else {
             None
@@ -1438,27 +1647,40 @@ impl ComcSync<'_> {
         // Save observations and their checkpoint together so a retry cannot lose
         // the added-row count after importing sales but before recording progress.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let pending: Option<bool> = tx
+        let pending: Option<(bool, String)> = tx
             .query_row(
-                "SELECT checked_at IS NULL FROM comc_sync_sales_queue WHERE catalog_id = ?1",
+                "SELECT checked_at IS NULL, source_url FROM comc_sync_sales_queue WHERE catalog_id = ?1",
                 [id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        match pending {
-            Some(true) => {}
-            Some(false) => return Ok(()),
+        let source = match pending {
+            Some((true, source)) => Self::price_source(id, &source)?,
+            Some((false, _)) => return Ok(()),
             None => {
                 return Err(InventoryError::Invalid("The COMC sales check is no longer queued."));
             }
+        };
+        if check.latest_sale.as_ref().is_some_and(|latest| !latest.valid())
+            || check.no_sales && check.latest_sale.is_some()
+        {
+            return Err(InventoryError::Invalid("Invalid latest COMC sale evidence."));
         }
+        let eligible = Self::price_deferral_eligible(&tx, id)?;
+        let latest_reason = check.latest_sale.as_ref().and_then(LatestSale::deferral_reason);
+        if check.price_deferral_reason.is_some()
+            && (!eligible || check.price_deferral_reason != latest_reason)
+        {
+            return Err(InventoryError::Invalid("The COMC sales prefix does not establish a price deferral."));
+        }
+        let reason = if eligible { latest_reason } else { None };
         let added = match check.observation {
             Some(observation) => {
                 SalesHistory::save_in_transaction(&tx, observation, id)?.added
             }
             None => 0,
         };
-        let unchanged = check.unchanged || check.incremental && added == 0;
+        let unchanged = reason.is_none() && (check.unchanged || check.incremental && added == 0);
         // A bounded read saves observed rows but leaves the verified history
         // checkpoint in place when overlap could not be established.
         if !check.limited {
@@ -1475,27 +1697,57 @@ impl ComcSync<'_> {
                 )?;
             }
         }
+        if let Some(reason) = reason {
+            let latest = check.latest_sale.as_ref().ok_or(InventoryError::Unavailable)?;
+            let price_cents = latest.deferral_price().ok_or(InventoryError::Unavailable)?;
+            let (checked_at, recheck_at) = tx.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days')",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Self::record_price_deferral(&tx, id, &source, &PriceDeferralEvidence {
+                sold_on: latest.sold_on.clone(), price_cents, checked_at, recheck_at, reason,
+            })?;
+        } else {
+            // An unrestricted owned/full visit may invalidate an old marker,
+            // but never establishes or extends a market-discovery deferral.
+            SalesHistory::clear_conflicting_price_deferral(
+                &tx, &source, id, check.latest_sale.as_ref(), check.no_sales,
+            )?;
+        }
         tx.execute(
-            "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, unchanged = ?2, sales_added = ?3, no_sales = ?4
-             WHERE catalog_id = ?1", params![id, unchanged, added, check.no_sales],
+            "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP, unchanged = ?2, sales_added = ?3,
+                no_sales = ?4, below_minimum = ?5, above_maximum = ?6
+             WHERE catalog_id = ?1", params![id, unchanged, added, check.no_sales,
+                reason == Some(PriceDeferralReason::BelowMinimum), reason == Some(PriceDeferralReason::AboveMaximum)],
         )?;
         tx.execute(
             "UPDATE comc_sync_auction_catalog SET sales_checked_at = CURRENT_TIMESTAMP WHERE catalog_id = ?1",
             [id],
         )?;
-        tx.execute(
-            "UPDATE comc_sync_search_plan SET sales_checked = sales_checked + 1,
-                sales_pending = sales_pending - 1
-             WHERE generation = (SELECT generation FROM comc_sync_run WHERE id = 1)
-               AND id IN (SELECT branch_id FROM comc_sync_search_seen WHERE catalog_id = ?1
-                          UNION SELECT branch_id FROM comc_sync_search_auction_seen WHERE catalog_id = ?1)",
-            [id],
-        )?;
+        Self::advance_search_sales(&tx, id, false, reason)?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",
             [],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn advance_search_sales(
+        tx: &Transaction<'_>, id: &str, deferred: bool, reason: Option<PriceDeferralReason>,
+    ) -> Result<(), InventoryError> {
+        tx.execute(
+            "UPDATE comc_sync_search_plan SET sales_checked = sales_checked + ?2,
+                sales_pending = sales_pending - 1,
+                sales_deferred_price = sales_deferred_price + ?3,
+                sales_below_minimum = sales_below_minimum + ?4,
+                sales_above_maximum = sales_above_maximum + ?5
+             WHERE generation = (SELECT generation FROM comc_sync_run WHERE id = 1)
+               AND id IN (SELECT branch_id FROM comc_sync_search_seen WHERE catalog_id = ?1
+                          UNION SELECT branch_id FROM comc_sync_search_auction_seen WHERE catalog_id = ?1)",
+            params![id, !deferred, deferred, reason == Some(PriceDeferralReason::BelowMinimum),
+                reason == Some(PriceDeferralReason::AboveMaximum)],
+        )?;
         Ok(())
     }
 }
