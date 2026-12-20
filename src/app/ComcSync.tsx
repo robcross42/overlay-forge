@@ -28,6 +28,7 @@ type SearchProgress = {
 
 type SyncProgress = {
   phase: Phase;
+  endedEarly?: boolean;
   salesScope: SalesScope;
   owned: number;
   unmatched: number;
@@ -43,6 +44,7 @@ type SyncProgress = {
   marketCheckpointListings?: number | null;
   rateLimit?: { attempt: number; retryAtMs: number } | null;
   salesPending: number;
+  salesRemainingAtEnd?: number;
   salesChecked: number;
   salesUnchanged: number;
   salesEmpty: number;
@@ -151,7 +153,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
     };
   }, [sessionId]);
 
-  async function perform(action: "start" | "stop", salesScope?: SalesScope, selection?: SearchSelection) {
+  async function perform(action: "start" | "stop" | "end", salesScope?: SalesScope, selection?: SearchSelection) {
     if (actionPending.current) return;
     const newRun = action === "start" && previousProgress.current?.phase === "finished";
     if (newRun && !validPageLimit) return;
@@ -164,7 +166,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
         ? await invoke<SyncStatus>("hockey_sync_start", { sessionId, salesScope, selection,
             options: newRun ? { pageLimit } : undefined,
           })
-        : await invoke<SyncStatus>("hockey_sync_stop", { sessionId });
+        : await invoke<SyncStatus>(action === "end" ? "hockey_sync_end" : "hockey_sync_stop", { sessionId });
       if (request === requestVersion.current) apply(next);
     } catch (cause) {
       if (request === requestVersion.current) setError(errorMessage(cause));
@@ -200,6 +202,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
   const incomplete = progress && (progress.marketGap || progress.unmatched > 0 || (progress.unmatchedAuctions ?? 0) > 0);
   const resumable = progress && progress.phase !== "finished";
   const activeRun = running || resumable;
+  const canEnd = progress?.phase === "sales" && !running && !stopping;
   const savedPageLimit = progress?.pageLimit ?? 100;
   const phaseLabel = progress?.salesScope === "marketOnly" && progress.phase === "matchOwned"
     ? "Preparing sales checks"
@@ -235,8 +238,12 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
         {running && <button type="button" disabled={stopping || pending} onClick={() => void perform("stop")}>
           {stopping ? "Stopping after current step…" : "Stop after current step"}
         </button>}
+        {canEnd && <button type="button" disabled={pending} onClick={() => void perform("end")}>
+          End sync early
+        </button>}
         <button type="button" onClick={() => onViewResults(newSearchCriteria(null))}>View overall results</button>
       </div>
+      {canEnd && <small className="muted">End sync early saves the unfinished cards for later targeted scans and allows a new scan to start.</small>}
       <p className="muted">Overall sync reads Buy Now Recently Added pages from 2020 onward. A regular sync also checks owned inventory across all years.</p>
       <p className="muted">When a market card’s latest sale is below $1 or above $250, sync saves the first Recent Sales page and defers that card’s market rechecks for seven days. Owned cards and full catalogue sales checks follow the normal history rules.</p>
       {error && <p role="alert">{error}</p>}
@@ -253,11 +260,12 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
       {progress && (running || previousRun || progress.phase !== "finished") && <div role="status">
         {progress.salesScope === "fullCatalogue" && <p>Full catalogue scan</p>}
         {progress.salesScope === "marketOnly" && <p>Market only. Inventory refresh and owned-only sales checks skipped.</p>}
-        <p>{progress.phase === "finished" && incomplete ? "Sync finished with gaps" : phaseLabel}.
+        <p>{progress.endedEarly ? "Sync ended early" : progress.phase === "finished" && incomplete ? "Sync finished with gaps" : phaseLabel}.
           {progress.phase !== "finished" && !running ? " Progress saved." : ""}</p>
         <p>{progress.salesScope !== "marketOnly" && <>{progress.owned.toLocaleString()} owned copies · </>}
           {searches.length > 0 ? `${progress.marketPages} search pages` : `${progress.marketPages} / ${savedPageLimit} Recently Added pages`} read · {
           progress.salesChecked.toLocaleString()} sales checks · {progress.salesPending.toLocaleString()} pending</p>
+        {progress.endedEarly && <p>{(progress.salesRemainingAtEnd ?? 0).toLocaleString()} unfinished sales checks saved for later.</p>}
         <p>{progress.salesUnchanged.toLocaleString()} unchanged · {progress.salesEmpty.toLocaleString()} with no sales · {progress.salesAdded.toLocaleString()} new sale rows</p>
         <p>{(progress.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(progress.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(progress.salesDeferredPrice ?? 0).toLocaleString()} deferred until recheck</p>
         {progress.unmatched > 0 && <p>{progress.unmatched.toLocaleString()} owned copies awaiting a catalogue match.</p>}
@@ -272,7 +280,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
             <strong>{search.label}</strong> · {search.pages} / {savedPageLimit} pages read
             {search.stopReason ? ` · ${searchStopLabels[search.stopReason]}` : search.done ? " · Complete" : ""}
             {search.gap && " · Gap"}
-            <small>{search.listings.toLocaleString()} listings · {search.salesChecked.toLocaleString()} sales checked · {search.salesPending.toLocaleString()} pending</small>
+            <small>{search.listings.toLocaleString()} listings · {search.salesChecked.toLocaleString()} sales checked · {search.salesPending.toLocaleString()} {progress.endedEarly ? "left unfinished" : "pending"}</small>
             <small>{(search.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(search.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(search.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</small>
             {search.checkpointListings > 0 && <small>{search.matchedListings} of {search.checkpointListings} checkpoint listings found</small>}
             <small><a href={`https://www.comc.com${search.path}`} target="_blank" rel="noreferrer">{search.path}</a></small>

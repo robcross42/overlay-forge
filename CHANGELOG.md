@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.16.3 - 2026-12-19
+
+### 2026-12-19
+
+#### Added
+
+- 22:49:27 EST - Allow an administrator to end a paused sales-phase COMC sync, retain saved captures and archive unchecked cards, and start a new scan without loading the entire unfinished queue (#141).
+
+#### Validation
+
+- 22:51:12 EST - Frontend and Ubuntu native debug builds passed. Validated the end-run archive transaction on an in-memory copy, then invoked End sync early in the updated desktop app. Confirmed generation 21 ended with 2,634 exact unchecked references archived, 9,143 listing results retained, 237 completed checks and 8,870 added sale rows preserved, and no active job. No automated tests were run.
+
 ## 1.16.2 - 2026-12-19
 
 ### 2026-12-19

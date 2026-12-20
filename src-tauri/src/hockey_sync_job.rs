@@ -48,6 +48,7 @@ enum JobAction {
     Status,
     Start(SalesScope, Option<ScanSelection>, ScanOptions),
     Stop,
+    End,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +114,14 @@ pub async fn hockey_sync_stop(
     command(window, session_id, JobAction::Stop).await
 }
 
+#[tauri::command]
+pub async fn hockey_sync_end(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<SyncStatus, String> {
+    command(window, session_id, JobAction::End).await
+}
+
 async fn command(
     window: WebviewWindow,
     session: String,
@@ -137,6 +146,7 @@ async fn command(
                 .start(&app, &sync, session, Some((scope, selection, options)))
                 .map_err(message)?,
             JobAction::Stop => job.stop(&sync).map_err(message)?,
+            JobAction::End => job.end(&sync).map_err(message)?,
         }
         job.status(&sync).map_err(message)
     })
@@ -237,6 +247,16 @@ impl HockeySyncJob {
         // In-flight work can finish, but only this explicit action or worker cleanup
         // can clear the saved running intent. Retry writes never re-enable it.
         sync.stop_job(None)?;
+        Ok(())
+    }
+
+    fn end(&self, sync: &ComcSync<'_>) -> Result<(), StepFailure> {
+        let mut runtime = self.runtime.lock().map_err(|_| "COMC sync is unavailable.")?;
+        if runtime.running || runtime.stopping {
+            return Err("Stop the current COMC request before ending the sync.".into());
+        }
+        sync.end_sales_run()?;
+        runtime.error = None;
         Ok(())
     }
 

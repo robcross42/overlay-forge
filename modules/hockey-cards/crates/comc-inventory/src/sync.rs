@@ -114,6 +114,7 @@ impl RateLimitBackoff {
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
     pub phase: Phase,
+    pub ended_early: bool,
     pub sales_scope: SalesScope,
     pub owned: usize,
     pub unmatched: usize,
@@ -129,6 +130,7 @@ pub struct SyncProgress {
     pub searches: Vec<SearchProgress>,
     pub rate_limit: Option<RateLimitBackoff>,
     pub sales_pending: usize,
+    pub sales_remaining_at_end: usize,
     pub sales_checked: usize,
     pub sales_unchanged: usize,
     pub sales_empty: usize,
@@ -237,6 +239,7 @@ impl ComcSync<'_> {
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 generation INTEGER NOT NULL DEFAULT 0,
                 phase INTEGER NOT NULL DEFAULT 4,
+                ended_early INTEGER NOT NULL DEFAULT 0 CHECK(ended_early IN (0, 1)),
                 full_catalogue INTEGER NOT NULL DEFAULT 1 CHECK (full_catalogue IN (0, 1)),
                 market_only INTEGER NOT NULL DEFAULT 0 CHECK (market_only IN (0, 1)),
                 owned INTEGER NOT NULL DEFAULT 0,
@@ -396,6 +399,12 @@ impl ComcSync<'_> {
                 above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(above_maximum IN (0, 1)),
                 deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(deferred_price IN (0, 1))
              );
+             CREATE TABLE IF NOT EXISTS comc_sync_deferred_sales (
+                catalog_id TEXT PRIMARY KEY,
+                source_url TEXT NOT NULL,
+                deferred_generation INTEGER NOT NULL,
+                deferred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
              CREATE TABLE IF NOT EXISTS comc_sync_price_deferral (
                 source_url TEXT PRIMARY KEY,
                 catalog_id TEXT NOT NULL,
@@ -461,6 +470,7 @@ impl ComcSync<'_> {
         // A saved run retains the old 100-page limit. New scans explicitly
         // capture their selected options, and old checked rows are real visits.
         for (table, column, migration) in [
+            ("comc_sync_run", "ended_early", "ALTER TABLE comc_sync_run ADD COLUMN ended_early INTEGER NOT NULL DEFAULT 0 CHECK(ended_early IN (0, 1));"),
             ("comc_sync_run", "page_limit", "ALTER TABLE comc_sync_run ADD COLUMN page_limit INTEGER NOT NULL DEFAULT 100 CHECK(page_limit BETWEEN 1 AND 100);"),
             ("comc_sync_run", "latest_owned_generation", "ALTER TABLE comc_sync_run ADD COLUMN latest_owned_generation INTEGER;"),
             ("comc_sync_sales_queue", "below_minimum", "ALTER TABLE comc_sync_sales_queue ADD COLUMN below_minimum INTEGER NOT NULL DEFAULT 0 CHECK(below_minimum IN (0, 1));"),
@@ -611,7 +621,7 @@ impl ComcSync<'_> {
         options.validate()?;
         let started = tx.execute(
             "UPDATE comc_sync_run SET generation = generation + 1,
-                 phase = CASE WHEN ?2 THEN 1 ELSE 0 END, owned = 0,
+                 phase = CASE WHEN ?2 THEN 1 ELSE 0 END, ended_early = 0, owned = 0,
                  market_pages = 0, market_gap = 0, market_baseline = 0, full_catalogue = ?1,
                  market_only = ?2,
                  market_buy_now = 1, page_limit = ?3,
@@ -736,15 +746,15 @@ impl ComcSync<'_> {
     ) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let started = Self::start_next_run(&tx, scope, searches, options)?;
+        Self::start_next_run(&tx, scope, searches, options)?;
         tx.execute(
             "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
                 retry_step = NULL, message = NULL
-             WHERE id = 1 AND (?1 OR retry_at_ms IS NULL OR retry_at_ms <= ?2)",
-            params![started, now_ms],
+             WHERE id = 1 AND (retry_at_ms IS NULL OR retry_at_ms <= ?1)",
+            [now_ms],
         )?;
-        // A manual resume grants a fresh retry budget, but an unexpired
-        // provider deadline still applies before the next request.
+        // A manual resume or new run grants a fresh retry budget, while an
+        // unexpired provider deadline still applies before the next request.
         tx.execute("UPDATE comc_sync_job SET active = 1, retry_attempt = 0, retry_step = NULL WHERE id = 1", [])?;
         tx.commit()?;
         Ok(())
@@ -791,11 +801,46 @@ impl ComcSync<'_> {
         Ok(())
     }
 
+    /// Close a paused sales phase while retaining its unchecked catalogue
+    /// references. A later targeted scan can check them without forcing the
+    /// entire unfinished queue into the next regular scan.
+    pub fn end_sales_run(&self) -> Result<(), InventoryError> {
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let can_end: bool = tx.query_row(
+            "SELECT r.phase = 3 AND j.active = 0 FROM comc_sync_run r
+             JOIN comc_sync_job j USING(id) WHERE r.id = 1",
+            [], |row| row.get(0),
+        )?;
+        if !can_end {
+            return Err(InventoryError::Invalid("Pause the active COMC sales checks before ending the sync."));
+        }
+        tx.execute(
+            "INSERT INTO comc_sync_deferred_sales(catalog_id, source_url, deferred_generation, deferred_at)
+             SELECT q.catalog_id, q.source_url, r.generation, CURRENT_TIMESTAMP
+             FROM comc_sync_sales_queue q CROSS JOIN comc_sync_run r
+             WHERE r.id = 1 AND q.checked_at IS NULL
+             ON CONFLICT(catalog_id) DO UPDATE SET source_url = excluded.source_url,
+                 deferred_generation = excluded.deferred_generation, deferred_at = excluded.deferred_at",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE comc_sync_run SET phase = 4, ended_early = 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE comc_sync_job SET active = 0, retry_attempt = 0, retry_step = NULL, message = NULL WHERE id = 1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn progress(&self) -> Result<SyncProgress, InventoryError> {
         let db = self.0.connection()?;
         let mut status = db.query_row(
             "SELECT phase, owned, market_pages, market_gap, market_baseline, started_at, updated_at, full_catalogue, market_buy_now, market_only,
-                    stop_reason, matched_listings, checkpoint_listings, attempt, retry_at_ms, page_limit
+                    stop_reason, matched_listings, checkpoint_listings, attempt, retry_at_ms, page_limit, ended_early
              FROM comc_sync_run LEFT JOIN comc_sync_market_progress USING(id)
              LEFT JOIN comc_sync_rate_limit USING(id) WHERE id = 1",
             [],
@@ -809,6 +854,7 @@ impl ComcSync<'_> {
                         3 => Phase::Sales,
                         _ => Phase::Finished,
                     },
+                    ended_early: row.get(16)?,
                     sales_scope: if row.get(9)? {
                         SalesScope::MarketOnly
                     } else if row.get(7)? {
@@ -841,6 +887,7 @@ impl ComcSync<'_> {
                     unmatched_auctions: 0,
                     searches: Vec::new(),
                     sales_pending: 0,
+                    sales_remaining_at_end: 0,
                     sales_checked: 0,
                     sales_unchanged: 0,
                     sales_empty: 0,
@@ -942,6 +989,10 @@ impl ComcSync<'_> {
                 ))
             },
         )?;
+        if status.ended_early {
+            status.sales_remaining_at_end = status.sales_pending;
+            status.sales_pending = 0;
+        }
         Ok(status)
     }
 
@@ -1203,6 +1254,7 @@ impl ComcSync<'_> {
              WHERE catalog_id = ?1 AND checked_at IS NULL",
             [id],
         )?;
+        tx.execute("DELETE FROM comc_sync_deferred_sales WHERE catalog_id = ?1", [id])?;
         Self::advance_search_sales(tx, id, true, None)?;
         tx.execute("UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
         Ok(())
@@ -1724,6 +1776,7 @@ impl ComcSync<'_> {
             "UPDATE comc_sync_auction_catalog SET sales_checked_at = CURRENT_TIMESTAMP WHERE catalog_id = ?1",
             [id],
         )?;
+        tx.execute("DELETE FROM comc_sync_deferred_sales WHERE catalog_id = ?1", [id])?;
         Self::advance_search_sales(&tx, id, false, reason)?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",
