@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.3 - 2026-12-22
+
+### 2026-12-22
+
+#### Changed
+
+- 03:06:29 EST - Require a recorded USD sale within the preceding seven calendar days for individual and collection scan results. Exclude older or missing sale evidence before ranking and pagination while preserving their historical records (#148).
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed. All 14 version fields and Git diff checks passed. Read all three pages of the actual saved Young Guns collection and confirmed 124 eligible listings, reduced from 535, with 23 rainbow, 13 green and 88 yellow. All latest sale dates were on or after December 15, 2026, including three listings dated exactly seven days earlier. Reviewed the first page of all 18 saved individual searches for the same restriction. The browser and native preview were updated while the sync was idle, retaining the 897 completed checks. No new scan or automated test suite ran.
+
 ## 1.20.2 - 2026-12-22
 
 ### 2026-12-22

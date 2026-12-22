@@ -395,7 +395,7 @@ impl SalesHistory {
 
     /// Read only the first valid saved USD sale for each card when ranking search results.
     pub(crate) fn latest_saved_prices<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>)
-        -> Result<BTreeMap<String, i64>, InventoryError> {
+        -> Result<BTreeMap<String, SavedSalePrice>, InventoryError> {
         let mut prices = BTreeMap::new();
         if !has_sales_history(db)? {
             return Ok(prices);
@@ -405,7 +405,7 @@ impl SalesHistory {
             for row in statement.query_map(params![id, -1_i64], read_row)? {
                 let sale = row?;
                 if sale.valid() {
-                    prices.insert(id.to_owned(), sale.price_cents);
+                    prices.insert(id.to_owned(), SavedSalePrice { sold_on: sale.sold_on, price_cents: sale.price_cents });
                     break;
                 }
             }

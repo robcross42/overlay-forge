@@ -1,6 +1,6 @@
 //! Validated COMC Recently Added searches and product-owned saved profiles.
 use crate::{
-    activity::SalesActivityEvidence,
+    activity::{calendar_day, SalesActivityEvidence},
     catalog_index::CatalogIndex,
     market::{ListingFormat, MarketCard},
     sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
@@ -14,6 +14,7 @@ use url::Url;
 const COMC_ORIGIN: &str = "https://www.comc.com";
 const HOCKEY_PATH: &str = "/Cards/Hockey/";
 const BROWSE_PAGE_SIZE: u32 = 50;
+const MAX_RESULT_SALE_AGE_DAYS: u32 = 7;
 const INVALID_SEARCH: InventoryError =
     InventoryError::Invalid("Use a supported COMC Hockey search from 2020 onward.");
 const INVALID_OPTIONS: InventoryError =
@@ -688,13 +689,21 @@ impl SearchStore<'_> {
         // history is read only for the selected page in the same transaction.
         let mut result = {
             let tx = db.unchecked_transaction()?;
+            let as_of: String = tx.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?;
+            let today = calendar_day(&as_of).ok_or(InventoryError::Unavailable)?;
             let latest = SalesHistory::latest_saved_prices(&tx, rows.iter().map(|card| card.catalog_id.as_str()))?;
-            for card in &mut rows {
-                card.price_comparison = Some(ListingPriceComparison::from_prices(
-                    card.asking_cents, latest.get(&card.catalog_id).copied(),
-                ));
-            }
-            rows.retain(|card| card.price_comparison != Some(ListingPriceComparison::Higher));
+            rows.retain_mut(|card| {
+                let Some(sale) = latest.get(&card.catalog_id) else { return false; };
+                let Some(age) = calendar_day(&sale.sold_on).and_then(|day| today.checked_sub(day)) else {
+                    return false;
+                };
+                if age > MAX_RESULT_SALE_AGE_DAYS {
+                    return false;
+                }
+                let comparison = ListingPriceComparison::from_prices(card.asking_cents, Some(sale.price_cents));
+                card.price_comparison = Some(comparison);
+                comparison != ListingPriceComparison::Higher
+            });
             let mut result = page(rows, offset);
             enrich_scan_details(&tx, &mut result.rows)?;
             result
