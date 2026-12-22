@@ -13,11 +13,23 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScanSelection {
     pub profile_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collection_ids: Vec<i64>,
     pub criteria: Option<SearchCriteria>,
     pub include_broad: bool,
 }
 
 impl ScanSelection {
+    /// Resolve collection membership before crossing a browser/desktop version boundary.
+    pub fn expand_collections(mut self, store: &SearchStore<'_>) -> Result<Self, InventoryError> {
+        if !self.collection_ids.is_empty() {
+            self.profile_ids = store.selected_profiles(self.profile_ids, self.collection_ids)?
+                .into_iter().map(|profile| profile.id).collect();
+            self.collection_ids = Vec::new();
+        }
+        Ok(self)
+    }
+
     pub fn plan(self, store: &SearchStore<'_>) -> Result<Vec<PlannedSearch>, InventoryError> {
         let mut searches = Vec::new();
         let mut add = |criteria: SearchCriteria,
@@ -40,8 +52,7 @@ impl ScanSelection {
                 false,
             )?;
         }
-        for id in self.profile_ids {
-            let profile = store.profile(id)?;
+        for profile in store.selected_profiles(self.profile_ids, self.collection_ids)? {
             add(profile.criteria, profile.name, true)?;
         }
         if let Some(criteria) = self.criteria {

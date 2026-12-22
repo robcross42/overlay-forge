@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.0 - 2026-12-22
+
+### 2026-12-22
+
+#### Added
+
+- 01:03:42 EST - Save and select named collections of COMC search profiles in the native and browser Scan workspace. Run a collection as one targeted sync with deduplicated search branches, independent checkpoints, and persisted membership (#148).
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed. All 14 version fields matched independently (PowerShell unavailable). On an isolated copy of the saved profiles, reviewed the additive migration, collection edits, duplicate names, missing-profile rollback, profile removal, delete behavior, and legacy worker payload with all 18 Young Guns branches. Created the owner’s Young Guns collection in the private sales database and verified the ongoing generation 34 remained active with the same 14-branch plan and desktop PID before and after the browser-only deployment. Browser server returned HTTP 200 and rejected an unsigned request. Native activation is deferred while the sync runs. No new live sync or automated test suite ran.
+
 ## 1.19.0 - 2026-12-21
 
 ### 2026-12-21

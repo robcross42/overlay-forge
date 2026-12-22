@@ -45,6 +45,15 @@ enum DesktopCommand {
     HockeySearchDelete {
         id: i64,
     },
+    HockeySearchCollections {},
+    HockeySearchSaveCollection {
+        id: Option<i64>,
+        name: String,
+        profile_ids: Vec<i64>,
+    },
+    HockeySearchDeleteCollection {
+        id: i64,
+    },
     HockeySearchParse {
         url: String,
     },
@@ -168,6 +177,13 @@ fn execute(
             search(state, |store| store.save(id, &name, criteria))
         }
         DesktopCommand::HockeySearchDelete { id } => search(state, |store| store.delete(id)),
+        DesktopCommand::HockeySearchCollections {} => search(state, |store| store.collections()),
+        DesktopCommand::HockeySearchSaveCollection { id, name, profile_ids } => {
+            search(state, |store| store.save_collection(id, &name, profile_ids))
+        }
+        DesktopCommand::HockeySearchDeleteCollection { id } => {
+            search(state, |store| store.delete_collection(id))
+        }
         DesktopCommand::HockeySearchParse { url } => value(SearchCriteria::from_url(&url)),
         DesktopCommand::HockeySearchResults { criteria, offset } => {
             search(state, |store| store.results(&criteria, offset))
@@ -181,15 +197,18 @@ fn execute(
             sales_scope,
             selection,
             options,
-        } => remote(
-            state,
-            owner_email,
-            RemoteSyncAction::Start {
-                sales_scope,
-                selection,
-                options,
-            },
-        ),
+        } => {
+            // Resolve collections to the existing profile selection protocol. A
+            // browser upgrade can run alongside an older, active native worker.
+            let selection = selection.map(|selection| -> Result<ScanSelection, DesktopError> {
+                if selection.collection_ids.is_empty() {
+                    Ok(selection)
+                } else {
+                    selection.expand_collections(&search_store(state)?).map_err(|error| DesktopError::from(api_error(error)))
+                }
+            }).transpose()?;
+            remote(state, owner_email, RemoteSyncAction::Start { sales_scope, selection, options })
+        },
         DesktopCommand::HockeySyncStop {} => remote(state, owner_email, RemoteSyncAction::Stop),
         DesktopCommand::HockeySyncEnd {} => remote(state, owner_email, RemoteSyncAction::End),
         DesktopCommand::HockeyWatchStatus {} => {
@@ -209,6 +228,10 @@ fn search<T: Serialize>(
     state: &Shared,
     operation: impl FnOnce(&SearchStore<'_>) -> Result<T, InventoryError>,
 ) -> Result<Value, DesktopError> {
+    value(operation(&search_store(state)?))
+}
+
+fn search_store(state: &Shared) -> Result<SearchStore<'_>, DesktopError> {
     // This catalogue and the existing SalesHistory share the canonical private
     // database path validated when the browser server starts.
     let catalog = state
@@ -218,7 +241,7 @@ fn search<T: Serialize>(
         .ok_or_else(ApiError::forbidden)?;
     let store = SearchStore(catalog);
     store.initialize().map_err(api_error)?;
-    value(operation(&store))
+    Ok(store)
 }
 
 fn remote(

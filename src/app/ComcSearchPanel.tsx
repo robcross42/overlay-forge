@@ -2,10 +2,11 @@ import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 import {
   describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
-  type SearchCriteria, type SearchProfile, type SearchSelection,
+  type SearchCollection, type SearchCriteria, type SearchProfile, type SearchSelection,
 } from "./comcSearch";
 
 type CriteriaFlag = Exclude<keyof SearchCriteria, "year" | "set">;
+type CollectionDraft = { id?: number; name: string; profileIds: number[] };
 
 function SearchCheckbox({ checked, onChange, children }: {
   checked: boolean;
@@ -31,6 +32,10 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
   const [criteria, setCriteria] = useState(() => newSearchCriteria());
   const [profiles, setProfiles] = useState<SearchProfile[]>();
   const [selected, setSelected] = useState<number[]>([]);
+  const [collections, setCollections] = useState<SearchCollection[]>();
+  const [selectedCollections, setSelectedCollections] = useState<number[]>([]);
+  const [collectionDraft, setCollectionDraft] = useState<CollectionDraft>();
+  const [collectionError, setCollectionError] = useState("");
   const [editing, setEditing] = useState<number>();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -46,10 +51,16 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
   useEffect(() => {
     let active = true;
     setLoadError("");
-    void transport.command<SearchProfile[]>("hockey_search_profiles").then(
-      result => { if (active) setProfiles(result); },
-      cause => { if (active) setLoadError(searchError(cause, "Could not load saved searches.")); },
-    );
+    void Promise.all([
+      transport.command<SearchProfile[]>("hockey_search_profiles"),
+      transport.command<SearchCollection[]>("hockey_search_collections"),
+    ]).then(([saved, groups]) => {
+      if (!active) return;
+      setProfiles(saved);
+      setCollections(groups);
+      setSelected(previous => previous.filter(id => saved.some(profile => profile.id === id)));
+      setSelectedCollections(previous => previous.filter(id => groups.some(group => group.id === id && group.profileIds.length > 0)));
+    }, cause => { if (active) setLoadError(searchError(cause, "Could not load saved searches and collections.")); });
     return () => { active = false; };
   }, [transport, profileRevision]);
 
@@ -57,6 +68,9 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
     if (!requestedCriteria) return;
     setCriteria(requestedCriteria);
     setSelected([]);
+    setSelectedCollections([]);
+    setCollectionDraft(undefined);
+    setCollectionError("");
     setEditing(undefined);
     setName("");
     setUrl("");
@@ -113,9 +127,58 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
       await transport.command("hockey_search_delete", { id: profile.id });
       setProfiles(previous => previous?.filter(item => item.id !== profile.id));
       setSelected(previous => previous.filter(id => id !== profile.id));
+      const updatedCollections = collections?.map(collection => ({
+        ...collection, profileIds: collection.profileIds.filter(id => id !== profile.id),
+      }));
+      setCollections(updatedCollections);
+      setSelectedCollections(previous => previous.filter(id => updatedCollections?.some(group => group.id === id && group.profileIds.length > 0)));
+      setCollectionDraft(previous => previous && ({ ...previous, profileIds: previous.profileIds.filter(id => id !== profile.id) }));
       if (editing === profile.id) resetEditor();
     } catch (cause) {
       setActionError(searchError(cause, "Could not delete this search."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function selectCollection(collection: SearchCollection, checked: boolean) {
+    setSelectedCollections(previous => checked ? [...previous, collection.id] : previous.filter(id => id !== collection.id));
+    if (checked) setIncludeCurrent(false);
+  }
+
+  async function saveCollection() {
+    if (!collectionDraft) return;
+    setBusy(true);
+    setCollectionError("");
+    try {
+      const group = await transport.command<SearchCollection>("hockey_search_save_collection", {
+        id: collectionDraft.id ?? null,
+        name: collectionDraft.name.trim(),
+        profileIds: collectionDraft.profileIds,
+      });
+      setCollections(previous => [...(previous ?? []).filter(item => item.id !== group.id), group]
+        .sort((a, b) => a.name.localeCompare(b.name)));
+      setSelectedCollections(previous => previous.includes(group.id) ? previous : [...previous, group.id]);
+      setSelected(previous => previous.filter(id => !group.profileIds.includes(id)));
+      setIncludeCurrent(false);
+      setCollectionDraft(undefined);
+    } catch (cause) {
+      setCollectionError(searchError(cause, "Could not save this scan collection."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCollection(group: SearchCollection) {
+    setBusy(true);
+    setCollectionError("");
+    try {
+      await transport.command("hockey_search_delete_collection", { id: group.id });
+      setCollections(previous => previous?.filter(item => item.id !== group.id));
+      setSelectedCollections(previous => previous.filter(id => id !== group.id));
+      if (collectionDraft?.id === group.id) setCollectionDraft(undefined);
+    } catch (cause) {
+      setCollectionError(searchError(cause, "Could not delete this scan collection."));
     } finally {
       setBusy(false);
     }
@@ -137,14 +200,68 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
   }
 
   const pendingUrl = url.trim().length > 0;
-  const canRun = canStart && pageLimit !== null && activityValid && !busy && !pendingUrl && (includeCurrent || selected.length > 0);
+  const canRun = canStart && pageLimit !== null && activityValid && !busy && !pendingUrl && !collectionDraft &&
+    (includeCurrent || selected.length > 0 || selectedCollections.length > 0);
+  const runLabel = includeBroad ? "Sync overall and selected searches" : "Run targeted scan";
+  function run() {
+    onStart({
+      profileIds: selected,
+      collectionIds: selectedCollections.length > 0 ? selectedCollections : undefined,
+      criteria: includeCurrent ? criteria : undefined,
+      includeBroad,
+    });
+  }
 
   return <section className="panel hockey-search-panel" aria-labelledby="hockey-targeted-scans">
     <h2 id="hockey-targeted-scans">Targeted scans</h2>
 
-    <h3>Saved searches</h3>
+    <h3>Scan collections</h3>
     {loadError && <p role="alert">{loadError} <button type="button" onClick={() => setProfileRevision(value => value + 1)}>Retry</button></p>}
-    {!profiles && !loadError && <p role="status">Loading saved searches…</p>}
+    {(!profiles || !collections) && !loadError && <p role="status">Loading saved searches and collections…</p>}
+    {collections?.length === 0 && <p className="muted">Group saved searches to run them together.</p>}
+    {collections && collections.length > 0 && <ul className="hockey-saved-searches">
+      {collections.map(group => <li key={group.id}>
+        <label className="hockey-checkbox">
+          <input type="checkbox" checked={selectedCollections.includes(group.id)} disabled={group.profileIds.length === 0}
+            onChange={event => selectCollection(group, event.target.checked)} />
+          <span><strong>{group.name}</strong><small>{group.profileIds.length} saved {group.profileIds.length === 1 ? "search" : "searches"}</small></span>
+        </label>
+        <div className="hockey-inline-actions">
+          <button type="button" disabled={busy} onClick={() => setCollectionDraft({ ...group, profileIds: [...group.profileIds] })}>Edit</button>
+          <button type="button" disabled={busy} onClick={() => void deleteCollection(group)}>Delete</button>
+        </div>
+      </li>)}
+    </ul>}
+    <div className="comc-inventory-actions">
+      <button type="button" disabled={busy || !profiles?.length || !collections}
+        onClick={() => setCollectionDraft({ name: "", profileIds: [...selected] })}>New collection</button>
+      {selectedCollections.length > 0 && <button type="button" disabled={!canRun} onClick={run}>{runLabel}</button>}
+    </div>
+    {collectionDraft && <fieldset className="hockey-search-editor" disabled={busy}>
+      <legend>{collectionDraft.id === undefined ? "Create collection" : "Edit collection"}</legend>
+      <label>Collection name
+        <input maxLength={120} value={collectionDraft.name} onChange={event => setCollectionDraft({ ...collectionDraft, name: event.target.value })} placeholder="Young Guns" />
+      </label>
+      <div className="hockey-inline-actions">
+        <button type="button" onClick={() => setCollectionDraft({ ...collectionDraft, profileIds: profiles?.map(profile => profile.id) ?? [] })}>Select all searches</button>
+        <button type="button" onClick={() => setCollectionDraft({ ...collectionDraft, profileIds: [] })}>Clear selection</button>
+      </div>
+      <div className="hockey-collection-members" role="group" aria-label="Collection searches">
+        {profiles?.map(profile => <label key={profile.id} className="hockey-checkbox">
+          <input type="checkbox" checked={collectionDraft.profileIds.includes(profile.id)} onChange={event => setCollectionDraft({
+            ...collectionDraft,
+            profileIds: event.target.checked ? [...collectionDraft.profileIds, profile.id] : collectionDraft.profileIds.filter(id => id !== profile.id),
+          })} />
+          {profile.name}
+        </label>)}
+      </div>
+      <div className="hockey-inline-actions">
+        <button type="button" disabled={!collectionDraft.name.trim() || collectionDraft.profileIds.length === 0} onClick={() => void saveCollection()}>Save collection</button>
+        <button type="button" onClick={() => setCollectionDraft(undefined)}>Cancel</button>
+      </div>
+    </fieldset>}
+    {collectionError && <p role="alert">{collectionError}</p>}
+    <h3>Saved searches</h3>
     {profiles?.length === 0 && <p className="muted">Save a search below to run it again.</p>}
     {profiles && profiles.length > 0 && <ul className="hockey-saved-searches">
       {profiles.map(profile => <li key={profile.id}>
@@ -235,11 +352,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
       <SearchCheckbox checked={includeBroad} onChange={setIncludeBroad}>Include overall sync and owned inventory</SearchCheckbox>
       <small>Each search uses its own checkpoint and the shared discovery page limit{pageLimit !== null ? ` of ${pageLimit} pages` : ""}. Saved sales history is shared.</small>
       <div className="comc-inventory-actions">
-        <button type="button" disabled={!canRun} onClick={() => onStart({
-          profileIds: selected,
-          criteria: includeCurrent ? criteria : undefined,
-          includeBroad,
-        })}>{includeBroad ? "Sync overall and selected searches" : "Run targeted scan"}</button>
+        <button type="button" disabled={!canRun} onClick={run}>{runLabel}</button>
         {!canStart && <span className="muted">Finish or resume the current sync to start a new scan.</span>}
         {canStart && pageLimit === null && <span className="muted">Choose a page limit from 1 to 100 above.</span>}
         {canStart && !activityValid && <span className="muted">Correct the activity settings above.</span>}
