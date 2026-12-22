@@ -12,6 +12,8 @@ mod hockey_inventory;
 mod hockey_catalog_index;
 mod hockey_sync;
 mod hockey_sync_job;
+#[cfg(target_os = "linux")]
+mod hockey_remote_sync;
 mod hockey_search;
 mod hockey_watch;
 mod hub_commands;
@@ -75,6 +77,8 @@ pub fn run() {
             hockey_inventory::initialize(app.handle(), &root);
             app.manage(hockey_sync_job::HockeySyncJob::default());
             hockey_watch::initialize(app.handle(), &root);
+            #[cfg(target_os = "linux")]
+            hockey_remote_sync::initialize(app.handle());
             admin_integrations::initialize(app.handle());
             status_watch::start(app.handle().clone());
             report(app.handle(),state.chatgpt.restore(&state.database));

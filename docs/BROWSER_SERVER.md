@@ -1,6 +1,6 @@
 # Browser server
 
-The headless Rust server serves the same Media UI and product services to Edge, Brave and other normal browsers. It does not need Tauri, GTK, WebKit, a desktop login or a display session. Desktop mode remains separate. Browser users get the family Media library and Account controls. The configured browser owner also gets Local LLM Chat in the same navigation pane. Desktop ChatGPT and admin commands, module launching, settings mutation and server-file imports are not HTTP endpoints. All approved accounts share this server's Media library; it is not partitioned by Google account.
+The headless Rust server serves Media and owner-authorized product services to Edge, Brave and other normal browsers. Saved data remains available without a display session. The administrator can also control COMC sync jobs through the running Ubuntu desktop application. Browser users get the family Media library and Account controls, and the configured owner gets the administrator navigation and enabled products. Browser endpoints expose explicitly authorized product operations. All approved accounts share this server's Media library; it is not partitioned by Google account.
 
 ## Configure Google and HTTPS
 
@@ -68,9 +68,15 @@ The native app uses its own verified Google identity and ChatGPT connection. On 
 
 ## Hockey Cards
 
-Use the top buttons to switch between **Inventory**, **Market**, **Sales History**, and **Research Scanner**. **View sales** in the market opens the selected card’s history. A new Brave sales observation also opens **Sales History** while Hockey Cards is active.
+The browser administrator uses the same Hockey Cards section layout, saved search profiles, scan results, ownership counts and full saved-sales charts as the native app. **Scan** starts, stops, resumes and monitors the same Ubuntu desktop worker, using its existing durable checkpoints. **Browse** displays the saved scan results even when the desktop app is unavailable.
 
-### Resume the Ubuntu setup
+For the deployed port 3000 service, keep the Windows SSH tunnel open and browse to [http://127.0.0.1:3000/](http://127.0.0.1:3000/). Sign in with the approved owner account in **Admin view**. The server's `hockey_sales_database` points to the same private sales database as the desktop. Configure `hockey_inventory_database` with the desktop's completed inventory snapshot so the browser opens it read-only. Use a regular desktop sync to refresh the inventory. The browser **Settings** connection controls request sign-in on Ubuntu using its stored COMC credentials; any manual verification is completed in the app-owned Ubuntu window. If a disconnected sign-in stalls or fails, retry or use **Reset COMC session on Ubuntu** to clear the private COMC browser session and sign in again using the saved password.
+
+The Ubuntu desktop must remain running with its verified administrator session for live sync controls. The browser server authorizes the Google owner and CSRF-protects every command; a same-user private Unix socket carries the typed sync requests to that desktop process. The desktop checks that the browser owner matches its active administrator. COMC credentials and provider requests remain owned by the desktop, and a missing desktop connection is shown as unavailable in the browser.
+
+### Legacy browser capture setup
+
+The following Brave extension instructions apply to earlier browser deployments with the capture and research workspace. The current administrator workspace uses the shared desktop sync worker and its saved data.
 
 1. Open [Overlay Forge in Brave](http://127.0.0.1:3000/), sign in with the approved owner account, and open **Hockey Cards** in **Admin view**. If the page is unavailable, check the existing Ubuntu user service:
 
@@ -90,7 +96,7 @@ The active server configuration identifies the private data to keep when resumin
 
 The Hockey Cards source is part of the Overlay Forge checkout under [`modules/hockey-cards`](../modules/hockey-cards/README.md).
 
-### Scan Recently Added for research
+### Legacy browser research scanner
 
 In the Ubuntu browser dev build, sign in as the configured Hockey Cards owner and choose **Hockey Cards → Research Scanner**. Select **Fixture** and click **Scan Recently Added**. The starting filters are RC only, serial numbered, up to 99 copies for sale, and one fixture lookup. The 12-copy RC has a USD completed sale, the 250-copy RC is excluded, and the card missing its copy count is flagged. The print run is shown separately. Switch to **RC or RY** to include the RY-only example. Repeat the same first scan to see the cached sale with zero new lookups.
 

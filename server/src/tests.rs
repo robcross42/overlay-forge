@@ -88,6 +88,7 @@ impl App {
             hockey_inventory: None,
             hockey_market: crate::hockey_inventory::MarketServices {
                 sales: None,
+                catalog: None,
                 snapshot: None,
                 watch: None,
             },

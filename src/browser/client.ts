@@ -1,3 +1,4 @@
+import { browserHockeyCommands, type HockeyCommand, type HockeyTransport } from "../app/hockeyTransport";
 import type { GitHubDetails, GitHubRepositoriesPage, GitHubStatus } from "../app/GitHubRepositories";
 import type { Project, ProjectsTransport } from "../projects/client";
 import type { ComcWatchDigest } from "../../modules/hockey-cards/src/ComcWatchNotice";
@@ -118,6 +119,16 @@ export class BrowserClient {
         link: (id, repository) => command<void>("link", { id, repository }),
         unlink: id => command<void>("unlink", { id }),
         refresh: id => command<void>("refresh", { id }),
+      },
+    };
+  }
+
+  hockeyDesktopTransport(csrf: string): HockeyTransport {
+    const allowed: ReadonlySet<HockeyCommand> = new Set<HockeyCommand>(browserHockeyCommands);
+    return {
+      command: <T>(command: HockeyCommand, args = {}) => {
+        if (!allowed.has(command)) return Promise.reject(new Error("This command requires the Ubuntu desktop."));
+        return this.post<T>("/api/hockey/desktop", csrf, { command, args });
       },
     };
   }

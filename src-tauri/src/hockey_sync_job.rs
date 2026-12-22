@@ -5,11 +5,12 @@ use crate::{
 };
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    search::{SearchCriteria, SearchStore},
-    sync::{ComcSync, Phase, PlannedSearch, SalesScope, ScanOptions, SyncProgress},
+    remote_sync::ScanSelection,
+    search::SearchStore,
+    sync::{ComcSync, Phase, SalesScope, ScanOptions, SyncProgress},
     InventoryError,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     sync::{Condvar, Mutex},
     thread,
@@ -44,42 +45,11 @@ pub struct SyncStatus {
     message: Option<String>,
 }
 
-enum JobAction {
+pub(crate) enum JobAction {
     Status,
     Start(SalesScope, Option<ScanSelection>, ScanOptions),
     Stop,
     End,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScanSelection {
-    profile_ids: Vec<i64>,
-    criteria: Option<SearchCriteria>,
-    include_broad: bool,
-}
-
-impl ScanSelection {
-    fn plan(self, store: &SearchStore<'_>) -> Result<Vec<PlannedSearch>, InventoryError> {
-        let mut searches = Vec::new();
-        let mut add = |criteria: SearchCriteria, label: String, targeted: bool| -> Result<(), InventoryError> {
-            for branch in criteria.branches()? {
-                searches.push(PlannedSearch { branch, label: label.clone(), targeted });
-            }
-            Ok(())
-        };
-        if self.include_broad {
-            add(SearchCriteria::default(), "Recently Added (Buy Now, 2020 onward)".into(), false)?;
-        }
-        for id in self.profile_ids {
-            let profile = store.profile(id)?;
-            add(profile.criteria, profile.name, true)?;
-        }
-        if let Some(criteria) = self.criteria {
-            add(criteria, "Custom search".into(), true)?;
-        }
-        Ok(searches)
-    }
 }
 
 #[tauri::command]
@@ -131,27 +101,37 @@ async fn command(
         return Err("COMC sync is available in the main app only.".into());
     }
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let app_state = app.state::<crate::AppState>();
-        let _profile = ProfileService::require_admin(&app_state, &session)?;
-        let catalog = app
-            .try_state::<CatalogIndex>()
-            .ok_or("The COMC sales database is unavailable.")?;
-        let job = app.state::<HockeySyncJob>();
-        let sync = ComcSync(&catalog);
-        job.initialize(&sync).map_err(message)?;
-        match action {
-            JobAction::Status => {}
-            JobAction::Start(scope, selection, options) => job
-                .start(&app, &sync, session, Some((scope, selection, options)))
-                .map_err(message)?,
-            JobAction::Stop => job.stop(&sync).map_err(message)?,
-            JobAction::End => job.end(&sync).map_err(message)?,
-        }
-        job.status(&sync).map_err(message)
-    })
-    .await
-    .map_err(|_| "COMC sync was interrupted.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move || run_command(&app, session, action))
+        .await
+        .map_err(|_| "COMC sync was interrupted.".to_owned())?
+}
+
+pub(crate) fn ensure_idle_for_connection_reset(app: &AppHandle, session: &str) -> Result<(), String> {
+    let status = run_command(app, session.to_owned(), JobAction::Status)?;
+    if status.running || status.stopping {
+        return Err("Stop the COMC sync before resetting its session.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn run_command(app: &AppHandle, session: String, action: JobAction) -> Result<SyncStatus, String> {
+    let app_state = app.state::<crate::AppState>();
+    let _profile = ProfileService::require_admin(&app_state, &session)?;
+    let catalog = app
+        .try_state::<CatalogIndex>()
+        .ok_or("The COMC sales database is unavailable.")?;
+    let job = app.state::<HockeySyncJob>();
+    let sync = ComcSync(&catalog);
+    job.initialize(&sync).map_err(message)?;
+    match action {
+        JobAction::Status => {}
+        JobAction::Start(scope, selection, options) => job
+            .start(app, &sync, session, Some((scope, selection, options)))
+            .map_err(message)?,
+        JobAction::Stop => job.stop(&sync).map_err(message)?,
+        JobAction::End => job.end(&sync).map_err(message)?,
+    }
+    job.status(&sync).map_err(message)
 }
 
 fn message(error: StepFailure) -> String {

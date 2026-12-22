@@ -154,7 +154,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bytes"
-version = "1.12.3"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
@@ -458,6 +458,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hockey-comc-inventory"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
@@ -889,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-google-identity"
-version = "1.18.1"
+version = "1.19.0"
 dependencies = [
  "jsonwebtoken",
  "reqwest",
@@ -925,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-server"
-version = "1.18.1"
+version = "1.19.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 import { ListingPriceComparison, PriceHistoryGraph, RecentSalePrices } from "./ScanCardPriceHistory";
 import {
@@ -52,8 +52,8 @@ type ResultQuery =
   | { year: number; set: string }
   | { criteria: SearchCriteria };
 
-function CardResults({ sessionId, query, revision, onViewSales }: {
-  sessionId: string;
+function CardResults({ transport, query, revision, onViewSales }: {
+  transport: HockeyTransport;
   query: ResultQuery;
   revision: number;
   onViewSales: (url: string) => void;
@@ -69,7 +69,7 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
     setPage(undefined);
     setError("");
     const command = "criteria" in query ? "hockey_search_results" : "hockey_browse_cards";
-    void invoke<BrowseCardPage>(command, { sessionId, ...query, offset }).then(
+    void transport.command<BrowseCardPage>(command, { ...query, offset }).then(
       result => {
         if (!active) return;
         if (offset > 0 && result.total <= offset) setOffset(0);
@@ -78,7 +78,7 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
       cause => { if (active) setError(searchError(cause, "Could not load indexed cards.")); },
     );
     return () => { active = false; };
-  }, [sessionId, query, offset, revision, reload]);
+  }, [transport, query, offset, revision, reload]);
 
   return <>
     {error && <p role="alert">{error} <button type="button" onClick={() => setReload(value => value + 1)}>Retry</button></p>}
@@ -151,8 +151,8 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
   </>;
 }
 
-export function HockeyBrowse({ sessionId, visible, revision, requestedResults, onScan, onViewSales }: {
-  sessionId: string;
+export function HockeyBrowse({ transport, visible, revision, requestedResults, onScan, onViewSales }: {
+  transport: HockeyTransport;
   visible: boolean;
   revision: number;
   requestedResults?: { criteria: SearchCriteria };
@@ -165,7 +165,7 @@ export function HockeyBrowse({ sessionId, visible, revision, requestedResults, o
   const [resultQuery, setResultQuery] = useState<ResultQuery>();
   const [setRevision, setSetRevision] = useState(0);
   const searchResults = !!resultQuery && "criteria" in resultQuery;
-  const { sets, error } = useIndexedSets(sessionId, year, visible && !searchResults, revision + setRevision);
+  const { sets, error } = useIndexedSets(transport, year, visible && !searchResults, revision + setRevision);
 
   useEffect(() => {
     if (requestedResults) setResultQuery(requestedResults);
@@ -193,7 +193,7 @@ export function HockeyBrowse({ sessionId, visible, revision, requestedResults, o
       </div>
       <h2>Search results</h2>
       <p>{describeCriteria(resultQuery.criteria)}</p>
-      {visible && <CardResults key={JSON.stringify(resultQuery)} sessionId={sessionId} query={resultQuery}
+      {visible && <CardResults key={JSON.stringify(resultQuery)} transport={transport} query={resultQuery}
         revision={revision} onViewSales={onViewSales} />}
     </section> : <>
       <section className="panel" aria-label="Browse indexed hockey cards">
@@ -228,7 +228,7 @@ export function HockeyBrowse({ sessionId, visible, revision, requestedResults, o
           <h2>{selectedSet.name || setLabel(selectedSet.path)}</h2>
           <button type="button" onClick={() => onScan(newSearchCriteria(year, selectedSet.path))}>Scan this product</button>
         </div>
-        {visible && <CardResults key={`${year}:${selectedSet.path}`} sessionId={sessionId} query={resultQuery}
+        {visible && <CardResults key={`${year}:${selectedSet.path}`} transport={transport} query={resultQuery}
           revision={revision} onViewSales={onViewSales} />}
       </section>}
     </>}

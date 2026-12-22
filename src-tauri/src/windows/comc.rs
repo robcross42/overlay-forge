@@ -56,6 +56,7 @@ const RECENT_SALES_TIMEOUT: &str = "The COMC card opened, but reading Recent Sal
 const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
 const SIGN_IN_ACCESS_EVENT: &str = "hockey-watch-comc-sign-in-access";
 const SIGN_IN_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(120);
+const SIGN_IN_PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 // A browser-local iframe document used by the provider's challenge. Permit
 // the exact URI during a confirmed challenge in the current COMC window.
 const VERIFICATION_FRAME: &str = "about:srcdoc";
@@ -315,6 +316,15 @@ struct ComcSignInAttempt {
     phase: SignInPhase,
     credentials: Option<(String, ComcCredentials)>,
     challenge: Option<Challenge>,
+    started: Option<Instant>,
+    fill_failed: bool,
+    access_error: Option<String>,
+}
+
+pub(crate) struct ComcSignInProgress {
+    pub active: bool,
+    pub connecting: bool,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -392,6 +402,10 @@ impl CaptureKind {
 }
 
 impl WindowManager {
+    pub(crate) fn comc_sign_in_progress(&self) -> Result<ComcSignInProgress, String> {
+        self.comc_sign_in.progress()
+    }
+
     pub(crate) fn show_comc(
         &self,
         app: &AppHandle,
@@ -674,6 +688,25 @@ impl ComcSignInState {
             .map_err(|_| "The COMC sign-in is busy.".into())
     }
 
+    fn progress(&self) -> Result<ComcSignInProgress, String> {
+        let attempt = self.attempt.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        let active = attempt.phase != SignInPhase::Idle;
+        let (connecting, message) = if !active {
+            (false, None)
+        } else if attempt.challenge.is_some() {
+            (true, Some("Complete COMC verification in the Ubuntu desktop sign-in window.".into()))
+        } else if let Some(error) = &attempt.access_error {
+            (false, Some(error.clone()))
+        } else if attempt.fill_failed {
+            (false, Some("The COMC login form could not be submitted. Retry the connection or review the Ubuntu sign-in window.".into()))
+        } else if attempt.started.is_some_and(|started| started.elapsed() >= SIGN_IN_PROGRESS_TIMEOUT) {
+            (false, Some("COMC sign-in has timed out. Retry the connection or review the Ubuntu sign-in window.".into()))
+        } else {
+            (true, None)
+        };
+        Ok(ComcSignInProgress { active, connecting, message })
+    }
+
     fn verifying(&self) -> bool {
         self.attempt.lock().is_ok_and(|attempt| attempt.challenge.is_some())
     }
@@ -694,6 +727,9 @@ impl ComcSignInState {
         attempt.revision += 1;
         attempt.phase = phase;
         attempt.credentials = credentials;
+        attempt.started = Some(Instant::now());
+        attempt.fill_failed = false;
+        attempt.access_error = None;
         Ok(())
     }
 
@@ -706,6 +742,9 @@ impl ComcSignInState {
             attempt.revision += 1;
             attempt.phase = SignInPhase::Idle;
             attempt.credentials = None;
+            attempt.started = None;
+            attempt.fill_failed = false;
+            attempt.access_error = None;
         }
     }
 
@@ -765,13 +804,15 @@ impl ComcSignInState {
                 };
                 challenge.log("sign-in", outcome);
             }
-            drop(attempt);
-            if response.status >= 400 {
+            let message = if response.status >= 400 {
                 response.log("sign-in", "http-error", Duration::ZERO);
-                sign_in_access(&window, &format!("COMC sign-in returned HTTP {}. {RECOVERY_ACTION}", response.status));
+                Some(format!("COMC sign-in returned HTTP {}. {RECOVERY_ACTION}", response.status))
             } else {
-                sign_in_access(&window, "");
-            }
+                None
+            };
+            attempt.access_error = message.clone();
+            drop(attempt);
+            sign_in_access(&window, message.as_deref().unwrap_or_default());
         }
     }
 
@@ -807,6 +848,7 @@ impl ComcSignInState {
         }
         attempt.revision += 1;
         attempt.phase = SignInPhase::SigningIn;
+        attempt.started = Some(Instant::now());
         drop(attempt);
         crate::hockey_watch::reset_connection(window.app_handle());
         self.trace.begin();
@@ -827,6 +869,8 @@ impl ComcSignInState {
                 attempt.revision += 1;
                 attempt.phase = SignInPhase::Checking;
                 attempt.credentials = None;
+                attempt.started = Some(Instant::now());
+                attempt.fill_failed = false;
                 drop(attempt);
                 self.trace.mark("sign-in accepted; checking session");
                 if navigate_comc_view(window, COMC_HOME, true).is_err() {
@@ -846,7 +890,7 @@ impl ComcSignInState {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Some((session, credentials)) = self.attempt.lock().ok().and_then(|mut pending| {
+        let Some(((session, credentials), revision)) = self.attempt.lock().ok().and_then(|mut pending| {
             let credentials = pending.credentials.take()?;
             // A session check may redirect straight to the identity provider.
             if pending.phase == SignInPhase::Checking {
@@ -854,7 +898,8 @@ impl ComcSignInState {
                 pending.phase = SignInPhase::SigningIn;
                 self.trace.begin();
             }
-            Some(credentials)
+            pending.started = Some(Instant::now());
+            Some((credentials, pending.revision))
         }) else {
             return;
         };
@@ -865,7 +910,7 @@ impl ComcSignInState {
             "if (location.origin !== 'https://signin.comc.com' ||
                 location.pathname.toLowerCase() !== '{COMC_IDENTITY_PATH}') return false;
              const saved = {values};
-             for (let attempt = 0; attempt < 20; attempt++) {{
+             for (let attempt = 0; attempt < 120; attempt++) {{
                  const password = document.querySelector('input[type=password]#password, input[type=password][name=password]');
                  const form = password?.closest('form') ?? password?.closest('.localAccount');
                  const username = form?.querySelector('input#signInName, input#logonIdentifier, input#email, input[type=email]');
@@ -891,6 +936,7 @@ impl ComcSignInState {
             values = values.as_str(),
         ));
         let app = window.app_handle().clone();
+        let login = self.clone();
         let _ = window.with_webview(move |view| {
             let page = view.inner();
             let state = app.state::<crate::AppState>();
@@ -906,7 +952,15 @@ impl ComcSignInState {
                 None,
                 None::<&webkit2gtk::gio::Cancellable>,
                 move |result| {
-                    let message = if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
+                    let submitted = result.is_ok_and(|value| value.is_boolean() && value.to_boolean());
+                    if let Ok(mut attempt) = login.attempt.lock() {
+                        if attempt.revision != revision {
+                            return;
+                        }
+                        attempt.fill_failed = !submitted;
+                        attempt.started = Some(Instant::now());
+                    }
+                    let message = if submitted {
                         "Saved COMC sign-in submitted. Complete any security verification in the COMC window."
                     } else {
                         "Could not submit the saved COMC sign-in. Review the COMC window and continue there."

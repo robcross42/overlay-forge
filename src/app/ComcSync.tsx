@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useRef, useState } from "react";
 import { ComcSearchPanel } from "./ComcSearchPanel";
 import { activityDraft, ComcActivitySettings, readActivitySettings, type ActivitySettings } from "./ComcActivitySettings";
@@ -108,11 +108,11 @@ function activitySummary(progress: ActivityProgress) {
 }
 
 function errorMessage(cause: unknown) {
-  return typeof cause === "string" ? cause : "COMC sync could not continue.";
+  return typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "COMC sync could not continue.";
 }
 
-export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, onViewResults }: {
-  sessionId: string;
+export function ComcSync({ transport, revision, requestedCriteria, onProgress, onViewResults }: {
+  transport: HockeyTransport;
   revision: number;
   requestedCriteria?: SearchCriteria;
   onViewResults: (criteria: SearchCriteria) => void;
@@ -161,10 +161,13 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
       if (!actionPending.current) {
         const request = ++requestVersion.current;
         try {
-          const next = await invoke<SyncStatus>("hockey_sync_status", { sessionId });
+          const next = await transport.command<SyncStatus>("hockey_sync_status");
           if (active && request === requestVersion.current) apply(next);
         } catch (cause) {
-          if (active && request === requestVersion.current) setError(errorMessage(cause));
+          if (active && request === requestVersion.current) {
+            setStatus(undefined);
+            setError(errorMessage(cause));
+          }
         }
       }
       if (active) timer = window.setTimeout(refresh, 1_000);
@@ -175,7 +178,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
       ++requestVersion.current;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [sessionId]);
+  }, [transport]);
 
   async function perform(action: "start" | "stop" | "end", salesScope?: SalesScope, selection?: SearchSelection) {
     if (actionPending.current) return;
@@ -187,10 +190,10 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
     const request = ++requestVersion.current;
     try {
       const next = action === "start"
-        ? await invoke<SyncStatus>("hockey_sync_start", { sessionId, salesScope, selection,
+        ? await transport.command<SyncStatus>("hockey_sync_start", { salesScope, selection,
             options: newRun && activitySettings ? { pageLimit, activity: activitySettings } : undefined,
           })
-        : await invoke<SyncStatus>(action === "end" ? "hockey_sync_end" : "hockey_sync_stop", { sessionId });
+        : await transport.command<SyncStatus>(action === "end" ? "hockey_sync_end" : "hockey_sync_stop");
       if (request === requestVersion.current) apply(next);
     } catch (cause) {
       if (request === requestVersion.current) setError(errorMessage(cause));
@@ -327,7 +330,7 @@ export function ComcSync({ sessionId, revision, requestedCriteria, onProgress, o
           <p>Matched {progress.marketMatchedListings} of {progress.marketCheckpointListings} listings from the previous checkpoint.</p>}
       </div>}
     </section>
-    <ComcSearchPanel key={sessionId} sessionId={sessionId} revision={revision} requestedCriteria={requestedCriteria}
+    <ComcSearchPanel transport={transport} revision={revision} requestedCriteria={requestedCriteria}
       canStart={!!progress && progress.phase === "finished" && !running && !pending}
       pageLimit={activeRun ? savedPageLimit : validPageLimit ? pageLimit : null}
       activityValid={activitySettings !== null}

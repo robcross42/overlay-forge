@@ -18,6 +18,23 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.19.0 - 2026-12-21
+
+### 2026-12-21
+
+#### Added
+
+- 23:45:33 EST - Bring the current administrator navigation and Hockey Cards workspace to browser clients. View saved scan results and profiles and control the existing Ubuntu COMC sync worker through an owner-authorized private local socket. Use the desktop’s saved inventory and sale stores for browser reads (#41, #120).
+
+#### Fixed
+
+- Restore the browser server build by correcting its unavailable `bytes` lockfile version to 1.12.2.
+- Wait for the asynchronously loaded COMC sign-in form and surface failed or timed-out sign-in attempts to browser administrators so they can retry or reset the private COMC browser session.
+
+#### Validation
+
+- Frontend, Ubuntu native debug and browser server debug builds passed; all 14 version metadata fields and Git diff checks passed (PowerShell unavailable). Verified the same-user private socket rejected a non-owner and accepted the current verified owner. In an isolated local browser-server verification instance, owner-authorized inventory, saved profiles, paginated scan results and desktop sync status returned successfully; non-owner and invalid-CSRF requests were forbidden and an invalid remote start was rejected without modifying generation 31. A remote connection request opened the existing COMC sign-in window; provider sign-in confirmation was still pending during observation. The deployed browser service returned healthy on the existing SSH-forwarded port 3000 with the new frontend, preserved owner sessions and shared sales database, and pointed its inventory at the current read-only desktop snapshot. No new live sync or automated test suite ran. The owner confirmed the updated administrator UI is visible in Windows Edge; COMC sign-in requests and a private browser-session reset reached the provider; the provider returned a website error and HTTP 404 after verification.
+
 ## 1.18.1 - 2026-12-21
 
 ### 2026-12-21

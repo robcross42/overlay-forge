@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 import {
   describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
@@ -18,8 +18,8 @@ function SearchCheckbox({ checked, onChange, children }: {
   </label>;
 }
 
-export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canStart, pageLimit, activityValid, onStart, onViewResults }: {
-  sessionId: string;
+export function ComcSearchPanel({ transport, revision, requestedCriteria, canStart, pageLimit, activityValid, onStart, onViewResults }: {
+  transport: HockeyTransport;
   revision: number;
   requestedCriteria?: SearchCriteria;
   canStart: boolean;
@@ -41,17 +41,17 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const { sets, error: setsError } = useIndexedSets(sessionId, criteria.year, true, revision);
+  const { sets, error: setsError } = useIndexedSets(transport, criteria.year, true, revision);
 
   useEffect(() => {
     let active = true;
     setLoadError("");
-    void invoke<SearchProfile[]>("hockey_search_profiles", { sessionId }).then(
+    void transport.command<SearchProfile[]>("hockey_search_profiles").then(
       result => { if (active) setProfiles(result); },
       cause => { if (active) setLoadError(searchError(cause, "Could not load saved searches.")); },
     );
     return () => { active = false; };
-  }, [sessionId, profileRevision]);
+  }, [transport, profileRevision]);
 
   useEffect(() => {
     if (!requestedCriteria) return;
@@ -89,8 +89,8 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     setBusy(true);
     setActionError("");
     try {
-      const profile = await invoke<SearchProfile>("hockey_search_save", {
-        sessionId, id: editing ?? null, name: name.trim(), criteria,
+      const profile = await transport.command<SearchProfile>("hockey_search_save", {
+        id: editing ?? null, name: name.trim(), criteria,
       });
       setProfiles(previous => [...(previous ?? []).filter(item => item.id !== profile.id), profile]
         .sort((a, b) => a.name.localeCompare(b.name)));
@@ -110,7 +110,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     setBusy(true);
     setActionError("");
     try {
-      await invoke("hockey_search_delete", { sessionId, id: profile.id });
+      await transport.command("hockey_search_delete", { id: profile.id });
       setProfiles(previous => previous?.filter(item => item.id !== profile.id));
       setSelected(previous => previous.filter(id => id !== profile.id));
       if (editing === profile.id) resetEditor();
@@ -125,7 +125,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     setBusy(true);
     setActionError("");
     try {
-      const imported = await invoke<SearchCriteria>("hockey_search_parse", { sessionId, url: url.trim() });
+      const imported = await transport.command<SearchCriteria>("hockey_search_parse", { url: url.trim() });
       setCriteria(imported);
       setUrl("");
       setIncludeCurrent(true);

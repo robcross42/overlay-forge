@@ -355,17 +355,90 @@ async fn run_for_owner<T: Send + 'static>(
         .map_err(|_| "The native COMC watch is unavailable.".to_owned())?
 }
 
+fn status(app: &AppHandle) -> Result<Status, String> {
+    if let Some(watch) = app.try_state::<Arc<Watch>>() {
+        return Ok(watch.schedule()?.status.clone());
+    }
+    Ok(Status::unavailable(
+        app.try_state::<Availability>().and_then(|state| state.0.clone()),
+    ))
+}
+
 #[tauri::command]
 pub fn hockey_watch_status(window: WebviewWindow, session_id: String) -> Result<Status, String> {
-    owner(&window, &session_id, |app| {
-        if let Some(watch) = app.try_state::<Arc<Watch>>() {
-            return Ok(watch.schedule()?.status.clone());
+    owner(&window, &session_id, status)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+pub(crate) struct RemoteConnectionStatus {
+    #[serde(flatten)]
+    status: Status,
+    connecting: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn remote_connection_status(app: &AppHandle, session: &str) -> Result<RemoteConnectionStatus, String> {
+    let state = app.state::<AppState>();
+    let _profile = ProfileService::require_admin(&state, session)?;
+    let mut status = status(app)?;
+    let progress = state.windows.comc_sign_in_progress()?;
+    if !status.connected && progress.message.is_some() {
+        status.message = progress.message;
+    }
+    Ok(RemoteConnectionStatus { status, connecting: progress.connecting })
+}
+
+#[cfg(target_os = "linux")]
+struct ConnectOptions {
+    use_saved_password: bool,
+    check_existing: bool,
+    reset_session: bool,
+    automatic: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn connect(app: &AppHandle, session: String, options: ConnectOptions) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let _profile = ProfileService::require_admin(&state, &session)?;
+        with_watch(app, |_| Ok(()))?;
+    }
+    let credentials = if options.use_saved_password {
+        let host = state.database.ai_host_id()
+            .map_err(|_| "Could not resolve the local credential identity.")?;
+        let credentials = crate::comc_credentials::ComcCredentials::load(&host)?;
+        // The user may sign out while the credential store is being accessed.
+        drop(ProfileService::require_admin(&state, &session)?);
+        Some((session, credentials))
+    } else {
+        None
+    };
+    let check_existing = options.check_existing && (credentials.is_none() || options.automatic);
+    if options.reset_session {
+        state.windows.reset_comc(app, credentials)
+    } else {
+        state.windows.show_comc(app, credentials, check_existing, options.automatic)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn connect_remote(app: &AppHandle, session: String, reset_session: bool) -> Result<RemoteConnectionStatus, String> {
+    let current = remote_connection_status(app, &session)?;
+    if reset_session || (!current.status.connected && !current.connecting) {
+        if reset_session {
+            crate::hockey_sync_job::ensure_idle_for_connection_reset(app, &session)?;
         }
-        Ok(Status::unavailable(
-            app.try_state::<Availability>()
-                .and_then(|state| state.0.clone()),
-        ))
-    })
+        let state = app.state::<AppState>();
+        let retry = state.windows.comc_sign_in_progress()?.active;
+        connect(app, session.clone(), ConnectOptions {
+            use_saved_password: true,
+            check_existing: !retry && !reset_session,
+            reset_session,
+            automatic: !retry && !reset_session,
+        })?;
+    }
+    remote_connection_status(app, &session)
 }
 
 #[tauri::command]
@@ -379,29 +452,16 @@ pub async fn hockey_watch_connect(
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        tauri::async_runtime::spawn_blocking(move || {
-            owner(&window, &session_id, |app| with_watch(app, |_| Ok(())))?;
-            let app = window.app_handle();
-            let state = app.state::<AppState>();
-            let credentials = if use_saved_password.unwrap_or(false) {
-                let host = state
-                    .database
-                    .ai_host_id()
-                    .map_err(|_| "Could not resolve the local credential identity.")?;
-                let credentials = crate::comc_credentials::ComcCredentials::load(&host)?;
-                owner(&window, &session_id, |_| Ok(()))?;
-                Some((session_id, credentials))
-            } else {
-                None
-            };
-            let automatic = automatic.unwrap_or(false);
-            let check_existing = check_existing.unwrap_or(false) && (credentials.is_none() || automatic);
-            if reset_session.unwrap_or(false) {
-                state.windows.reset_comc(app, credentials)
-            } else {
-                state.windows.show_comc(app, credentials, check_existing, automatic)
-            }
-        })
+        if window.label() != "main" {
+            return Err("The COMC watch is available in the main app only.".into());
+        }
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || connect(&app, session_id, ConnectOptions {
+            use_saved_password: use_saved_password.unwrap_or(false),
+            check_existing: check_existing.unwrap_or(false),
+            reset_session: reset_session.unwrap_or(false),
+            automatic: automatic.unwrap_or(false),
+        }))
         .await
         .map_err(|_| "Opening COMC sign-in was interrupted.".to_owned())?
     }

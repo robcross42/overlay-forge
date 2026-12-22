@@ -244,6 +244,19 @@ impl ProfileService {
         }
         Ok(profiles)
     }
+    /// A browser owner can control the existing native administrator's job only
+    /// while that same verified Google account holds the desktop session.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn remote_admin_session(state: &AppState, owner_email: &str) -> Result<String, String> {
+        let profiles = state.profiles.lock().map_err(|_| "Google session is unavailable.")?;
+        if profiles.busy || !profiles.active.as_ref().is_some_and(|profile| {
+            profile.admin && profile.email.as_deref().is_some_and(|email| email.eq_ignore_ascii_case(owner_email))
+        }) {
+            return Err("Sign in on the Ubuntu desktop with the same Overlay Forge administrator account to control COMC sync remotely.".into());
+        }
+        Ok(profiles.session_id.clone())
+    }
+
     pub fn require_signed_in<'a>(
         state: &'a AppState,
         session: Option<&str>,

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 
 export type SearchCriteria = {
@@ -126,24 +126,25 @@ export function searchError(cause: unknown, fallback: string) {
 }
 
 type SetState = {
+  transport: HockeyTransport;
   key: string;
   sets?: BrowseSet[];
   error?: string;
 };
 
-export function useIndexedSets(sessionId: string, year: number | null, enabled: boolean, revision: number): SetState {
-  const key = `${sessionId}:${year}:${revision}`;
+export function useIndexedSets(transport: HockeyTransport, year: number | null, enabled: boolean, revision: number): SetState {
+  const key = `${year}:${revision}`;
   const [state, setState] = useState<SetState>();
   useEffect(() => {
     if (!enabled || year === null) return;
     let active = true;
-    setState({ key });
-    void invoke<BrowseSet[]>("hockey_browse_sets", { sessionId, year }).then(
-      sets => { if (active) setState({ key, sets }); },
-      cause => { if (active) setState({ key, error: searchError(cause, "Could not load indexed products.") }); },
+    setState({ transport, key });
+    void transport.command<BrowseSet[]>("hockey_browse_sets", { year }).then(
+      sets => { if (active) setState({ transport, key, sets }); },
+      cause => { if (active) setState({ transport, key, error: searchError(cause, "Could not load indexed products.") }); },
     );
     return () => { active = false; };
-  }, [key, enabled, sessionId, year]);
+  }, [key, enabled, transport, year]);
 
-  return state?.key === key && enabled ? state : { key };
+  return state?.transport === transport && state.key === key && enabled ? state : { transport, key };
 }

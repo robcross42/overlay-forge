@@ -59,6 +59,7 @@ use axum::{
     Json,
 };
 use hockey_comc_inventory::{
+    catalog_index::CatalogIndex,
     import::{InventoryCapture, InventoryImport},
     market::{MarketPage, MarketQuery, MarketSnapshot, MarketStore, MarketView},
     sales::{SalesHistory, SalesImport, SalesObservation, SalesPage, SalesQuery},
@@ -70,6 +71,7 @@ use std::path::PathBuf;
 
 pub struct MarketServices {
     pub sales: Option<SalesHistory>,
+    pub catalog: Option<CatalogIndex>,
     pub snapshot: Option<MarketStore>,
     pub watch: Option<WatchStore>,
 }
@@ -79,15 +81,17 @@ impl MarketServices {
         if config.hockey_inventory_owner_email.is_none() {
             return Self {
                 sales: None,
+                catalog: None,
                 snapshot: None,
                 watch: None,
             };
         }
-        let sales = config
+        let sales_database = config
             .hockey_sales_database
             .as_deref()
-            .and_then(|path| private_market_file(path, public_files))
-            .map(SalesHistory::new);
+            .and_then(|path| private_market_file(path, public_files));
+        let sales = sales_database.clone().map(SalesHistory::new);
+        let catalog = sales_database.map(CatalogIndex::new);
         let snapshot = config
             .hockey_market_snapshot
             .as_deref()
@@ -114,7 +118,7 @@ impl MarketServices {
             .flatten()
             .filter(|directory| !directory.starts_with(public_files))
             .map(|directory| WatchStore::new(directory.join("comc-market-watch.sqlite3")));
-        Self { sales, snapshot, watch }
+        Self { sales, catalog, snapshot, watch }
     }
 }
 

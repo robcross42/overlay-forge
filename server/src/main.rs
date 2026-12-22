@@ -2,6 +2,7 @@ mod browser_chatgpt;
 mod config;
 mod error;
 mod hockey_inventory;
+mod hockey_desktop;
 mod hockey_research;
 mod hockey_watch;
 mod oauth;
