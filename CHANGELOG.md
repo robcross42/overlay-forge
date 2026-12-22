@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.17.1 - 2026-12-21
+
+### 2026-12-21
+
+#### Changed
+
+- 20:42:46 EST - Expose the year-specific product filter in targeted scans and indexed browsing, and accept COMC product search URLs with the `ss` sort token. Require pasted URLs to be applied or cleared before running, and validate catalogue links against the selected product or exact set before queueing sales. Preserve independent Recently Added checkpoints and saved profiles (#120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed. Reviewed the saved year-scoped rookie scan (182 Upper Deck Series 1 and 52 MVP results) and verified the product-family classification on those catalogue URLs. Restarted the desktop preview and confirmed generation 29 stayed finished with all 67 checks completed. Diff and all 14 version metadata checks passed. PowerShell version-check was unavailable. No new live COMC scan or automated tests were run.
+
 ## 1.17.0 - 2026-12-20
 
 ### 2026-12-20

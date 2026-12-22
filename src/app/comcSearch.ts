@@ -126,7 +126,7 @@ export function useIndexedSets(sessionId: string, year: number | null, enabled: 
     setState({ key });
     void invoke<BrowseSet[]>("hockey_browse_sets", { sessionId, year }).then(
       sets => { if (active) setState({ key, sets }); },
-      cause => { if (active) setState({ key, error: searchError(cause, "Could not load indexed sets.") }); },
+      cause => { if (active) setState({ key, error: searchError(cause, "Could not load indexed products.") }); },
     );
     return () => { active = false; };
   }, [key, enabled, sessionId, year]);

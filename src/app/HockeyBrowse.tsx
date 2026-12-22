@@ -191,17 +191,17 @@ export function HockeyBrowse({ sessionId, visible, revision, requestedResults, o
             onClick={() => selectYear(value)}>{value}</button>)}
         </div>
         <div className="comc-inventory-summary">
-          <h3>{year} sets</h3>
+          <h3>{year} products</h3>
           <button type="button" onClick={() => onScan(newSearchCriteria(year))}>Scan this year</button>
         </div>
         {error && <p role="alert">{error} <button type="button" onClick={() => setSetRevision(value => value + 1)}>Retry</button></p>}
-        {!sets && !error && <p role="status">Loading indexed sets…</p>}
-        {sets?.length === 0 && <p>No sets are indexed for {year} yet.</p>}
+        {!sets && !error && <p role="status">Loading indexed products…</p>}
+        {sets?.length === 0 && <p>No products are indexed for {year} yet.</p>}
         {sets && sets.length > 0 && <>
-          <label>Filter indexed sets
+          <label>Filter indexed products
             <input value={setFilter} onChange={event => setSetFilter(event.target.value)} />
           </label>
-          {filtered?.length === 0 && <p>No sets match the filter.</p>}
+          {filtered?.length === 0 && <p>No products match the filter.</p>}
           <ul className="hockey-set-list">
             {filtered?.map(set => <li key={set.path}>
               <button type="button" aria-pressed={set.path === selectedSet?.path} onClick={() => selectSet(set)}>
@@ -211,10 +211,10 @@ export function HockeyBrowse({ sessionId, visible, revision, requestedResults, o
           </ul>
         </>}
       </section>
-      {selectedSet && resultQuery && !("criteria" in resultQuery) && <section className="panel" aria-label="Cards in set">
+      {selectedSet && resultQuery && !("criteria" in resultQuery) && <section className="panel" aria-label="Cards in product">
         <div className="comc-inventory-summary">
           <h2>{selectedSet.name || setLabel(selectedSet.path)}</h2>
-          <button type="button" onClick={() => onScan(newSearchCriteria(year, selectedSet.path))}>Scan this set</button>
+          <button type="button" onClick={() => onScan(newSearchCriteria(year, selectedSet.path))}>Scan this product</button>
         </div>
         {visible && <CardResults key={`${year}:${selectedSet.path}`} sessionId={sessionId} query={resultQuery}
           revision={revision} onViewSales={onViewSales} />}

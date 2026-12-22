@@ -156,7 +156,9 @@ impl SearchCriteria {
         let mut attributes = false;
         for segment in segments {
             match segment {
-                "sr" if !sort => sort = true,
+                // Imported product searches can use COMC’s set sort. All
+                // scan branches use Recently Added for stable checkpoints.
+                "sr" | "ss" if !sort => sort = true,
                 "vDetails" | "vText" if !view => view = true,
                 "i100" if !size => size = true,
                 "os" if !criteria.on_sale => criteria.on_sale = true,
@@ -194,6 +196,37 @@ impl SearchCriteria {
         criteria.branches()?;
         Ok(criteria)
     }
+}
+
+fn product_family(season: &str, set: &str) -> String {
+    let family = set.split_once("_-_").map_or(set, |(family, _)| family);
+    format!("{season}_{family}")
+}
+
+/// Confirm a product or exact-set search against the returned catalogue URL.
+/// A year/decade search has no product restriction.
+pub(crate) fn validate_product_match(key: &str, source: &str) -> Result<(), InventoryError> {
+    let category = key.strip_prefix(HOCKEY_PATH)
+        .and_then(|path| path.split(',').next()).ok_or(INVALID_SEARCH)?;
+    if !category.contains('_') && !category.contains('/') {
+        return Ok(());
+    }
+    let url = Url::parse(source).map_err(|_| INVALID_SEARCH)?;
+    let mut parts = url.path_segments().ok_or(INVALID_SEARCH)?;
+    let matches = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("Cards"), Some("Hockey"), Some(season), Some(set)) => {
+            if category.contains('/') {
+                category == format!("{season}/{set}")
+            } else {
+                category == product_family(season, set)
+            }
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err(InventoryError::Invalid("COMC returned a card outside the requested product or set. The scan was paused to preserve its scope."));
+    }
+    Ok(())
 }
 
 fn validate_year(year: u16) -> Result<(), InventoryError> {
@@ -537,8 +570,7 @@ impl BrowseRecord {
             return None;
         };
         let year = season.get(..4)?.parse::<u16>().ok()?;
-        let family = set.split_once("_-_").map_or(*set, |(family, _)| family);
-        let family = format!("{season}_{family}");
+        let family = product_family(season, set);
         let set = format!("{season}/{set}");
         validate_set(year, &family).ok()?;
         validate_set(year, &set).ok()?;

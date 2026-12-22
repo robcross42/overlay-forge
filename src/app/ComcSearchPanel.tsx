@@ -59,6 +59,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     setSelected([]);
     setEditing(undefined);
     setName("");
+    setUrl("");
     setIncludeCurrent(true);
     setIncludeBroad(false);
     setActionError("");
@@ -126,6 +127,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     try {
       const imported = await invoke<SearchCriteria>("hockey_search_parse", { sessionId, url: url.trim() });
       setCriteria(imported);
+      setUrl("");
       setIncludeCurrent(true);
     } catch (cause) {
       setActionError(searchError(cause, "Could not read this COMC search URL."));
@@ -134,7 +136,8 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
     }
   }
 
-  const canRun = canStart && pageLimit !== null && activityValid && !busy && (includeCurrent || selected.length > 0);
+  const pendingUrl = url.trim().length > 0;
+  const canRun = canStart && pageLimit !== null && activityValid && !busy && !pendingUrl && (includeCurrent || selected.length > 0);
 
   return <section className="panel hockey-search-panel" aria-labelledby="hockey-targeted-scans">
     <h2 id="hockey-targeted-scans">Targeted scans</h2>
@@ -167,6 +170,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
         </label>
         <button type="button" disabled={!url.trim()} onClick={() => void importUrl()}>Use URL</button>
       </div>
+      {pendingUrl && <small>Use URL or clear it before saving or running a scan.</small>}
       <div className="comc-inventory-filters">
         <label>Year
           <select value={criteria.year ?? ""} onChange={event => setCriteria(previous => ({
@@ -176,10 +180,10 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
             {hockeyYears.map(year => <option key={year} value={year}>{year}</option>)}
           </select>
         </label>
-        <label>Set
+        <label>Product
           <select disabled={criteria.year === null} value={criteria.set ?? ""} onChange={event =>
             setCriteria(previous => ({ ...previous, set: event.target.value || null }))}>
-            <option value="">All sets</option>
+            <option value="">All products</option>
             {criteria.set && !sets?.some(set => set.path === criteria.set) &&
               <option value={criteria.set}>{setLabel(criteria.set)}</option>}
             {sets?.map(set => <option key={set.path} value={set.path}>{set.name} ({set.count.toLocaleString()})</option>)}
@@ -187,7 +191,7 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
         </label>
       </div>
       {setsError && <p role="alert">{setsError}</p>}
-      {criteria.year !== null && !sets && !setsError && <small role="status">Loading indexed sets…</small>}
+      {criteria.year !== null && !sets && !setsError && <small role="status">Loading indexed products…</small>}
       <div className="hockey-filter-groups">
         <fieldset>
           <legend>Attributes</legend>
@@ -218,11 +222,11 @@ export function ComcSearchPanel({ sessionId, revision, requestedCriteria, canSta
         <label>Search name
           <input maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="2026 rookies" />
         </label>
-        <button type="button" disabled={!name.trim() || !profiles} onClick={() => void save()}>
+        <button type="button" disabled={pendingUrl || !name.trim() || !profiles} onClick={() => void save()}>
           {editing === undefined ? "Save search" : "Save changes"}
         </button>
         {editing !== undefined && <button type="button" onClick={resetEditor}>New search</button>}
-        <button type="button" onClick={() => onViewResults(criteria)}>View results</button>
+        <button type="button" disabled={pendingUrl} onClick={() => onViewResults(criteria)}>View results</button>
       </div>
     </fieldset>
     {actionError && <p role="alert">{actionError}</p>}

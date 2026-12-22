@@ -4,7 +4,7 @@ use crate::{
     catalog_index::CatalogIndex, import::OwnedCardReference,
     market::{valid_auction_url, AuctionListing, ListingFormat, MarketCard, MarketView},
     sales::{CardReference, LatestSale, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SalesObservation},
-    search::{SearchBranch, SearchCriteria},
+    search::{validate_product_match, SearchBranch, SearchCriteria},
     InventoryError,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -1300,6 +1300,25 @@ impl ComcSync<'_> {
     }
 
     fn queue_search_sales(tx: &Transaction<'_>) -> Result<(), InventoryError> {
+        // Auction URLs identify their product only after catalogue resolution.
+        // Recheck saved discovery rows as well before creating the sales queue.
+        {
+            let mut statement = tx.prepare(
+                "SELECT p.search_key, seen.source_url FROM comc_sync_search_seen seen
+                 JOIN comc_sync_search_plan p ON p.id = seen.branch_id
+                 JOIN comc_sync_run r ON p.generation = r.generation
+                 UNION ALL
+                 SELECT p.search_key, resolved.source_url FROM comc_sync_search_auction_seen seen
+                 JOIN comc_sync_search_auction_match resolved ON resolved.catalog_id = seen.catalog_id
+                 JOIN comc_sync_search_plan p ON p.id = seen.branch_id
+                 JOIN comc_sync_run r ON p.generation = r.generation
+                 WHERE resolved.source_url IS NOT NULL",
+            )?;
+            for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+                let (key, source) = row?;
+                validate_product_match(&key, &source)?;
+            }
+        }
         tx.execute_batch(
             "INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
              SELECT seen.catalog_id, seen.source_url FROM comc_sync_search_seen seen
@@ -1687,6 +1706,11 @@ impl ComcSync<'_> {
             params![branch_id, number],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?.ok_or(InventoryError::Invalid("Stale COMC search page."))?;
+        if let Some(market) = &market {
+            for card in &market.cards {
+                validate_product_match(&key, &card.source_url)?;
+            }
+        }
         let include_auctions = targeted && !key.split(',').any(|option| option == "fb");
         let has_cards = market.as_ref().is_some_and(|market| market.cards.iter().any(
             |card| include_auctions || card.format != ListingFormat::Auction
