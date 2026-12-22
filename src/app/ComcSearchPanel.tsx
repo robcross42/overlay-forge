@@ -19,11 +19,11 @@ function SearchCheckbox({ checked, onChange, children }: {
   </label>;
 }
 
-export function ComcSearchPanel({ transport, revision, requestedCriteria, canStart, pageLimit, activityValid, onStart, onViewResults }: {
+export function ComcSearchPanel({ transport, revision, requestedCriteria, startUnavailableReason, pageLimit, activityValid, onStart, onViewResults }: {
   transport: HockeyTransport;
   revision: number;
   requestedCriteria?: SearchCriteria;
-  canStart: boolean;
+  startUnavailableReason?: string;
   pageLimit: number | null;
   activityValid: boolean;
   onStart: (selection: SearchSelection) => void;
@@ -200,8 +200,16 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
   }
 
   const pendingUrl = url.trim().length > 0;
-  const canRun = canStart && pageLimit !== null && activityValid && !busy && !pendingUrl && !collectionDraft &&
-    (includeCurrent || selected.length > 0 || selectedCollections.length > 0);
+  const runUnavailableReason = [
+    startUnavailableReason,
+    pageLimit === null ? "Choose a page limit from 1 to 100 above." : undefined,
+    !activityValid ? "Correct the activity settings above." : undefined,
+    busy ? "Waiting for the search changes to save…" : undefined,
+    pendingUrl ? "Apply or clear the COMC search URL before running." : undefined,
+    collectionDraft ? "Save or cancel the collection edit before running." : undefined,
+    !includeCurrent && selected.length === 0 && selectedCollections.length === 0 ? "Select a saved search or collection." : undefined,
+  ].find(Boolean);
+  const canRun = !runUnavailableReason;
   const runLabel = includeBroad ? "Sync overall and selected searches" : "Run targeted scan";
   function run() {
     onStart({
@@ -237,6 +245,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
         onClick={() => setCollectionDraft({ name: "", profileIds: [...selected] })}>New collection</button>
       {selectedCollections.length > 0 && <button type="button" disabled={!canRun} onClick={run}>{runLabel}</button>}
     </div>
+    {selectedCollections.length > 0 && runUnavailableReason && <p className="muted" role="status">{runUnavailableReason}</p>}
     {collectionDraft && <fieldset className="hockey-search-editor" disabled={busy}>
       <legend>{collectionDraft.id === undefined ? "Create collection" : "Edit collection"}</legend>
       <label>Collection name
@@ -353,9 +362,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, canSta
       <small>Each search uses its own checkpoint and the shared discovery page limit{pageLimit !== null ? ` of ${pageLimit} pages` : ""}. Saved sales history is shared.</small>
       <div className="comc-inventory-actions">
         <button type="button" disabled={!canRun} onClick={run}>{runLabel}</button>
-        {!canStart && <span className="muted">Finish or resume the current sync to start a new scan.</span>}
-        {canStart && pageLimit === null && <span className="muted">Choose a page limit from 1 to 100 above.</span>}
-        {canStart && !activityValid && <span className="muted">Correct the activity settings above.</span>}
+        {runUnavailableReason && <span className="muted">{runUnavailableReason}</span>}
       </div>
     </div>
   </section>;

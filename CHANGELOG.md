@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.1 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 01:14:10 EST - Show why a selected collection cannot start beside its Run button, including when the current sync is running or paused. The same readiness checks control the individual search run action (#148).
+
+#### Validation
+
+- Frontend build passed and all 14 version locations match (PowerShell unavailable). Updated the browser frontend assets without restarting either service and verified the active sync continued. The backend behavior is unchanged. No automated tests or new live syncs ran.
+
 ## 1.20.0 - 2026-12-22
 
 ### 2026-12-22

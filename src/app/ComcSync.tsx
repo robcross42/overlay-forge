@@ -231,6 +231,10 @@ export function ComcSync({ transport, revision, requestedCriteria, onProgress, o
   const activeRun = running || resumable;
   const validDiscoverySettings = validPageLimit && activitySettings !== null;
   const canEnd = progress?.phase === "sales" && !running && !stopping;
+  const startUnavailableReason = !progress ? "Checking the COMC sync status…"
+    : running || stopping ? "A COMC sync is running. You can start another scan when it finishes."
+    : resumable ? "Resume or end the paused sync before starting another scan."
+    : pending ? "Waiting for the COMC sync command to finish…" : undefined;
   const savedPageLimit = progress?.pageLimit ?? 100;
   const phaseLabel = progress?.salesScope === "marketOnly" && progress.phase === "matchOwned"
     ? "Preparing sales checks"
@@ -331,7 +335,7 @@ export function ComcSync({ transport, revision, requestedCriteria, onProgress, o
       </div>}
     </section>
     <ComcSearchPanel transport={transport} revision={revision} requestedCriteria={requestedCriteria}
-      canStart={!!progress && progress.phase === "finished" && !running && !pending}
+      startUnavailableReason={startUnavailableReason}
       pageLimit={activeRun ? savedPageLimit : validPageLimit ? pageLimit : null}
       activityValid={activitySettings !== null}
       onStart={selection => void perform("start", selection.includeBroad ? "regular" : "marketOnly", selection)}
