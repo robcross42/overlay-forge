@@ -51,6 +51,8 @@ The host still launches Gaming, Retirement, and other standalone products throug
 
 The in-repository `modules/hockey-cards` module exports a window-free Rust query service and the React Hockey Cards workspace. Native `hockey_inventory_query` requires the main window and an active administrator session. The opt-in browser route uses approved Google identity, the configured owner, exact Origin and CSRF checks, and the existing bounded blocking-worker pool. Both adapters call the same product query, which selects the latest complete saved USD snapshot and applies combined filters and stable pagination in SQLite.
 
+The Ubuntu COMC sync runs in a single app-owned Rust worker. The React Scan view sends authenticated start, stop, and status commands and can unmount without cancelling the worker. The service rechecks the active administrator before each provider step and before saving captures. SQLite persists scope, progress, active intent, and retry deadlines. The worker resumes an interrupted active job only after the administrator session is restored.
+
 Desktop looks for `collection.sqlite3` in the sibling product app-data directory `com.robcross42.hockeycardcompanion`. Browser mode uses its explicitly configured product database or the default path in its private service data directory. Both open the database read-only. A missing product database shows an empty state and leaves the host available.
 
 ## Browser/server mode

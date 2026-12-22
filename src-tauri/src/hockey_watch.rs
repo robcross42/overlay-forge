@@ -173,9 +173,10 @@ impl Watch {
                     Phase::NeedsSignIn,
                     "Sign in to COMC again inside Overlay Forge.".into(),
                 ),
-                Err(crate::windows::ComcPageError::Unavailable(message)) => {
-                    self.pause(&mut schedule, Phase::Paused, message);
-                }
+                Err(error) => self.pause(
+                    &mut schedule, Phase::Paused,
+                    error.into_message("Sign in to COMC again inside Overlay Forge."),
+                ),
             }
         }
     }

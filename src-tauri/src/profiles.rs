@@ -304,7 +304,11 @@ impl ProfileService {
                 return Err("Google sign-in cancelled. The previous profile was retained.".into());
             }
             Self::ready_to_switch(&state)?;
-            let (profile, session_notice) = match result? {
+            let login = result?;
+            if profiles.active.as_ref().is_some_and(|profile| profile.admin) {
+                crate::hockey_sync_job::stop_for_profile_change(app)?;
+            }
+            let (profile, session_notice) = match login {
                 GoogleLogin::Interactive { sign_in, remember } => {
                     let subject = sign_in.identity.subject.clone();
                     let profile = profiles.repository.register(sign_in.identity)?;
@@ -364,8 +368,13 @@ impl ProfileService {
         }
         profiles.busy = false;
         profiles.revision += 1;
+        let sync_session = (signed_in && profiles.active.as_ref().is_some_and(|profile| profile.admin))
+            .then(|| profiles.session_id.clone());
         drop(profiles);
         Self::publish(app);
+        if let Some(session) = sync_session {
+            crate::hockey_sync_job::restore_after_sign_in(app, session);
+        }
         if signed_in {
             if let Err(error) = state.windows.show(app, crate::windows::WindowKind::Main) {
                 if let Ok(mut hub) = state.hub.lock() {
@@ -511,6 +520,9 @@ pub fn identity_sign_out(app: AppHandle, session_id: String) -> Result<(), Strin
     ProfileService::ready_to_switch(&state)?;
     #[cfg(target_os = "linux")]
     state.windows.close_comc_sign_in(&app)?;
+    if profiles.active.as_ref().is_some_and(|profile| profile.admin) {
+        crate::hockey_sync_job::stop_for_profile_change(&app)?;
+    }
     state
         .database
         .forget_google_session()

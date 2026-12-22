@@ -36,6 +36,7 @@ pub struct Item {
 #[derive(Clone, Copy, Debug)]
 pub enum InventoryError {
     Invalid(&'static str),
+    Busy,
     Unavailable,
 }
 
@@ -43,14 +44,22 @@ impl std::fmt::Display for InventoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
+            Self::Busy => f.write_str("Saved COMC data is temporarily busy."),
             Self::Unavailable => f.write_str("Saved COMC inventory could not be read."),
         }
     }
 }
 
 impl From<rusqlite::Error> for InventoryError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::Unavailable
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::SqliteFailure(error, _)
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) => Self::Busy,
+            _ => Self::Unavailable,
+        }
     }
 }
 
