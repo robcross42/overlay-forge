@@ -1,24 +1,19 @@
-import { comcDollars, type SavedSalePrice } from "./comcSearch";
+import { comcDollars, type SavedSalePrice, type ListingPriceComparison as PriceComparison } from "./comcSearch";
 
-export function ListingPriceComparison({ listingCents, latest }: {
+export function ListingPriceComparison({ listingCents, latest, comparison }: {
   listingCents: number | null;
   latest?: SavedSalePrice;
+  comparison?: PriceComparison;
 }) {
-  if (listingCents === null || !latest) return <small className="muted hockey-price-comparison-empty">No price comparison</small>;
+  if (listingCents === null || !latest || !comparison || comparison === "unknown") return <small className="muted hockey-price-comparison-empty">No price comparison</small>;
 
   const difference = latest.priceCents - listingCents;
   const discount = latest.priceCents > 0 ? difference / latest.priceCents : 0;
   const amount = comcDollars.format(Math.abs(difference) / 100);
   const direction = difference > 0 ? "lower" : "higher";
-  let kind = "similar";
-  if (latest.priceCents > 0 && difference * 4 > latest.priceCents) {
-    kind = "rainbow";
-  } else if (Math.abs(difference) > 100) {
-    kind = difference > 0 ? "lower" : "higher";
-  }
-  const label = kind === "rainbow" ? `${(discount * 100).toFixed(1)}% lower` : difference === 0 ? "Equal" : `${amount} ${direction}`;
+  const label = comparison === "rainbow" ? `${(discount * 100).toFixed(1)}% lower` : difference === 0 ? "Equal" : `${amount} ${direction}`;
 
-  return <span className={`hockey-price-comparison hockey-price-comparison--${kind}`}
+  return <span className={`hockey-price-comparison hockey-price-comparison--${comparison}`}
     title={`Latest recorded sale ${comcDollars.format(latest.priceCents / 100)} on ${latest.soldOn}`}>
     <span className="hockey-price-comparison-icon" aria-hidden="true" />
     <span>{label}</span>

@@ -124,7 +124,7 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
                 {card.listingFormat === "auction" && card.listingUrl && <><br />
                   <a href={card.listingUrl} target="_blank" rel="noreferrer">Open auction</a>
                 </>}
-                {scanResults && <ListingPriceComparison listingCents={card.askingCents} latest={card.scanDetails?.salePrices[0]} />}
+                {scanResults && <ListingPriceComparison listingCents={card.askingCents} latest={card.scanDetails?.salePrices[0]} comparison={card.priceComparison} />}
                 {card.observedAt && <small className="hockey-observed-at">
                   {observedDate(card.observedAt)}
                 </small>}

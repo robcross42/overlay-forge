@@ -51,6 +51,8 @@ export type SavedSalePrice = {
   priceCents: number;
 };
 
+export type ListingPriceComparison = "rainbow" | "lower" | "similar" | "unknown" | "higher";
+
 export type BrowseCard = {
   catalogId: string;
   title: string;
@@ -68,6 +70,7 @@ export type BrowseCard = {
     reason: "belowMinimum" | "aboveMaximum";
   } | null;
   salesActivity?: SalesActivity | null;
+  priceComparison?: ListingPriceComparison;
   scanDetails?: {
     ownedCopies: number;
     salePrices: SavedSalePrice[];

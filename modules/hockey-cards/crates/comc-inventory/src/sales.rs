@@ -368,11 +368,15 @@ impl SalesHistory {
         })
     }
 
-    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64) -> Result<Vec<SaleRow>, InventoryError> {
-        let mut statement = db.prepare_cached(
+    fn saved_rows_statement(db: &Connection) -> Result<rusqlite::CachedStatement<'_>, InventoryError> {
+        Ok(db.prepare_cached(
             "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
              WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
-        )?;
+        )?)
+    }
+
+    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64) -> Result<Vec<SaleRow>, InventoryError> {
+        let mut statement = Self::saved_rows_statement(db)?;
         let rows = statement.query_map(params![catalog_id, limit], read_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -387,6 +391,26 @@ impl SalesHistory {
             .filter(SaleRow::valid)
             .map(|row| SavedSalePrice { sold_on: row.sold_on, price_cents: row.price_cents })
             .collect())
+    }
+
+    /// Read only the first valid saved USD sale for each card when ranking search results.
+    pub(crate) fn latest_saved_prices<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>)
+        -> Result<BTreeMap<String, i64>, InventoryError> {
+        let mut prices = BTreeMap::new();
+        if !has_sales_history(db)? {
+            return Ok(prices);
+        }
+        let mut statement = Self::saved_rows_statement(db)?;
+        for id in ids {
+            for row in statement.query_map(params![id, -1_i64], read_row)? {
+                let sale = row?;
+                if sale.valid() {
+                    prices.insert(id.to_owned(), sale.price_cents);
+                    break;
+                }
+            }
+        }
+        Ok(prices)
     }
 
     /// Supply recent complete date groups only when this card has a verified

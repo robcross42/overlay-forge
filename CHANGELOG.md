@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.18.1 - 2026-12-21
+
+### 2026-12-21
+
+#### Changed
+
+- 21:38:56 EST - Rank manual COMC scan results by rainbow, green, yellow, then unknown comparison and hide red listings before pagination. Share the comparison classification between the scan result repository and UI (#120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed, along with the diff and 14 version metadata checks (PowerShell unavailable). Opened live saved 2025–26 Series 1 scan results after updating the preview and verified the first entries were rainbow comparisons. Reviewed the classification and pre-pagination red exclusion against the saved sales history. Safely checkpointed active generation 31 at 566 of 1,128 checks, restarted, reconnected, and resumed the same run; its checked count continued increasing. No automated tests were run.
+
 ## 1.18.0 - 2026-12-21
 
 ### 2026-12-21

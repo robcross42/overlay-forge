@@ -289,7 +289,38 @@ pub struct BrowseCard {
     pub price_deferral: Option<PriceDeferralEvidence>,
     pub sales_activity: Option<SalesActivityEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_comparison: Option<ListingPriceComparison>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_details: Option<ScanCardDetails>,
+}
+
+/// The order of the displayed opportunities, from strongest discount to unknown.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListingPriceComparison {
+    Rainbow,
+    Lower,
+    Similar,
+    Unknown,
+    Higher,
+}
+
+impl ListingPriceComparison {
+    fn from_prices(listing: Option<i64>, latest: Option<i64>) -> Self {
+        let (Some(listing), Some(latest)) = (listing, latest) else {
+            return Self::Unknown;
+        };
+        let difference = latest - listing;
+        if latest > 0 && difference * 4 > latest {
+            Self::Rainbow
+        } else if difference.abs() <= 100 {
+            Self::Similar
+        } else if difference > 0 {
+            Self::Lower
+        } else {
+            Self::Higher
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -501,9 +532,22 @@ impl SearchStore<'_> {
         // do not occupy result slots or contribute to the displayed total.
         enrich_price_deferrals(&db, &mut rows)?;
         rows.retain(|card| card.price_deferral.is_none());
-        let mut result = page(rows, offset);
+        // Rank against a consistent sales snapshot before paginating. Chart
+        // history is read only for the selected page in the same transaction.
+        let mut result = {
+            let tx = db.unchecked_transaction()?;
+            let latest = SalesHistory::latest_saved_prices(&tx, rows.iter().map(|card| card.catalog_id.as_str()))?;
+            for card in &mut rows {
+                card.price_comparison = Some(ListingPriceComparison::from_prices(
+                    card.asking_cents, latest.get(&card.catalog_id).copied(),
+                ));
+            }
+            rows.retain(|card| card.price_comparison != Some(ListingPriceComparison::Higher));
+            let mut result = page(rows, offset);
+            enrich_scan_details(&tx, &mut result.rows)?;
+            result
+        };
         enrich_sales_activity(&db, &mut result.rows)?;
-        enrich_scan_details(&db, &mut result.rows)?;
         Ok(result)
     }
 
@@ -612,6 +656,7 @@ impl BrowseRecord {
                 listing_url: None,
                 price_deferral: None,
                 sales_activity: None,
+                price_comparison: None,
                 scan_details: None,
             },
         })
@@ -748,6 +793,7 @@ fn auction_cards(
             listing_url: Some(listing_url),
             price_deferral: None,
             sales_activity: None,
+            price_comparison: None,
             scan_details: None,
         });
     }
@@ -905,11 +951,10 @@ fn enrich_scan_details(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), I
     if rows.is_empty() {
         return Ok(());
     }
-    let tx = db.unchecked_transaction()?;
     let mut owned = BTreeMap::new();
     // Market-only searches keep the last completed owned inventory generation.
-    if table_exists(&tx, "comc_sync_owned")? && table_exists(&tx, "comc_sync_run")? {
-        let mut statement = tx.prepare(
+    if table_exists(db, "comc_sync_owned")? && table_exists(db, "comc_sync_run")? {
+        let mut statement = db.prepare(
             "SELECT catalog_id, count(*) FROM comc_sync_owned
              WHERE catalog_id IS NOT NULL
                AND seen_generation = (SELECT latest_owned_generation FROM comc_sync_run WHERE id = 1)
@@ -921,7 +966,7 @@ fn enrich_scan_details(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), I
     for card in rows {
         card.scan_details = Some(ScanCardDetails {
             owned_copies: owned.get(&card.catalog_id).copied().unwrap_or(0),
-            sale_prices: SalesHistory::saved_prices(&tx, &card.catalog_id)?,
+            sale_prices: SalesHistory::saved_prices(db, &card.catalog_id)?,
         });
     }
     Ok(())
@@ -930,6 +975,7 @@ fn enrich_scan_details(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), I
 fn page(mut rows: Vec<BrowseCard>, offset: u32) -> BrowseCardPage {
     rows.sort_by_cached_key(|card| {
         (
+            card.price_comparison.unwrap_or(ListingPriceComparison::Unknown),
             card.title.to_lowercase(),
             card.catalog_id.clone(),
             card.listing_format.clone(),
