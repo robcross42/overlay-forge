@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ListingPriceComparison, PriceHistoryGraph, RecentSalePrices } from "./ScanCardPriceHistory";
 import {
   comcDollars as dollars, describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
-  type BrowseCardPage, type BrowseSet, type SalesActivity, type SearchCriteria,
+  type BrowseCardPage, type BrowseSet, type SalesActivity, type SearchResultTarget,
 } from "./comcSearch";
 
 
@@ -50,7 +50,7 @@ function CardSalesActivity({ activity, priceSaleOn }: { activity?: SalesActivity
 
 type ResultQuery =
   | { year: number; set: string }
-  | { criteria: SearchCriteria };
+  | SearchResultTarget;
 
 function CardResults({ transport, query, revision, onViewSales }: {
   transport: HockeyTransport;
@@ -62,14 +62,18 @@ function CardResults({ transport, query, revision, onViewSales }: {
   const [page, setPage] = useState<BrowseCardPage>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  const scanResults = "criteria" in query;
+  const scanResults = !("year" in query);
 
   useEffect(() => {
     let active = true;
     setPage(undefined);
     setError("");
-    const command = "criteria" in query ? "hockey_search_results" : "hockey_browse_cards";
-    void transport.command<BrowseCardPage>(command, { ...query, offset }).then(
+    const [command, args] = "collection" in query
+      ? ["hockey_search_collection_results", { id: query.collection.id, offset }] as const
+      : "criteria" in query
+        ? ["hockey_search_results", { criteria: query.criteria, offset }] as const
+        : ["hockey_browse_cards", { ...query, offset }] as const;
+    void transport.command<BrowseCardPage>(command, args).then(
       result => {
         if (!active) return;
         if (offset > 0 && result.total <= offset) setOffset(0);
@@ -86,8 +90,8 @@ function CardResults({ transport, query, revision, onViewSales }: {
     {page && <>
       <div className="comc-inventory-summary">
         <p role="status">{page.total > 0
-          ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${"criteria" in query ? "listing results" : "indexed cards"}.`
-          : "criteria" in query ? "No matching scan results." : "No cards indexed for this search yet."}</p>
+          ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${scanResults ? "listing results" : "indexed cards"}.`
+          : scanResults ? "No matching scan results." : "No cards indexed for this search yet."}</p>
         <div className="hockey-inline-actions">
           <button type="button" disabled={page.offset === 0} onClick={() => setOffset(Math.max(0, page.offset - page.pageSize))}>Previous</button>
           <button type="button" disabled={page.offset + page.rows.length >= page.total} onClick={() => setOffset(page.offset + page.pageSize)}>Next</button>
@@ -155,8 +159,8 @@ export function HockeyBrowse({ transport, visible, revision, requestedResults, o
   transport: HockeyTransport;
   visible: boolean;
   revision: number;
-  requestedResults?: { criteria: SearchCriteria };
-  onScan: (criteria: SearchCriteria) => void;
+  requestedResults?: SearchResultTarget;
+  onScan: (target: SearchResultTarget) => void;
   onViewSales: (url: string) => void;
 }) {
   const [year, setYear] = useState(hockeyYears[0]);
@@ -164,7 +168,7 @@ export function HockeyBrowse({ transport, visible, revision, requestedResults, o
   const [setFilter, setSetFilter] = useState("");
   const [resultQuery, setResultQuery] = useState<ResultQuery>();
   const [setRevision, setSetRevision] = useState(0);
-  const searchResults = !!resultQuery && "criteria" in resultQuery;
+  const searchResults = !!resultQuery && !("year" in resultQuery);
   const { sets, error } = useIndexedSets(transport, year, visible && !searchResults, revision + setRevision);
 
   useEffect(() => {
@@ -186,13 +190,13 @@ export function HockeyBrowse({ transport, visible, revision, requestedResults, o
   const filtered = sets?.filter(set => set.name.toLocaleLowerCase().includes(setFilter.trim().toLocaleLowerCase()));
 
   return <div className="hockey-browse">
-    {searchResults && resultQuery && "criteria" in resultQuery ? <section className="panel" aria-label="Search results">
+    {resultQuery && !("year" in resultQuery) ? <section className="panel" aria-label="Search results">
       <div className="comc-inventory-actions">
-        <button type="button" onClick={() => selectYear(resultQuery.criteria.year ?? year)}>Browse by year</button>
-        <button type="button" onClick={() => onScan(resultQuery.criteria)}>Scan again</button>
+        <button type="button" onClick={() => selectYear("criteria" in resultQuery ? resultQuery.criteria.year ?? year : year)}>Browse by year</button>
+        <button type="button" onClick={() => onScan(resultQuery)}>Scan again</button>
       </div>
-      <h2>Search results</h2>
-      <p>{describeCriteria(resultQuery.criteria)}</p>
+      <h2>{"collection" in resultQuery ? `${resultQuery.collection.name} results` : "Search results"}</h2>
+      {"criteria" in resultQuery && <p>{describeCriteria(resultQuery.criteria)}</p>}
       {visible && <CardResults key={JSON.stringify(resultQuery)} transport={transport} query={resultQuery}
         revision={revision} onViewSales={onViewSales} />}
     </section> : <>
@@ -204,7 +208,7 @@ export function HockeyBrowse({ transport, visible, revision, requestedResults, o
         </div>
         <div className="comc-inventory-summary">
           <h3>{year} products</h3>
-          <button type="button" onClick={() => onScan(newSearchCriteria(year))}>Scan this year</button>
+          <button type="button" onClick={() => onScan({ criteria: newSearchCriteria(year) })}>Scan this year</button>
         </div>
         {error && <p role="alert">{error} <button type="button" onClick={() => setSetRevision(value => value + 1)}>Retry</button></p>}
         {!sets && !error && <p role="status">Loading indexed products…</p>}
@@ -223,10 +227,10 @@ export function HockeyBrowse({ transport, visible, revision, requestedResults, o
           </ul>
         </>}
       </section>
-      {selectedSet && resultQuery && !("criteria" in resultQuery) && <section className="panel" aria-label="Cards in product">
+      {selectedSet && resultQuery && "year" in resultQuery && <section className="panel" aria-label="Cards in product">
         <div className="comc-inventory-summary">
           <h2>{selectedSet.name || setLabel(selectedSet.path)}</h2>
-          <button type="button" onClick={() => onScan(newSearchCriteria(year, selectedSet.path))}>Scan this product</button>
+          <button type="button" onClick={() => onScan({ criteria: newSearchCriteria(year, selectedSet.path) })}>Scan this product</button>
         </div>
         {visible && <CardResults key={`${year}:${selectedSet.path}`} transport={transport} query={resultQuery}
           revision={revision} onViewSales={onViewSales} />}

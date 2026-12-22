@@ -61,6 +61,10 @@ enum DesktopCommand {
         criteria: SearchCriteria,
         offset: u32,
     },
+    HockeySearchCollectionResults {
+        id: i64,
+        offset: u32,
+    },
     HockeyBrowseSets {
         year: u16,
     },
@@ -187,6 +191,9 @@ fn execute(
         DesktopCommand::HockeySearchParse { url } => value(SearchCriteria::from_url(&url)),
         DesktopCommand::HockeySearchResults { criteria, offset } => {
             search(state, |store| store.results(&criteria, offset))
+        }
+        DesktopCommand::HockeySearchCollectionResults { id, offset } => {
+            search(state, |store| store.collection_results(id, offset))
         }
         DesktopCommand::HockeyBrowseSets { year } => search(state, |store| store.browse_sets(year)),
         DesktopCommand::HockeyBrowseCards { year, set, offset } => {

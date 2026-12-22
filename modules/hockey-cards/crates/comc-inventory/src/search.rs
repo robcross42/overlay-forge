@@ -613,32 +613,55 @@ impl SearchStore<'_> {
         criteria: &SearchCriteria,
         offset: u32,
     ) -> Result<BrowseCardPage, InventoryError> {
-        let branches = criteria.branches()?;
+        self.results_for_criteria(std::iter::once(criteria), offset)
+    }
+
+    pub fn collection_results(
+        &self,
+        id: i64,
+        offset: u32,
+    ) -> Result<BrowseCardPage, InventoryError> {
+        let profiles = self.selected_profiles(Vec::new(), vec![id])?;
+        self.results_for_criteria(profiles.iter().map(|profile| &profile.criteria), offset)
+    }
+
+    /// Combine all canonical branches before filtering, ranking, and paginating.
+    fn results_for_criteria<'a>(
+        &self,
+        criteria: impl Iterator<Item = &'a SearchCriteria>,
+        offset: u32,
+    ) -> Result<BrowseCardPage, InventoryError> {
+        let mut branches = BTreeMap::<String, bool>::new();
+        for search in criteria {
+            for branch in search.branches()? {
+                branches.entry(branch.key).and_modify(|auction| *auction |= search.auction).or_insert(search.auction);
+            }
+        }
         let db = self.0.connection()?;
         let has_market = table_exists(&db, "comc_sync_search_results")?;
         let has_auctions = table_exists(&db, "comc_sync_search_auction_results")?;
         let mut cards = BTreeMap::new();
-        for branch in branches {
+        for (key, auction) in branches {
             if has_market {
                 for record in market_records(
                     &db,
                     "SELECT catalog_id, source_url, card, observed_at FROM comc_sync_search_results
                      WHERE search_key = ?1 ORDER BY observed_at, source_url",
-                    &branch.key,
+                    &key,
                 )? {
-                    if criteria.auction || record.card.listing_format.as_deref() != Some("auction")
+                    if auction || record.card.listing_format.as_deref() != Some("auction")
                     {
                         merge_result(&mut cards, record.card);
                     }
                 }
             }
-            if criteria.auction && has_auctions {
+            if auction && has_auctions {
                 for card in auction_cards(
                     &db,
                     "SELECT catalog_id, listing_url, source_url, title, bid_cents, observed_at
                      FROM comc_sync_search_auction_results WHERE search_key = ?1
                      ORDER BY observed_at, listing_url",
-                    &branch.key,
+                    &key,
                 )? {
                     merge_result(&mut cards, card);
                 }

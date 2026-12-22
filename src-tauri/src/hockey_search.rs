@@ -112,6 +112,16 @@ pub async fn hockey_search_results(
 }
 
 #[tauri::command]
+pub async fn hockey_search_collection_results(
+    window: WebviewWindow,
+    session_id: String,
+    id: i64,
+    offset: u32,
+) -> Result<BrowseCardPage, String> {
+    command(window, session_id, move |store| store.collection_results(id, offset)).await
+}
+
+#[tauri::command]
 pub async fn hockey_browse_sets(
     window: WebviewWindow,
     session_id: String,

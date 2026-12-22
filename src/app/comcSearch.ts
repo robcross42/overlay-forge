@@ -26,6 +26,10 @@ export type SearchCollection = {
   profileIds: number[];
 };
 
+export type SearchResultTarget =
+  | { criteria: SearchCriteria }
+  | { collection: SearchCollection };
+
 export type SearchSelection = {
   profileIds: number[];
   collectionIds?: number[];

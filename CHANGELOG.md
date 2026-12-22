@@ -18,6 +18,22 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.2 - 2026-12-22
+
+### 2026-12-22
+
+#### Added
+
+- 03:00:06 EST - View combined scan results for any saved COMC collection. Reuse the existing sale-price filters, deduplicate catalogue/format observations across member searches, rank results before pagination, and retain the full card details. Scan again opens the selected collection in the Scan workspace (#148).
+
+#### Fixed
+
+- Restore the native `typenum` lockfile entry to its original dependency version and checksum after the previous application-version bump changed that entry.
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed; all 14 version values matched and Git diff checks passed. Read the saved Young Guns collection through the new shared result query: 535 unique filtered listings over 11 pages, including 156 rainbow, 43 green, 268 yellow and 68 unknown comparisons. Confirmed global rank, deduplication, card details and individual search results; no provider requests or automated test suite ran. Deployed the new browser and native preview after verifying the full 18-search sync was finished, preserving its 897 completed sales checks. The Ubuntu COMC session reconnected after the idle restart.
+
 ## 1.20.1 - 2026-12-22
 
 ### 2026-12-22

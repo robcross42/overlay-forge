@@ -18,6 +18,7 @@ export const browserHockeyCommands = [
   "hockey_search_delete_collection",
   "hockey_search_parse",
   "hockey_search_results",
+  "hockey_search_collection_results",
   "hockey_browse_sets",
   "hockey_browse_cards",
   "hockey_watch_status",

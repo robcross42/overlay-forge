@@ -2,7 +2,7 @@ import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 import {
   describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
-  type SearchCollection, type SearchCriteria, type SearchProfile, type SearchSelection,
+  type SearchCollection, type SearchCriteria, type SearchProfile, type SearchResultTarget, type SearchSelection,
 } from "./comcSearch";
 
 type CriteriaFlag = Exclude<keyof SearchCriteria, "year" | "set">;
@@ -19,15 +19,15 @@ function SearchCheckbox({ checked, onChange, children }: {
   </label>;
 }
 
-export function ComcSearchPanel({ transport, revision, requestedCriteria, startUnavailableReason, pageLimit, activityValid, onStart, onViewResults }: {
+export function ComcSearchPanel({ transport, revision, requestedSearch, startUnavailableReason, pageLimit, activityValid, onStart, onViewResults }: {
   transport: HockeyTransport;
   revision: number;
-  requestedCriteria?: SearchCriteria;
+  requestedSearch?: SearchResultTarget;
   startUnavailableReason?: string;
   pageLimit: number | null;
   activityValid: boolean;
   onStart: (selection: SearchSelection) => void;
-  onViewResults: (criteria: SearchCriteria) => void;
+  onViewResults: (target: SearchResultTarget) => void;
 }) {
   const [criteria, setCriteria] = useState(() => newSearchCriteria());
   const [profiles, setProfiles] = useState<SearchProfile[]>();
@@ -65,19 +65,24 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, startU
   }, [transport, profileRevision]);
 
   useEffect(() => {
-    if (!requestedCriteria) return;
-    setCriteria(requestedCriteria);
+    if (!requestedSearch) return;
     setSelected([]);
-    setSelectedCollections([]);
+    if ("criteria" in requestedSearch) {
+      setCriteria(requestedSearch.criteria);
+      setSelectedCollections([]);
+      setIncludeCurrent(true);
+    } else {
+      setSelectedCollections([requestedSearch.collection.id]);
+      setIncludeCurrent(false);
+    }
     setCollectionDraft(undefined);
     setCollectionError("");
     setEditing(undefined);
     setName("");
     setUrl("");
-    setIncludeCurrent(true);
     setIncludeBroad(false);
     setActionError("");
-  }, [requestedCriteria]);
+  }, [requestedSearch]);
 
   function flag(key: CriteriaFlag, value: boolean) {
     setCriteria(previous => ({ ...previous, [key]: value }));
@@ -235,6 +240,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, startU
           <span><strong>{group.name}</strong><small>{group.profileIds.length} saved {group.profileIds.length === 1 ? "search" : "searches"}</small></span>
         </label>
         <div className="hockey-inline-actions">
+          <button type="button" disabled={group.profileIds.length === 0} onClick={() => onViewResults({ collection: group })}>View results</button>
           <button type="button" disabled={busy} onClick={() => setCollectionDraft({ ...group, profileIds: [...group.profileIds] })}>Edit</button>
           <button type="button" disabled={busy} onClick={() => void deleteCollection(group)}>Delete</button>
         </div>
@@ -280,7 +286,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, startU
           <span><strong>{profile.name}</strong><small>{describeCriteria(profile.criteria)}</small></span>
         </label>
         <div className="hockey-inline-actions">
-          <button type="button" onClick={() => onViewResults(profile.criteria)}>View results</button>
+          <button type="button" onClick={() => onViewResults({ criteria: profile.criteria })}>View results</button>
           <button type="button" disabled={busy} onClick={() => edit(profile)}>Edit</button>
           <button type="button" disabled={busy} onClick={() => void remove(profile)}>Delete</button>
         </div>
@@ -352,7 +358,7 @@ export function ComcSearchPanel({ transport, revision, requestedCriteria, startU
           {editing === undefined ? "Save search" : "Save changes"}
         </button>
         {editing !== undefined && <button type="button" onClick={resetEditor}>New search</button>}
-        <button type="button" disabled={pendingUrl} onClick={() => onViewResults(criteria)}>View results</button>
+        <button type="button" disabled={pendingUrl} onClick={() => onViewResults({ criteria })}>View results</button>
       </div>
     </fieldset>
     {actionError && <p role="alert">{actionError}</p>}

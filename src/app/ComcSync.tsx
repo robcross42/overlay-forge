@@ -2,7 +2,7 @@ import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useRef, useState } from "react";
 import { ComcSearchPanel } from "./ComcSearchPanel";
 import { activityDraft, ComcActivitySettings, readActivitySettings, type ActivitySettings } from "./ComcActivitySettings";
-import { newSearchCriteria, type SearchCriteria, type SearchSelection } from "./comcSearch";
+import { newSearchCriteria, type SearchResultTarget, type SearchSelection } from "./comcSearch";
 
 type Phase = "inventory" | "market" | "matchOwned" | "sales" | "finished";
 
@@ -111,11 +111,11 @@ function errorMessage(cause: unknown) {
   return typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "COMC sync could not continue.";
 }
 
-export function ComcSync({ transport, revision, requestedCriteria, onProgress, onViewResults }: {
+export function ComcSync({ transport, revision, requestedSearch, onProgress, onViewResults }: {
   transport: HockeyTransport;
   revision: number;
-  requestedCriteria?: SearchCriteria;
-  onViewResults: (criteria: SearchCriteria) => void;
+  requestedSearch?: SearchResultTarget;
+  onViewResults: (target: SearchResultTarget) => void;
   onProgress: (progress: SyncProgress) => void;
 }) {
   const [status, setStatus] = useState<SyncStatus>();
@@ -279,7 +279,7 @@ export function ComcSync({ transport, revision, requestedCriteria, onProgress, o
         {canEnd && <button type="button" disabled={pending} onClick={() => void perform("end")}>
           End sync early
         </button>}
-        <button type="button" onClick={() => onViewResults(newSearchCriteria(null))}>View overall results</button>
+        <button type="button" onClick={() => onViewResults({ criteria: newSearchCriteria(null) })}>View overall results</button>
       </div>
       {canEnd && <small className="muted">End sync early saves the unfinished cards for later targeted scans and allows a new scan to start.</small>}
       <p className="muted">Overall sync reads Buy Now Recently Added pages from 2020 onward. A regular sync also checks owned inventory across all years.</p>
@@ -334,7 +334,7 @@ export function ComcSync({ transport, revision, requestedCriteria, onProgress, o
           <p>Matched {progress.marketMatchedListings} of {progress.marketCheckpointListings} listings from the previous checkpoint.</p>}
       </div>}
     </section>
-    <ComcSearchPanel transport={transport} revision={revision} requestedCriteria={requestedCriteria}
+    <ComcSearchPanel transport={transport} revision={revision} requestedSearch={requestedSearch}
       startUnavailableReason={startUnavailableReason}
       pageLimit={activeRun ? savedPageLimit : validPageLimit ? pageLimit : null}
       activityValid={activitySettings !== null}
