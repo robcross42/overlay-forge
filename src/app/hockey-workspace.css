@@ -67,3 +67,416 @@
   margin-bottom: 12px;
   cursor: pointer;
 }
+
+.hockey-pane .hockey-search-panel,
+.hockey-pane .hockey-browse > .panel + .panel {
+  margin-top: 16px;
+}
+
+.hockey-search-panel > h3 {
+  margin-bottom: 10px;
+}
+
+.hockey-saved-searches,
+.hockey-set-list,
+.hockey-search-progress {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.hockey-saved-searches {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.hockey-saved-searches li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border: 1px solid #354255;
+  border-radius: 8px;
+}
+
+.hockey-saved-searches .hockey-checkbox {
+  flex: 1 1 180px;
+}
+
+.hockey-saved-searches small,
+.hockey-search-progress small,
+.hockey-observed-at {
+  display: block;
+}
+
+.hockey-inline-actions,
+.hockey-year-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hockey-inline-actions button,
+.hockey-year-buttons button {
+  padding: 6px 10px;
+  font-size: .85rem;
+}
+
+.hockey-pane label.hockey-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hockey-pane label.hockey-checkbox input {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  accent-color: #8dc5ff;
+}
+
+.hockey-search-editor,
+.hockey-filter-groups fieldset,
+.hockey-activity-settings {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #354255;
+  border-radius: 8px;
+}
+
+.hockey-search-editor {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.hockey-filter-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: 10px;
+}
+
+.hockey-filter-groups fieldset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+}
+
+.hockey-filter-groups legend,
+.hockey-search-editor legend,
+.hockey-activity-settings legend {
+  padding: 0 5px;
+  color: #c5d6e9;
+  font-weight: 600;
+}
+
+.hockey-match-select {
+  width: 100%;
+  margin-top: 4px;
+  font-size: .85rem;
+}
+
+.hockey-search-url {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.hockey-search-url label {
+  flex: 1 1 200px;
+}
+
+.hockey-search-run {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.hockey-search-progress {
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid #354255;
+  border-radius: 8px;
+}
+
+.hockey-set-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 6px;
+  max-height: 320px;
+  margin-top: 12px;
+  overflow-y: auto;
+}
+
+.hockey-set-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  width: 100%;
+  gap: 12px;
+  text-align: left;
+  padding: 8px 10px;
+}
+
+.hockey-set-list button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hockey-set-list button small {
+  flex: 0 0 auto;
+}
+
+.hockey-browse h2 {
+  margin-top: 8px;
+}
+
+.hockey-browse .comc-inventory-summary h2,
+.hockey-browse .comc-inventory-summary p {
+  margin: 0;
+}
+
+.hockey-page-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.hockey-page-limit label {
+  flex: 0 1 190px;
+}
+
+.hockey-page-limit small {
+  flex: 1 1 220px;
+}
+
+.hockey-price-deferral,
+.hockey-sales-activity {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+  white-space: normal;
+}
+
+.hockey-price-deferral strong,
+.hockey-sales-activity strong {
+  color: #f3c987;
+  font-size: .9rem;
+}
+
+.hockey-activity-settings {
+  margin: 0 0 12px;
+}
+
+.hockey-activity-settings .comc-inventory-filters {
+  align-items: start;
+}
+
+.hockey-activity-settings > small {
+  display: block;
+  margin-top: 6px;
+}
+
+.hockey-scan-results {
+  container: scan-results / inline-size;
+}
+
+.hockey-scan-results table {
+  min-width: 1120px;
+}
+
+.hockey-scan-results :is(td, th) {
+  vertical-align: top;
+}
+
+.hockey-scan-results th[scope="row"] {
+  width: 25%;
+  min-width: 230px;
+}
+
+.hockey-scan-results .hockey-owned-copies {
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hockey-price-comparison {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: .82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.hockey-price-comparison-empty {
+  display: block;
+  margin-top: 5px;
+}
+
+.hockey-price-comparison-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.hockey-price-comparison--lower { color: #6cdbb2; }
+.hockey-price-comparison--higher { color: #ff8f8f; }
+.hockey-price-comparison--similar { color: #f4d875; }
+.hockey-price-comparison--rainbow { color: #e5edf8; }
+.hockey-price-comparison--rainbow .hockey-price-comparison-icon {
+  width: 18px;
+  height: 18px;
+  flex-basis: 18px;
+  background: conic-gradient(#fb5757, #ffad44, #f5e451, #56cb79, #57c9f4, #8c76f5, #e16bd0, #fb5757);
+  outline: 1px solid #cbd8e9;
+}
+
+.hockey-recent-sale-prices {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.hockey-recent-sale-prices li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 9px;
+  white-space: nowrap;
+}
+
+.hockey-recent-sale-prices li:first-child span {
+  font-weight: 700;
+}
+
+.hockey-recent-sale-prices small,
+.hockey-price-history small {
+  color: #9fb4ce;
+}
+
+.hockey-price-history {
+  min-width: 175px;
+  max-width: 260px;
+  margin: 0;
+}
+
+.hockey-price-history svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 56px;
+  background: #121b29;
+  border: 1px solid #354255;
+  border-radius: 5px;
+}
+
+.hockey-price-history-grid {
+  stroke: #354255;
+  fill: none;
+  stroke-width: .7;
+}
+
+.hockey-price-history-line {
+  stroke: #83befe;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.hockey-price-history-point {
+  fill: #83befe;
+}
+
+.hockey-price-history figcaption {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: .76rem;
+  white-space: normal;
+}
+
+@container scan-results (max-width: 1120px) {
+  .hockey-scan-results table,
+  .hockey-scan-results tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .hockey-scan-results thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .hockey-scan-results tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 16px;
+    padding: 14px 2px;
+    border-bottom: 1px solid #354255;
+  }
+
+  .hockey-scan-results tbody :is(th, td) {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+
+  .hockey-scan-results tbody th[scope="row"] {
+    grid-column: 1 / -1;
+    width: auto;
+    font-weight: 600;
+  }
+
+  .hockey-scan-results tbody td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: #9fb4ce;
+    font-size: .77rem;
+    font-weight: 500;
+    margin-bottom: 4px;
+  }
+
+  .hockey-scan-results .hockey-owned-copies {
+    text-align: left;
+  }
+
+  .hockey-scan-results .hockey-price-history {
+    min-width: 0;
+  }
+}
+
+@container scan-results (max-width: 500px) {
+  .hockey-scan-results tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hockey-scan-results tbody td:nth-child(4),
+  .hockey-scan-results tbody td:last-child {
+    grid-column: 1 / -1;
+  }
+}

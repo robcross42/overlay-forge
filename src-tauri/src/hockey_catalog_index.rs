@@ -125,13 +125,14 @@ fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<I
                 Ok(capture) => {
                     let _profile = ProfileService::require_admin(&state, session_id)?;
                     let count = capture.sales.len();
-                    if count > 0 {
-                        match sales.save(SalesObservation { source_url: url, sales: capture.sales }) {
-                            Ok(saved) => sales_added += saved.added,
-                            Err(error) => {
-                                interruption = Some(format!("COMC card {id}: {error}"));
-                                break;
-                            }
+                    match sales.save_verified_read(
+                        SalesObservation { source_url: url, sales: capture.sales }, capture.latest_sale,
+                        capture.sales_activity,
+                    ) {
+                        Ok(saved) => sales_added += saved.added,
+                        Err(error) => {
+                            interruption = Some(format!("COMC card {id}: {error}"));
+                            break;
                         }
                     }
                     store.mark_sale(&id, count).map_err(|error| error.to_string())?;

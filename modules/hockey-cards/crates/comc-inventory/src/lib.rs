@@ -2,10 +2,13 @@
 pub mod import;
 pub mod catalog_index;
 pub mod sync;
+pub mod search;
+pub mod activity;
 pub mod market;
 pub mod research;
 pub mod sales;
 pub mod watch;
+pub mod remote_sync;
 use rusqlite::{
     functions::FunctionFlags, params_from_iter, types::Value, Connection, OpenFlags,
     OptionalExtension,

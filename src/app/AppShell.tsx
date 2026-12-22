@@ -6,6 +6,7 @@ import { EmbeddedMedia } from "./EmbeddedMedia";
 import { EmbeddedHockeyInventory } from "./EmbeddedHockeyInventory";
 import { NativeComcWatch, type WatchStatus } from "./NativeComcWatch";
 import { OwnerViewToggle } from "./OwnerViewToggle";
+import { compactNavigationLabels } from "./navigationLabels";
 import { ProjectsModule } from "../projects/ProjectsModule";
 import { ProjectsClient } from "../projects/client";
 
@@ -15,19 +16,7 @@ const adminPages = [
 ] as const;
 const userPages = ["Media", "Settings"] as const;
 export type AppPage = typeof adminPages[number];
-const pageLabels: Record<AppPage, string> = {
-  Home: "⌂",
-  Media: "▶",
-  "Local LLM Chat": "LLM",
-  Projects: "PRJ",
-  "Hockey Cards": "HC",
-  "ChatGPT Chat": "GPT",
-  GitHub: "GH",
-  Monitoring: "MON",
-  Account: "ACC",
-  "Activity & Approvals": "ACT",
-  Settings: "⚙",
-};
+
 
 interface Product { key: string; name: string; available: boolean }
 
@@ -80,7 +69,7 @@ export function AppShell({
       <nav aria-label="Main navigation">
         {(administrator ? adminPages : userPages).map(item => <button key={item}
           aria-label={item} title={item} aria-current={page === item ? "page" : undefined}
-          onClick={() => onPage(item)}>{pageLabels[item]}</button>)}
+          onClick={() => onPage(item)}>{compactNavigationLabels[item]}</button>)}
         {externalProducts.length > 0 && <div className="module-navigation">
           {externalProducts.map(product => <button key={product.key}
             aria-label={product.name} title={product.name} disabled={!product.available}

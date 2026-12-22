@@ -5,9 +5,10 @@ use super::{
 };
 use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
 use hockey_comc_inventory::{
-    catalog_index::CatalogPage, import::InventoryCapture, market::MarketView,
+    activity::{ActivityReason, SalesActivity},
+    catalog_index::CatalogPage, import::InventoryCapture, market::{AuctionListing, MarketView, valid_auction_url},
     sync::MarketFilter,
-    sales::{SaleRow, SalesReadCheckpoint},
+    sales::{LatestSale, PriceDeferralReason, SaleRow, SalesReadCheckpoint},
 };
 use javascriptcore::ValueExt;
 use serde::Deserialize;
@@ -45,6 +46,7 @@ const CATALOG_READER: &str =
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
+const SIGN_IN_CLOSED_EVENT: &str = "hockey-watch-comc-sign-in-closed";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const SYNC_RECENT_SALES_PAGES: u16 = 5;
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
@@ -54,6 +56,7 @@ const RECENT_SALES_TIMEOUT: &str = "The COMC card opened, but reading Recent Sal
 const WATCH_VERIFICATION_EVENT: &str = "hockey-watch-comc-verification";
 const SIGN_IN_ACCESS_EVENT: &str = "hockey-watch-comc-sign-in-access";
 const SIGN_IN_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(120);
+const SIGN_IN_PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 // A browser-local iframe document used by the provider's challenge. Permit
 // the exact URI during a confirmed challenge in the current COMC window.
 const VERIFICATION_FRAME: &str = "about:srcdoc";
@@ -251,11 +254,21 @@ pub struct RecentSalesCapture {
     pub incremental: bool,
     #[serde(default)]
     pub limited: bool,
+    #[serde(default, rename = "latestSale")]
+    pub latest_sale: Option<LatestSale>,
+    #[serde(default, rename = "priceDeferralReason")]
+    pub price_deferral_reason: Option<PriceDeferralReason>,
+    #[serde(default, rename = "salesActivity")]
+    pub sales_activity: Option<SalesActivity>,
+    #[serde(default, rename = "activityDeferralReason")]
+    pub activity_deferral_reason: Option<ActivityReason>,
 }
 
 #[derive(Deserialize)]
 pub struct MarketSyncPage {
     pub market: Option<MarketView>,
+    #[serde(default)]
+    pub auctions: Vec<AuctionListing>,
     pub next: bool,
 }
 
@@ -273,7 +286,9 @@ enum CaptureKind {
     RecentSales,
     Catalog,
     MarketSync(u16, MarketFilter),
+    ScopedMarket(u16),
     OwnedCard,
+    AuctionCard,
 }
 
 type PageReply = Result<Capture, ComcPageError>;
@@ -301,6 +316,15 @@ struct ComcSignInAttempt {
     phase: SignInPhase,
     credentials: Option<(String, ComcCredentials)>,
     challenge: Option<Challenge>,
+    started: Option<Instant>,
+    fill_failed: bool,
+    access_error: Option<String>,
+}
+
+pub(crate) struct ComcSignInProgress {
+    pub active: bool,
+    pub connecting: bool,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -337,8 +361,9 @@ impl CaptureKind {
             Self::Inventory { .. } => "inventory",
             Self::RecentSales => "recent-sales-card",
             Self::Catalog => "catalogue",
-            Self::MarketSync(..) => "recently-added",
+            Self::MarketSync(..) | Self::ScopedMarket(_) => "recently-added",
             Self::OwnedCard => "owned-card-match",
+            Self::AuctionCard => "auction-card-match",
         }
     }
 
@@ -348,8 +373,9 @@ impl CaptureKind {
             Self::Inventory { .. } => "COMC Inventory Manager",
             Self::RecentSales => "COMC card page (initial GET)",
             Self::Catalog => "COMC catalogue page (initial GET)",
-            Self::MarketSync(..) => "COMC Recently Added page",
+            Self::MarketSync(..) | Self::ScopedMarket(_) => "COMC Recently Added page",
             Self::OwnedCard => "COMC owned card page",
+            Self::AuctionCard => "COMC auction listing page",
         }
     }
 
@@ -367,21 +393,30 @@ impl CaptureKind {
             Self::RecentSales => (CARD_PAGE_TIMEOUT, Some(RecentSalesTimeout::InitialPage)),
             Self::Watch { .. } => ("COMC did not finish loading. Check your connection and try again.", None),
             Self::Catalog => ("COMC catalogue did not finish loading. Check your connection and try again.", None),
-            Self::MarketSync(..) => ("COMC Recently Added did not finish loading.", None),
+            Self::MarketSync(..) | Self::ScopedMarket(_) => ("COMC Recently Added did not finish loading.", None),
             Self::OwnedCard => ("The owned COMC item did not finish loading.", None),
+            Self::AuctionCard => ("The COMC auction listing did not finish loading.", None),
         };
         ComcPageError::Transient { message: message.into(), retry_after_ms: 0, timeout }
     }
 }
 
 impl WindowManager {
+    pub(crate) fn comc_sign_in_progress(&self) -> Result<ComcSignInProgress, String> {
+        self.comc_sign_in.progress()
+    }
+
     pub(crate) fn show_comc(
         &self,
         app: &AppHandle,
         credentials: Option<(String, ComcCredentials)>,
         check_existing: bool,
+        automatic: bool,
     ) -> Result<(), String> {
         let _session = self.comc_session.try_lock().map_err(|_| "The COMC browser is busy.")?;
+        if automatic && self.comc_sign_in.active()? {
+            return Ok(());
+        }
         self.show_comc_session(app, credentials, check_existing)
     }
 
@@ -647,6 +682,31 @@ fn comc_verification(url: &Url) -> bool {
 }
 
 impl ComcSignInState {
+    fn active(&self) -> Result<bool, String> {
+        self.attempt.lock()
+            .map(|attempt| attempt.phase != SignInPhase::Idle)
+            .map_err(|_| "The COMC sign-in is busy.".into())
+    }
+
+    fn progress(&self) -> Result<ComcSignInProgress, String> {
+        let attempt = self.attempt.lock().map_err(|_| "The COMC sign-in is busy.")?;
+        let active = attempt.phase != SignInPhase::Idle;
+        let (connecting, message) = if !active {
+            (false, None)
+        } else if attempt.challenge.is_some() {
+            (true, Some("Complete COMC verification in the Ubuntu desktop sign-in window.".into()))
+        } else if let Some(error) = &attempt.access_error {
+            (false, Some(error.clone()))
+        } else if attempt.fill_failed {
+            (false, Some("The COMC login form could not be submitted. Retry the connection or review the Ubuntu sign-in window.".into()))
+        } else if attempt.started.is_some_and(|started| started.elapsed() >= SIGN_IN_PROGRESS_TIMEOUT) {
+            (false, Some("COMC sign-in has timed out. Retry the connection or review the Ubuntu sign-in window.".into()))
+        } else {
+            (true, None)
+        };
+        Ok(ComcSignInProgress { active, connecting, message })
+    }
+
     fn verifying(&self) -> bool {
         self.attempt.lock().is_ok_and(|attempt| attempt.challenge.is_some())
     }
@@ -667,6 +727,9 @@ impl ComcSignInState {
         attempt.revision += 1;
         attempt.phase = phase;
         attempt.credentials = credentials;
+        attempt.started = Some(Instant::now());
+        attempt.fill_failed = false;
+        attempt.access_error = None;
         Ok(())
     }
 
@@ -679,6 +742,9 @@ impl ComcSignInState {
             attempt.revision += 1;
             attempt.phase = SignInPhase::Idle;
             attempt.credentials = None;
+            attempt.started = None;
+            attempt.fill_failed = false;
+            attempt.access_error = None;
         }
     }
 
@@ -738,13 +804,15 @@ impl ComcSignInState {
                 };
                 challenge.log("sign-in", outcome);
             }
-            drop(attempt);
-            if response.status >= 400 {
+            let message = if response.status >= 400 {
                 response.log("sign-in", "http-error", Duration::ZERO);
-                sign_in_access(&window, &format!("COMC sign-in returned HTTP {}. {RECOVERY_ACTION}", response.status));
+                Some(format!("COMC sign-in returned HTTP {}. {RECOVERY_ACTION}", response.status))
             } else {
-                sign_in_access(&window, "");
-            }
+                None
+            };
+            attempt.access_error = message.clone();
+            drop(attempt);
+            sign_in_access(&window, message.as_deref().unwrap_or_default());
         }
     }
 
@@ -761,7 +829,32 @@ impl ComcSignInState {
             return;
         }
         let login = self.clone();
-        check_sign_in(window, url, move |window| login.confirm(window, revision));
+        check_sign_in(window, url, move |window, signed_in| {
+            if signed_in {
+                login.confirm(window, revision);
+            } else {
+                login.sign_in_if_needed(window, revision);
+            }
+        });
+    }
+
+    fn sign_in_if_needed(&self, window: &WebviewWindow, revision: u64) {
+        let Ok(mut attempt) = self.attempt.lock() else { return };
+        // Only the automatic check has credentials waiting in this phase.
+        // Do not retry an already submitted or manually entered login.
+        if attempt.revision != revision || attempt.phase != SignInPhase::Checking
+            || attempt.credentials.is_none() || attempt.challenge.is_some() {
+            return;
+        }
+        attempt.revision += 1;
+        attempt.phase = SignInPhase::SigningIn;
+        attempt.started = Some(Instant::now());
+        drop(attempt);
+        crate::hockey_watch::reset_connection(window.app_handle());
+        self.trace.begin();
+        if navigate_comc_view(window, COMC_LOGIN, true).is_err() {
+            interrupt_sign_in(window);
+        }
     }
 
     fn confirm(&self, window: &WebviewWindow, revision: u64) {
@@ -776,6 +869,8 @@ impl ComcSignInState {
                 attempt.revision += 1;
                 attempt.phase = SignInPhase::Checking;
                 attempt.credentials = None;
+                attempt.started = Some(Instant::now());
+                attempt.fill_failed = false;
                 drop(attempt);
                 self.trace.mark("sign-in accepted; checking session");
                 if navigate_comc_view(window, COMC_HOME, true).is_err() {
@@ -795,12 +890,17 @@ impl ComcSignInState {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Some((session, credentials)) = self
-            .attempt
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.credentials.take())
-        else {
+        let Some(((session, credentials), revision)) = self.attempt.lock().ok().and_then(|mut pending| {
+            let credentials = pending.credentials.take()?;
+            // A session check may redirect straight to the identity provider.
+            if pending.phase == SignInPhase::Checking {
+                pending.revision += 1;
+                pending.phase = SignInPhase::SigningIn;
+                self.trace.begin();
+            }
+            pending.started = Some(Instant::now());
+            Some((credentials, pending.revision))
+        }) else {
             return;
         };
         let Ok(values) = serde_json::to_string(&credentials).map(Zeroizing::new) else {
@@ -810,7 +910,7 @@ impl ComcSignInState {
             "if (location.origin !== 'https://signin.comc.com' ||
                 location.pathname.toLowerCase() !== '{COMC_IDENTITY_PATH}') return false;
              const saved = {values};
-             for (let attempt = 0; attempt < 20; attempt++) {{
+             for (let attempt = 0; attempt < 120; attempt++) {{
                  const password = document.querySelector('input[type=password]#password, input[type=password][name=password]');
                  const form = password?.closest('form') ?? password?.closest('.localAccount');
                  const username = form?.querySelector('input#signInName, input#logonIdentifier, input#email, input[type=email]');
@@ -836,6 +936,7 @@ impl ComcSignInState {
             values = values.as_str(),
         ));
         let app = window.app_handle().clone();
+        let login = self.clone();
         let _ = window.with_webview(move |view| {
             let page = view.inner();
             let state = app.state::<crate::AppState>();
@@ -851,7 +952,15 @@ impl ComcSignInState {
                 None,
                 None::<&webkit2gtk::gio::Cancellable>,
                 move |result| {
-                    let message = if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
+                    let submitted = result.is_ok_and(|value| value.is_boolean() && value.to_boolean());
+                    if let Ok(mut attempt) = login.attempt.lock() {
+                        if attempt.revision != revision {
+                            return;
+                        }
+                        attempt.fill_failed = !submitted;
+                        attempt.started = Some(Instant::now());
+                    }
+                    let message = if submitted {
                         "Saved COMC sign-in submitted. Complete any security verification in the COMC window."
                     } else {
                         "Could not submit the saved COMC sign-in. Review the COMC window and continue there."
@@ -882,15 +991,21 @@ fn navigate_comc_view(window: &WebviewWindow, url: &str, load_images: bool) -> t
 fn check_sign_in(
     window: WebviewWindow,
     url: Url,
-    confirmed: impl FnOnce(&WebviewWindow) + Send + 'static,
+    checked: impl FnOnce(&WebviewWindow, bool) + Send + 'static,
 ) {
-    let Some(script) = comc_script("isComcSignedIn(document, location)") else {
+    // Leave unknown or blocked pages open for the owner. A positive sign-in
+    // link is the same signed-out evidence used by the COMC page readers.
+    let Some(script) = comc_script("isComcSignedIn(document, location) ? true :
+        [...document.querySelectorAll('a, button')].some(link =>
+            /^sign in(?:\\s*\\/\\s*sign up)?$/i.test(link.textContent?.trim() ?? '')) ||
+        /\\bsign in\\b/i.test(document.getElementById('userButton')?.textContent ?? '') ? false : null") else {
         return;
     };
     let sign_in = window.clone();
     let _ = window.with_webview(move |view| {
         let page = view.inner();
-        if page.uri().as_deref() != Some(url.as_str()) {
+        if page.uri().as_deref() != Some(url.as_str())
+            || ComcResponse::main_document(&page).is_some_and(|response| response.challenge || response.status >= 400) {
             return;
         }
         let current_page = page.clone();
@@ -900,12 +1015,15 @@ fn check_sign_in(
             None,
             None::<&webkit2gtk::gio::Cancellable>,
             move |result| {
-                if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
-                    glib::idle_add_local_once(move || {
-                        if current_page.uri().as_deref() == Some(url.as_str()) {
-                            confirmed(&sign_in);
-                        }
-                    });
+                if let Ok(value) = result {
+                    if value.is_boolean() {
+                        let signed_in = value.to_boolean();
+                        glib::idle_add_local_once(move || {
+                            if current_page.uri().as_deref() == Some(url.as_str()) {
+                                checked(&sign_in, signed_in);
+                            }
+                        });
+                    }
                 }
             },
         );
@@ -930,6 +1048,8 @@ fn return_to_main(window: &WebviewWindow, connected: bool) {
         if connected {
             crate::hockey_watch::confirmed_sign_in(app);
             let _ = app.emit_to(WindowKind::Main.label(), CONNECTED_EVENT, ());
+        } else {
+            let _ = app.emit_to(WindowKind::Main.label(), SIGN_IN_CLOSED_EVENT, ());
         }
     }
 }
@@ -1135,6 +1255,31 @@ impl ComcWatchBrowser {
         match self.read(&url, CaptureKind::MarketSync(page, filter), PAGE_TIMEOUT)? {
             Capture::MarketSync(result) => Ok(result),
             _ => Err(ComcPageError::unavailable("Invalid COMC Recently Added response.")),
+        }
+    }
+
+    pub fn read_scoped_market(&self, path: &str, page: u16) -> Result<MarketSyncPage, ComcPageError> {
+        if !path.starts_with("/Cards/Hockey/") || !(1..=100).contains(&page) {
+            return Err(ComcPageError::unavailable("Invalid COMC search page."));
+        }
+        let Some(path_without_size) = path.strip_suffix(",i100") else {
+            return Err(ComcPageError::unavailable("Invalid COMC search page size."));
+        };
+        let base = format!("https://www.comc.com{path_without_size}");
+        let url = if page == 1 { format!("{base},i100") } else { format!("{base},p{page},i100") };
+        match self.read(&url, CaptureKind::ScopedMarket(page), PAGE_TIMEOUT)? {
+            Capture::MarketSync(result) => Ok(result),
+            _ => Err(ComcPageError::unavailable("Invalid COMC search response.")),
+        }
+    }
+
+    pub fn resolve_auction_card(&self, url: &str) -> Result<Option<String>, ComcPageError> {
+        if !valid_auction_url(url) {
+            return Err(ComcPageError::unavailable("Invalid COMC auction listing URL."));
+        }
+        match self.read(url, CaptureKind::AuctionCard, PAGE_TIMEOUT)? {
+            Capture::OwnedCard(result) => Ok(result.url),
+            _ => Err(ComcPageError::unavailable("Invalid COMC auction card response.")),
         }
     }
 
@@ -1361,8 +1506,9 @@ impl PendingPage {
                         CaptureKind::RecentSales => "The COMC card page could not load. Check its URL and COMC sign-in.",
                         CaptureKind::Watch { .. } => "The COMC watch page could not load.",
                         CaptureKind::Catalog => "The COMC catalogue page could not load.",
-                        CaptureKind::MarketSync(..) => "The COMC Recently Added page could not load.",
+                        CaptureKind::MarketSync(..) | CaptureKind::ScopedMarket(_) => "The COMC Recently Added page could not load.",
                         CaptureKind::OwnedCard => "The owned COMC item could not load.",
+                        CaptureKind::AuctionCard => "The COMC auction listing could not load.",
                     };
                     let failure = if let Some(challenge) = request.challenge {
                         challenge.incomplete()
@@ -1406,7 +1552,8 @@ impl PendingPage {
         let capture_event = match request.kind {
             // A committed document can be read before unrelated images finish loading.
             CaptureKind::Inventory { .. } | CaptureKind::RecentSales | CaptureKind::Catalog => PageLoadEvent::Started,
-            CaptureKind::Watch { .. } | CaptureKind::MarketSync(..) | CaptureKind::OwnedCard => PageLoadEvent::Finished,
+            CaptureKind::Watch { .. } | CaptureKind::MarketSync(..) | CaptureKind::ScopedMarket(_)
+                | CaptureKind::OwnedCard | CaptureKind::AuctionCard => PageLoadEvent::Finished,
         };
         let can_read = event == capture_event;
         if !(can_read || event == PageLoadEvent::Started) {
@@ -1420,6 +1567,7 @@ impl PendingPage {
         }
         request.evaluating = can_read;
         let expected_url = url.clone();
+        let requested_url = request.url.clone();
         let kind = request.kind;
         let scan_trace = request.scan_trace.clone();
         let started = request.started;
@@ -1459,7 +1607,7 @@ impl PendingPage {
                         if event != PageLoadEvent::Started {
                             return;
                         }
-                        if matches!(kind, CaptureKind::OwnedCard) && matches!(response.status, 404 | 410) {
+                        if matches!(kind, CaptureKind::OwnedCard | CaptureKind::AuctionCard) && matches!(response.status, 404 | 410) {
                             let _ = send.try_send(PageEvent::Complete(Ok(Capture::OwnedCard(OwnedCard { url: None }))));
                             return;
                         }
@@ -1591,6 +1739,25 @@ impl PendingPage {
                             "readRecentlyAddedSync(document, location, {page}, {})",
                             filter == MarketFilter::BuyNow
                         ));
+                        webview.evaluate_javascript(
+                            &scan_trace.document_script(script.as_deref().unwrap_or("null")),
+                            Some(COMC_SCRIPT_WORLD), None,
+                            None::<&webkit2gtk::gio::Cancellable>, handle_result,
+                        );
+                    }
+                    CaptureKind::ScopedMarket(page) => {
+                        let path = serde_json::to_string(requested_url.path()).unwrap_or_default();
+                        let script = comc_script(&format!(
+                            "readScopedRecentlyAdded(document, location, {path}, {page})"
+                        ));
+                        webview.evaluate_javascript(
+                            &scan_trace.document_script(script.as_deref().unwrap_or("null")),
+                            Some(COMC_SCRIPT_WORLD), None,
+                            None::<&webkit2gtk::gio::Cancellable>, handle_result,
+                        );
+                    }
+                    CaptureKind::AuctionCard => {
+                        let script = comc_script("readAuctionCard(document, location)");
                         webview.evaluate_javascript(
                             &scan_trace.document_script(script.as_deref().unwrap_or("null")),
                             Some(COMC_SCRIPT_WORLD), None,

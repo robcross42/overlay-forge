@@ -18,6 +18,131 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.19.0 - 2026-12-21
+
+### 2026-12-21
+
+#### Added
+
+- 23:45:33 EST - Bring the current administrator navigation and Hockey Cards workspace to browser clients. View saved scan results and profiles and control the existing Ubuntu COMC sync worker through an owner-authorized private local socket. Use the desktop’s saved inventory and sale stores for browser reads (#41, #120).
+
+#### Fixed
+
+- Restore the browser server build by correcting its unavailable `bytes` lockfile version to 1.12.2.
+- Wait for the asynchronously loaded COMC sign-in form and surface failed or timed-out sign-in attempts to browser administrators so they can retry or reset the private COMC browser session.
+
+#### Validation
+
+- Frontend, Ubuntu native debug and browser server debug builds passed; all 14 version metadata fields and Git diff checks passed (PowerShell unavailable). Verified the same-user private socket rejected a non-owner and accepted the current verified owner. In an isolated local browser-server verification instance, owner-authorized inventory, saved profiles, paginated scan results and desktop sync status returned successfully; non-owner and invalid-CSRF requests were forbidden and an invalid remote start was rejected without modifying generation 31. A remote connection request opened the existing COMC sign-in window; provider sign-in confirmation was still pending during observation. The deployed browser service returned healthy on the existing SSH-forwarded port 3000 with the new frontend, preserved owner sessions and shared sales database, and pointed its inventory at the current read-only desktop snapshot. No new live sync or automated test suite ran. The owner confirmed the updated administrator UI is visible in Windows Edge; COMC sign-in requests and a private browser-session reset reached the provider; the provider returned a website error and HTTP 404 after verification.
+
+## 1.18.1 - 2026-12-21
+
+### 2026-12-21
+
+#### Changed
+
+- 21:38:56 EST - Rank manual COMC scan results by rainbow, green, yellow, then unknown comparison and hide red listings before pagination. Share the comparison classification between the scan result repository and UI (#120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed, along with the diff and 14 version metadata checks (PowerShell unavailable). Opened live saved 2025–26 Series 1 scan results after updating the preview and verified the first entries were rainbow comparisons. Reviewed the classification and pre-pagination red exclusion against the saved sales history. Safely checkpointed active generation 31 at 566 of 1,128 checks, restarted, reconnected, and resumed the same run; its checked count continued increasing. No automated tests were run.
+
+## 1.18.0 - 2026-12-21
+
+### 2026-12-21
+
+#### Added
+
+- 21:05:57 EST - Automatically check disconnected COMC sessions and submit saved credentials when entering Hockey Cards, interacting with its buttons, or detecting expired sign-in. Add owned-copy counts, the five latest logged USD sales, complete saved price-history graphs, and colour-coded listing-to-sale comparisons to targeted scan results (#79, #120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed; all 14 version metadata fields and diff checks passed (PowerShell was unavailable). In the running desktop preview, opened Hockey Cards with COMC signed out and verified automatic saved-password submission and confirmed connection without manual input. Reviewed the live saved Series 1 results at standard and maximized window widths, including owned and zero-copy counts, five latest sales, full-history graphs, yellow and red comparisons, and the rainbow indicator for a $9.00 listing against an $18.65 recorded sale. The completed generation 30 remained inactive. No new live scan or automated test suite was run.
+
+## 1.17.2 - 2026-12-21
+
+### 2026-12-21
+
+#### Fixed
+
+- 20:52:10 EST - Exclude cards with verified recent-sale evidence below $1 or above $250 from targeted scan results before pagination, using the existing exact-card price deferral validation (#140).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed. A read-only review of the latest Series 1 rookie scan verified 32 below-minimum and two above-maximum exclusions, leaving 148 of 182 saved listing results (50, 50 and 48 per page). The updated desktop preview preserved completed generation 30 with all 53 sales checks. Diff and 14 version metadata checks passed; PowerShell and automated tests were not run.
+
+## 1.17.1 - 2026-12-21
+
+### 2026-12-21
+
+#### Changed
+
+- 20:42:46 EST - Expose the year-specific product filter in targeted scans and indexed browsing, and accept COMC product search URLs with the `ss` sort token. Require pasted URLs to be applied or cleared before running, and validate catalogue links against the selected product or exact set before queueing sales. Preserve independent Recently Added checkpoints and saved profiles (#120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed. Reviewed the saved year-scoped rookie scan (182 Upper Deck Series 1 and 52 MVP results) and verified the product-family classification on those catalogue URLs. Restarted the desktop preview and confirmed generation 29 stayed finished with all 67 checks completed. Diff and all 14 version metadata checks passed. PowerShell version-check was unavailable. No new live COMC scan or automated tests were run.
+
+## 1.17.0 - 2026-12-20
+
+### 2026-12-20
+
+#### Added
+
+- 00:16:53 EST - Add configurable market sales-activity rules for inactive cards, cards with no recorded sales, and optional minimum sale counts. Preserve exact-card observations, configurable cooldowns, latest sale date and complete or partial recent activity counts. Exclude active price and activity deferrals before committing the sales queue, keeping normal owned, full catalogue and manual reads available (#145, #143).
+
+#### Validation
+
+- Frontend and native debug builds passed. Reviewed the additive migration on an in-memory database copy, and confirmed the updated desktop preview retained all 684 eligible no-sales observations with their original check timestamps and seven-day deadlines. The completed sync remained inactive. No live discovery scan or automated test suite was run.
+
+## 1.16.3 - 2026-12-19
+
+### 2026-12-19
+
+#### Added
+
+- 22:49:27 EST - Allow an administrator to end a paused sales-phase COMC sync, retain saved captures and archive unchecked cards, and start a new scan without loading the entire unfinished queue (#141).
+
+#### Validation
+
+- 22:51:12 EST - Frontend and Ubuntu native debug builds passed. Validated the end-run archive transaction on an in-memory copy, then invoked End sync early in the updated desktop app. Confirmed generation 21 ended with 2,634 exact unchecked references archived, 9,143 listing results retained, 237 completed checks and 8,870 added sale rows preserved, and no active job. No automated tests were run.
+
+## 1.16.2 - 2026-12-19
+
+### 2026-12-19
+
+#### Changed
+
+- 21:47:06 EST - Default market discovery to 25 pages with a selectable per-search limit of 1–100. For non-owned market discoveries, retain recent-sale evidence outside the inclusive $1–$250 range, stop deeper paging when the newest date is verified and defer repeat checks for seven days. Show price-deferral details and counts while retaining owned/full sales checks and active run checkpoints (#140).
+
+#### Validation
+
+- 21:52:45 EST - Frontend and Ubuntu native debug builds passed, as did the Recent Sales reader syntax check. Validated the additive SQL migration and 25 new SQL statements against an in-memory copy of the paused run. Confirmed market-only eligibility, strict inclusive price-range boundaries, cached completion counts, unchanged recheck date, and immutable saved page cap. Updated the desktop preview and confirmed generation 21 remained paused with 100 discovery pages, 237 sales checks completed and 2,634 pending. No live sync or automated test suite was run.
+
+## 1.16.1 - 2026-12-19
+
+### 2026-12-19
+
+#### Changed
+
+- 21:22:40 EST - Default Recently Added and ordinary targeted scans to Buy Now, keeping auction discovery explicit. Preserve fixed-price captures from the paused mixed-format broad run and skip its remaining auction-only matching and sales work (#120).
+
+#### Validation
+
+- 21:24:03 EST - Frontend and Ubuntu debug builds passed. Reviewed the migration against an in-memory copy of the paused run, which retained 9,143 fixed-price results and produced an expected 2,871-card sales queue after owned matching. Updated the running preview and confirmed all 100 captured discovery pages remained saved, the auction matching queue was empty, and the sync stayed paused. Live sales checks were not restarted.
+
+## 1.16.0 - 2026-12-19
+
+### 2026-12-19
+
+#### Added
+
+- 08:04:16 EST - Add 2020s Recently Added discovery, year and indexed-set browsing, named and ad hoc COMC search profiles, attribute/availability/listing-format filters, Match any and Match all, and scoped results with auction bids and exact catalogue links. Preserve separate branch checkpoints and deduplicate the shared sales queue (#120).
+
+#### Validation
+
+- 08:07:59 EST - Verified the supported filters and auction catalogue link against COMC's live browse controls. Frontend and Ubuntu native debug builds passed. Reapplied the schema to an in-memory copy of the existing sales database, verified the original row counts and foreign keys, and prepared the new scoped SQL statements. Restarted the idle desktop preview and confirmed the existing 1,748,486 sale rows and finished sync were preserved. Live scoped scans and automated test suites were not run.
+
 ## 1.15.0 - 2026-12-19
 
 ### 2026-12-19

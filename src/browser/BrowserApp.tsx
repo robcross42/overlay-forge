@@ -1,11 +1,12 @@
 import { AdminHome, type AdminTiles } from "../app/AdminHome";
 import { GitHubRepositories, githubTileStatus, type GitHubStatus, type GitHubTransport } from "../app/GitHubRepositories";
 import { OwnerViewToggle } from "../app/OwnerViewToggle";
-import { refreshComcMarket } from "./comcMarket";
+import { EmbeddedHockeyInventory } from "../app/EmbeddedHockeyInventory";
+import { compactNavigationLabels } from "../app/navigationLabels";
+import { useBrowserComcConnection } from "./useBrowserComcConnection";
 import { useObservedComcCard } from "./comcSales";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ProjectsModule } from "../projects/ProjectsModule";
-import { ComcWorkspace } from "../../modules/hockey-cards/src/ComcWorkspace";
 import { EmbeddedMedia } from "../app/EmbeddedMedia";
 import { BrowserClient, type BrowserSession, type ChatgptStatus } from "./client";
 import { NavigationToggle } from "../app/NavigationToggle";
@@ -14,7 +15,7 @@ import { LocalLlmChat } from "./LocalLlmChat";
 import { BrowserMonitoring, browserChatgptTile } from "./BrowserAdminPages";
 import { ChatgptBrowser } from "./ChatgptBrowser";
 
-const pageLabels = { home: "Home", media: "Media", projects: "Projects", hockey: "Hockey Cards", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" };
+const pageLabels = { home: "Home", media: "Media", projects: "Projects", hockey: "Hockey Cards", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" } as const;
 
 export function BrowserApp() {
   const observedComcCard = useObservedComcCard();
@@ -40,22 +41,14 @@ export function BrowserApp() {
   const projects = useMemo(() => adminView && session?.projectsEnabled
     ? client.projectsTransport(session.csrfToken) : undefined,
     [adminView, client, session?.projectsEnabled, session?.csrfToken]);
-  const hockeyInventory = useMemo(() => adminView && session?.hockeyInventoryEnabled
-    ? client.hockeyInventoryTransport(session.csrfToken) : undefined,
+  const hockey = useMemo(() => adminView && session?.hockeyInventoryEnabled
+    ? client.hockeyDesktopTransport(session.csrfToken) : undefined,
     [adminView, client, session?.hockeyInventoryEnabled, session?.csrfToken]);
-  const hockeyResearch = useMemo(() => adminView && session?.hockeyInventoryEnabled
-    ? client.hockeyResearchTransport(session.csrfToken) : undefined,
-    [adminView, client, session?.hockeyInventoryEnabled, session?.csrfToken]);
+  const comc = useBrowserComcConnection(hockey, page === "hockey");
   const watch = useMemo(() => adminView && session?.hockeyWatchEnabled ? {
     digest: () => client.comcWatchDigest(session.csrfToken),
     acknowledge: (ids: number[]) => client.acknowledgeComcWatch(session.csrfToken, ids),
   } : undefined, [adminView, client, session?.hockeyWatchEnabled, session?.csrfToken]);
-  const hockeyMarket = useMemo(() => adminView && session?.hockeyMarketEnabled
-    ? client.hockeyMarketTransport(session.csrfToken) : undefined,
-  [adminView, client, session?.hockeyMarketEnabled, session?.csrfToken]);
-  const hockeySales = useMemo(() => adminView && session?.hockeySalesEnabled
-    ? client.hockeySalesTransport(session.csrfToken) : undefined,
-  [adminView, client, session?.hockeySalesEnabled, session?.csrfToken]);
   const csrf = chatgptVisible ? session?.csrfToken : undefined;
   const [statusRevision, setStatusRevision] = useState(0);
   const refreshChatgpt = useCallback(() => {
@@ -148,56 +141,56 @@ export function BrowserApp() {
       ? { status: "Available", tone: "connected", detail: "Private project catalog", open: () => setPage("projects") }
       : { status: "Unavailable", tone: "problem", detail: "Private project catalog" },
     github: { ...githubTileStatus(github), open: () => setPage("github") },
-    hockey: hockeyInventory
+    hockey: hockey
       ? { status: "Available", tone: "connected", detail: "Saved COMC catalog data", open: () => setPage("hockey") }
       : { status: "Unavailable", tone: "problem", detail: "Saved COMC catalog data" },
-    comc: { status: hockeyInventory ? "Available" : "Not connected", tone: "attention",
-      detail: hockeyInventory ? "COMC research and hourly watch" : undefined,
-      open: hockeyInventory ? () => setPage("hockey") : undefined },
+    comc: {
+      status: comc.panels.connected ? "Connected" : comc.panels.connecting ? "Connecting…" : "Not connected",
+      tone: comc.panels.connected ? "connected" : "attention",
+      detail: hockey ? comc.statusError || "COMC session on the Ubuntu desktop" : undefined,
+      open: hockey ? () => setPage("hockey") : undefined,
+    },
     "local-llm": { status: localLlmVisible ? "Configured" : "Not connected", tone: "attention",
       detail: localLlmVisible ? "Ubuntu model. Availability is checked when you send a message." : undefined,
       open: localLlmVisible ? () => setPage("localChat") : undefined },
   };
-  return <main className={`hub-shell${session.navigationCollapsed ? " navigation-collapsed" : ""}`}>
-    <aside id="browser-navigation" hidden={session.navigationCollapsed}>
+  const collapsed = !adminView && session.navigationCollapsed;
+  const navigation: (keyof typeof pageLabels)[] = [
+    ...(adminView ? ["home" as const] : []),
+    "media",
+    ...(localLlmVisible ? ["localChat" as const] : []),
+    ...(projects ? ["projects" as const] : []),
+    ...(hockey ? ["hockey" as const] : []),
+    ...(chatgptVisible ? ["chatgpt" as const] : []),
+    ...(adminView ? ["github", "monitoring", "account"] as const : []),
+  ];
+  return <main className={`hub-shell${adminView ? " desktop-shell" : collapsed ? " navigation-collapsed" : ""}`}>
+    <aside id="browser-navigation" className={adminView ? "desktop-rail" : undefined} hidden={collapsed}>
       <nav aria-label="Main navigation">
-        {adminView && <button aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>Home</button>}
-        <button aria-current={page === "media" ? "page" : undefined} onClick={() => setPage("media")}>Media</button>
-        {localLlmVisible && <button aria-current={page === "localChat" ? "page" : undefined}
-          onClick={() => setPage("localChat")}>{pageLabels.localChat}</button>}
-        {projects && <button aria-current={page === "projects" ? "page" : undefined}
-          onClick={() => setPage("projects")}>Projects</button>}
-        {hockeyInventory && <button aria-current={page === "hockey" ? "page" : undefined}
-          onClick={() => setPage("hockey")}>Hockey Cards</button>}
-        {chatgptVisible && <button aria-current={page === "chatgpt" ? "page" : undefined} onClick={() => setPage("chatgpt")}>ChatGPT Chat</button>}
-        {adminView && <button aria-current={page === "github" ? "page" : undefined} onClick={() => setPage("github")}>GitHub</button>}
-        {adminView && <button aria-current={page === "monitoring" ? "page" : undefined} onClick={() => setPage("monitoring")}>Monitoring</button>}
-        {adminView && <button aria-current={page === "account" ? "page" : undefined} onClick={() => setPage("account")}>Account</button>}
+        {navigation.map(item => <button key={item} aria-current={page === item ? "page" : undefined}
+          aria-label={adminView ? pageLabels[item] : undefined} title={adminView ? pageLabels[item] : undefined}
+          onClick={() => setPage(item)}>{adminView ? compactNavigationLabels[pageLabels[item]] : pageLabels[item]}</button>)}
       </nav>
-      {session.administrator && <OwnerViewToggle userView={endUserView} onToggle={switchView} />}
-      <button disabled={busy} onClick={() => void signOut()}>Sign out</button>
+      {adminView ? <div className="desktop-rail-actions">
+        {session.administrator && <OwnerViewToggle compact userView={endUserView} onToggle={switchView} />}
+        <button disabled={busy} aria-label="Sign out" title="Sign out" onClick={() => void signOut()}>OUT</button>
+      </div> : <>
+        {session.administrator && <OwnerViewToggle userView={endUserView} onToggle={switchView} />}
+        <button disabled={busy} onClick={() => void signOut()}>Sign out</button>
+      </>}
     </aside>
-    <NavigationToggle collapsed={session.navigationCollapsed} disabled={busy}
-      controls="browser-navigation" onToggle={() => void toggleNavigation()} />
+    {!adminView && <NavigationToggle collapsed={collapsed} disabled={busy}
+      controls="browser-navigation" onToggle={() => void toggleNavigation()} />}
     <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
-      {watch && <ComcWatchNotice key={`watch:${session.csrfToken}`} transport={watch} linkListings />}
+      {watch && page !== "hockey" && <ComcWatchNotice key={`watch:${session.csrfToken}`} transport={watch} linkListings />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {localLlmVisible && <div hidden={page !== "localChat"}>
         <LocalLlmChat key={session.csrfToken} client={client} csrf={session.csrfToken} />
       </div>}
       {page === "projects" && projects && <ProjectsModule key={`projects:${session.csrfToken}`} client={projects} />}
-      {page === "hockey" && hockeyInventory && <ComcWorkspace
-        key={`hockey:${session.csrfToken}`}
-        inventory={hockeyInventory}
-        market={hockeyMarket}
-        research={hockeyResearch}
-        refreshMarket={hockeyMarket ? refreshComcMarket : undefined}
-        sales={hockeySales}
-        observedCard={observedComcCard}
-        importInventory={session.hockeyInventoryCanImport ? client.hockeyInventoryCapture(session.csrfToken) : undefined}
-        importSales={hockeySales ? client.hockeySalesCapture(session.csrfToken) : undefined}
-      />}
+      {page === "hockey" && hockey && <EmbeddedHockeyInventory key={session.csrfToken} sessionId="browser"
+        transport={hockey} panels={comc.panels} observedCard={observedComcCard} />}
       {page === "home" && <AdminHome tiles={integrations} refresh={refreshChatgpt} />}
       {page === "github" && githubTransport && <GitHubRepositories transport={githubTransport} />}
       {page === "monitoring" && <BrowserMonitoring chatgpt={chatgpt} error={chatgptError} refresh={refreshChatgpt} />}

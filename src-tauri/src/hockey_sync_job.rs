@@ -5,7 +5,9 @@ use crate::{
 };
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    sync::{ComcSync, Phase, SalesScope, SyncProgress},
+    remote_sync::ScanSelection,
+    search::SearchStore,
+    sync::{ComcSync, Phase, SalesScope, ScanOptions, SyncProgress},
     InventoryError,
 };
 use serde::Serialize;
@@ -43,10 +45,11 @@ pub struct SyncStatus {
     message: Option<String>,
 }
 
-enum JobAction {
+pub(crate) enum JobAction {
     Status,
-    Start(SalesScope),
+    Start(SalesScope, Option<ScanSelection>, ScanOptions),
     Stop,
+    End,
 }
 
 #[tauri::command]
@@ -62,11 +65,13 @@ pub async fn hockey_sync_start(
     window: WebviewWindow,
     session_id: String,
     sales_scope: Option<SalesScope>,
+    selection: Option<ScanSelection>,
+    options: Option<ScanOptions>,
 ) -> Result<SyncStatus, String> {
     command(
         window,
         session_id,
-        JobAction::Start(sales_scope.unwrap_or_default()),
+        JobAction::Start(sales_scope.unwrap_or_default(), selection, options.unwrap_or_default()),
     )
     .await
 }
@@ -79,6 +84,14 @@ pub async fn hockey_sync_stop(
     command(window, session_id, JobAction::Stop).await
 }
 
+#[tauri::command]
+pub async fn hockey_sync_end(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<SyncStatus, String> {
+    command(window, session_id, JobAction::End).await
+}
+
 async fn command(
     window: WebviewWindow,
     session: String,
@@ -88,26 +101,37 @@ async fn command(
         return Err("COMC sync is available in the main app only.".into());
     }
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let app_state = app.state::<crate::AppState>();
-        let _profile = ProfileService::require_admin(&app_state, &session)?;
-        let catalog = app
-            .try_state::<CatalogIndex>()
-            .ok_or("The COMC sales database is unavailable.")?;
-        let job = app.state::<HockeySyncJob>();
-        let sync = ComcSync(&catalog);
-        job.initialize(&sync).map_err(message)?;
-        match action {
-            JobAction::Status => {}
-            JobAction::Start(scope) => job
-                .start(&app, &sync, session, Some(scope))
-                .map_err(message)?,
-            JobAction::Stop => job.stop(&sync).map_err(message)?,
-        }
-        job.status(&sync).map_err(message)
-    })
-    .await
-    .map_err(|_| "COMC sync was interrupted.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move || run_command(&app, session, action))
+        .await
+        .map_err(|_| "COMC sync was interrupted.".to_owned())?
+}
+
+pub(crate) fn ensure_idle_for_connection_reset(app: &AppHandle, session: &str) -> Result<(), String> {
+    let status = run_command(app, session.to_owned(), JobAction::Status)?;
+    if status.running || status.stopping {
+        return Err("Stop the COMC sync before resetting its session.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn run_command(app: &AppHandle, session: String, action: JobAction) -> Result<SyncStatus, String> {
+    let app_state = app.state::<crate::AppState>();
+    let _profile = ProfileService::require_admin(&app_state, &session)?;
+    let catalog = app
+        .try_state::<CatalogIndex>()
+        .ok_or("The COMC sales database is unavailable.")?;
+    let job = app.state::<HockeySyncJob>();
+    let sync = ComcSync(&catalog);
+    job.initialize(&sync).map_err(message)?;
+    match action {
+        JobAction::Status => {}
+        JobAction::Start(scope, selection, options) => job
+            .start(app, &sync, session, Some((scope, selection, options)))
+            .map_err(message)?,
+        JobAction::Stop => job.stop(&sync).map_err(message)?,
+        JobAction::End => job.end(&sync).map_err(message)?,
+    }
+    job.status(&sync).map_err(message)
 }
 
 fn message(error: StepFailure) -> String {
@@ -149,10 +173,10 @@ impl HockeySyncJob {
         app: &AppHandle,
         sync: &ComcSync<'_>,
         session: String,
-        scope: Option<SalesScope>,
+        start: Option<(SalesScope, Option<ScanSelection>, ScanOptions)>,
     ) -> Result<(), StepFailure> {
         if !cfg!(target_os = "linux") {
-            return if scope.is_some() {
+            return if start.is_some() {
                 Err("Manual COMC sync is available on Ubuntu desktop.".into())
             } else {
                 Ok(())
@@ -165,8 +189,16 @@ impl HockeySyncJob {
         if runtime.running {
             return Ok(());
         }
-        if let Some(scope) = scope {
-            sync.start_job(scope, now_ms())?;
+        if let Some((scope, selection, options)) = start {
+            let new_run = sync.progress()?.phase == Phase::Finished;
+            if let Some(selection) = selection.filter(|_| new_run) {
+                let store = SearchStore(sync.0);
+                store.initialize()?;
+                let searches = selection.plan(&store)?;
+                sync.start_job_with_searches(scope, searches, options, now_ms())?;
+            } else {
+                sync.start_job(scope, options, now_ms())?;
+            }
         } else {
             if !sync.job_state()?.active {
                 return Ok(());
@@ -195,6 +227,16 @@ impl HockeySyncJob {
         // In-flight work can finish, but only this explicit action or worker cleanup
         // can clear the saved running intent. Retry writes never re-enable it.
         sync.stop_job(None)?;
+        Ok(())
+    }
+
+    fn end(&self, sync: &ComcSync<'_>) -> Result<(), StepFailure> {
+        let mut runtime = self.runtime.lock().map_err(|_| "COMC sync is unavailable.")?;
+        if runtime.running || runtime.stopping {
+            return Err("Stop the current COMC request before ending the sync.".into());
+        }
+        sync.end_sales_run()?;
+        runtime.error = None;
         Ok(())
     }
 

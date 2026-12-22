@@ -1,16 +1,22 @@
 //! Product-owned SQLite storage for completed sales observed on COMC card pages.
-use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use url::Url;
 
-use crate::InventoryError;
+use crate::{
+    activity::{calendar_day, ActivityReason, ActivitySettings, SalesActivity, SalesActivityEvidence},
+    InventoryError,
+};
 
 const HOST: &str = "www.comc.com";
 const MAX_RECENT_ROWS: usize = 20_000;
 const MAX_DISPLAY_ROWS: usize = 2_000;
 const MAX_OVERLAP_ROWS: usize = 512;
+const MIN_MARKET_PRICE_CENTS: i64 = 100;
+const MAX_MARKET_PRICE_CENTS: i64 = 25_000;
+const WEB_CURRENCY_BASIS: &str = "USD declared in card-page priceCurrency metadata; Recent Sales rows display $.";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,36 +110,108 @@ pub struct SaleRow {
     item_uid: Option<String>,
 }
 
+fn valid_sale_date(sold_on: &str) -> bool {
+    calendar_day(sold_on).is_some()
+}
+
+fn valid_sale_price(price_cents: i64) -> bool {
+    (0..=1_000_000_000).contains(&price_cents)
+}
+
 impl SaleRow {
     pub(crate) fn valid(&self) -> bool {
-        let [year, month, day] = self.sold_on.split('-').collect::<Vec<_>>()[..] else {
-            return false;
-        };
-        let widths = [(year, 4), (month, 2), (day, 2)];
-        if widths
-            .iter()
-            .any(|(part, width)| part.len() != *width || !part.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return false;
-        }
-        let (Ok(year), Ok(month), Ok(day)) =
-            (year.parse::<u16>(), month.parse::<u8>(), day.parse::<u8>())
-        else {
-            return false;
-        };
-        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        let days = match month {
-            2 if leap => 29,
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            _ => return false,
-        };
-        (2000..=2100).contains(&year)
-            && (1..=days).contains(&day)
-            && (0..=1_000_000_000).contains(&self.price_cents)
+        valid_sale_date(&self.sold_on)
+            && valid_sale_price(self.price_cents)
             && self.currency == "USD"
             && self.item_uid.as_deref().is_none_or(is_id)
+    }
+}
+
+/// Extremes for the most recent complete sale date, where the provider does not publish times.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LatestSale {
+    pub sold_on: String,
+    pub min_price_cents: i64,
+    pub max_price_cents: i64,
+}
+
+impl LatestSale {
+    pub fn valid(&self) -> bool {
+        valid_sale_date(&self.sold_on)
+            && valid_sale_price(self.min_price_cents)
+            && valid_sale_price(self.max_price_cents)
+            && self.min_price_cents <= self.max_price_cents
+    }
+
+    pub fn deferral_reason(&self) -> Option<PriceDeferralReason> {
+        if !self.valid() { return None; }
+        if self.max_price_cents < MIN_MARKET_PRICE_CENTS {
+            Some(PriceDeferralReason::BelowMinimum)
+        } else if self.min_price_cents > MAX_MARKET_PRICE_CENTS {
+            Some(PriceDeferralReason::AboveMaximum)
+        } else {
+            None
+        }
+    }
+
+    pub fn deferral_price(&self) -> Option<i64> {
+        match self.deferral_reason()? {
+            PriceDeferralReason::BelowMinimum => Some(self.max_price_cents),
+            PriceDeferralReason::AboveMaximum => Some(self.min_price_cents),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PriceDeferralReason {
+    BelowMinimum,
+    AboveMaximum,
+}
+
+impl PriceDeferralReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BelowMinimum => "belowMinimum",
+            Self::AboveMaximum => "aboveMaximum",
+        }
+    }
+
+    pub fn from_saved(value: &str) -> Option<Self> {
+        match value {
+            "belowMinimum" => Some(Self::BelowMinimum),
+            "aboveMaximum" => Some(Self::AboveMaximum),
+            _ => None,
+        }
+    }
+
+    pub fn from_price(price_cents: i64) -> Option<Self> {
+        if !valid_sale_price(price_cents) { return None; }
+        if price_cents < MIN_MARKET_PRICE_CENTS {
+            Some(Self::BelowMinimum)
+        } else if price_cents > MAX_MARKET_PRICE_CENTS {
+            Some(Self::AboveMaximum)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriceDeferralEvidence {
+    pub sold_on: String,
+    pub price_cents: i64,
+    pub checked_at: String,
+    pub recheck_at: String,
+    pub reason: PriceDeferralReason,
+}
+
+impl PriceDeferralEvidence {
+    pub fn valid(&self) -> bool {
+        valid_sale_date(&self.sold_on)
+            && PriceDeferralReason::from_price(self.price_cents) == Some(self.reason)
     }
 }
 
@@ -142,6 +220,12 @@ impl SaleRow {
 pub struct SalesReadCheckpoint {
     previous_head: Option<String>,
     saved_rows: Vec<SaleRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_below_cents: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_above_cents: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_activity: Option<ActivitySettings>,
 }
 
 impl SalesReadCheckpoint {
@@ -151,6 +235,17 @@ impl SalesReadCheckpoint {
 
     pub fn overlap_row_count(&self) -> usize {
         self.saved_rows.len()
+    }
+
+    pub fn with_market_price_range(mut self, enabled: bool) -> Self {
+        self.stop_below_cents = enabled.then_some(MIN_MARKET_PRICE_CENTS);
+        self.stop_above_cents = enabled.then_some(MAX_MARKET_PRICE_CENTS);
+        self
+    }
+
+    pub fn with_market_activity(mut self, settings: Option<ActivitySettings>) -> Self {
+        self.market_activity = settings;
+        self
     }
 }
 
@@ -175,6 +270,13 @@ pub struct SalesPage {
     pub sales: Vec<SaleRow>,
     pub saved_cards: i64,
     pub saved_sales: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSalePrice {
+    pub sold_on: String,
+    pub price_cents: i64,
 }
 
 #[derive(Serialize)]
@@ -255,13 +357,7 @@ impl SalesHistory {
                     .find(|saved| saved.catalog_id == card.catalog_id)
                     .and_then(|saved| saved.source_url.clone());
             }
-            let mut statement = db.prepare(
-                "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
-                 WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
-            )?;
-            sales = statement
-                .query_map(params![card.catalog_id, MAX_DISPLAY_ROWS], read_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            sales = Self::saved_rows(&db, &card.catalog_id, MAX_DISPLAY_ROWS as i64)?;
         }
         Ok(SalesPage {
             cards,
@@ -270,6 +366,51 @@ impl SalesHistory {
             saved_cards,
             saved_sales,
         })
+    }
+
+    fn saved_rows_statement(db: &Connection) -> Result<rusqlite::CachedStatement<'_>, InventoryError> {
+        Ok(db.prepare_cached(
+            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+             WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
+        )?)
+    }
+
+    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64) -> Result<Vec<SaleRow>, InventoryError> {
+        let mut statement = Self::saved_rows_statement(db)?;
+        let rows = statement.query_map(params![catalog_id, limit], read_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every saved USD sale, newest date first, for the catalogue card.
+    pub(crate) fn saved_prices(db: &Connection, catalog_id: &str) -> Result<Vec<SavedSalePrice>, InventoryError> {
+        if !has_sales_history(db)? {
+            return Ok(Vec::new());
+        }
+        Ok(Self::saved_rows(db, catalog_id, -1)?
+            .into_iter()
+            .filter(SaleRow::valid)
+            .map(|row| SavedSalePrice { sold_on: row.sold_on, price_cents: row.price_cents })
+            .collect())
+    }
+
+    /// Read only the first valid saved USD sale for each card when ranking search results.
+    pub(crate) fn latest_saved_prices<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>)
+        -> Result<BTreeMap<String, i64>, InventoryError> {
+        let mut prices = BTreeMap::new();
+        if !has_sales_history(db)? {
+            return Ok(prices);
+        }
+        let mut statement = Self::saved_rows_statement(db)?;
+        for id in ids {
+            for row in statement.query_map(params![id, -1_i64], read_row)? {
+                let sale = row?;
+                if sale.valid() {
+                    prices.insert(id.to_owned(), sale.price_cents);
+                    break;
+                }
+            }
+        }
+        Ok(prices)
     }
 
     /// Supply recent complete date groups only when this card has a verified
@@ -283,6 +424,9 @@ impl SalesHistory {
         let mut checkpoint = SalesReadCheckpoint {
             previous_head,
             saved_rows: Vec::new(),
+            stop_below_cents: None,
+            stop_above_cents: None,
+            market_activity: None,
         };
         // Older history pools conditions under the same catalogue ID. Keep
         // condition-specific URLs on the full-read path.
@@ -328,6 +472,225 @@ impl SalesHistory {
             checkpoint.previous_head = None;
         }
         Ok(checkpoint)
+    }
+
+    /// Seed a market-only deferral from the newest exact-source browser capture.
+    /// Its complete observed row set must have survived legacy deduplication,
+    /// and a second sale date must close the newest date group.
+    pub(crate) fn recent_price_deferral(
+        tx: &Transaction<'_>,
+        source: &str,
+        id: &str,
+    ) -> Result<Option<PriceDeferralEvidence>, InventoryError> {
+        let Ok(card) = CardReference::from_market_url(source) else { return Ok(None) };
+        if card.catalog_id != id || card.condition().is_some() || !has_sales_history(tx)? {
+            return Ok(None);
+        }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let capture = tx.query_row(
+            "SELECT capture_sha256, captured_at, strftime('%Y-%m-%dT%H:%M:%fZ', captured_at, '+7 days')
+             FROM comc_sales_captures WHERE source_file = ?1 AND source_url = ?2 AND currency_basis = ?3
+                AND julianday(captured_at) > julianday('now', '-7 days')
+                AND julianday(captured_at) <= julianday('now')
+             ORDER BY julianday(captured_at) DESC, capture_sha256 DESC LIMIT 1",
+            params![web_sale_evidence(source), source, WEB_CURRENCY_BASIS],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+        ).optional()?;
+        let Some((hash, checked_at, recheck_at)) = capture else { return Ok(None) };
+        let mut statement = tx.prepare(
+            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+             WHERE capture_sha256 = ?1 AND catalog_id = ?2 LIMIT ?3"
+        )?;
+        let mut rows = statement.query_map(params![hash, id, MAX_RECENT_ROWS + 1], read_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() || rows.len() > MAX_RECENT_ROWS || !rows.iter().all(SaleRow::valid)
+            || fingerprint(id, &mut rows) != hash
+        {
+            return Ok(None);
+        }
+        let newest = rows.last().expect("nonempty capture checked");
+        if rows.first().is_none_or(|row| row.sold_on == newest.sold_on) {
+            // A single date may have continued on an unread page.
+            return Ok(None);
+        }
+        let mut latest = LatestSale {
+            sold_on: newest.sold_on.clone(),
+            min_price_cents: newest.price_cents,
+            max_price_cents: newest.price_cents,
+        };
+        for row in rows.iter().rev().take_while(|row| row.sold_on == latest.sold_on) {
+            latest.min_price_cents = latest.min_price_cents.min(row.price_cents);
+            latest.max_price_cents = latest.max_price_cents.max(row.price_cents);
+        }
+        let (Some(reason), Some(price_cents)) = (latest.deferral_reason(), latest.deferral_price()) else {
+            return Ok(None);
+        };
+        let evidence = PriceDeferralEvidence { sold_on: latest.sold_on, price_cents, checked_at, recheck_at, reason };
+        if Self::price_deferral_superseded(tx, source, id, &evidence)? {
+            return Ok(None);
+        }
+        Ok(Some(evidence))
+    }
+
+    /// A newer observed sale date or a contradictory same-day price invalidates
+    /// a saved deferral, even when the later capture was partially deduplicated.
+    pub(crate) fn price_deferral_superseded(
+        tx: &Transaction<'_>,
+        source: &str,
+        id: &str,
+        evidence: &PriceDeferralEvidence,
+    ) -> Result<bool, InventoryError> {
+        let Ok(card) = CardReference::from_market_url(source) else { return Ok(true) };
+        if card.catalog_id != id || !evidence.valid() {
+            return Ok(true);
+        }
+        if !has_sales_history(tx)? {
+            return Ok(false);
+        }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
+                WHERE o.catalog_id = ?1 AND c.source_file = ?2 AND c.currency_basis = ?3
+                  AND o.currency = 'USD' AND julianday(c.captured_at) > julianday(?4)
+                  AND (o.sold_on > ?5 OR (o.sold_on = ?5 AND (
+                    (?6 AND o.price_cents >= ?7) OR (NOT ?6 AND o.price_cents <= ?8)
+                  )))
+             )",
+            params![id, web_sale_evidence(source), WEB_CURRENCY_BASIS, evidence.checked_at,
+                evidence.sold_on, evidence.reason == PriceDeferralReason::BelowMinimum,
+                MIN_MARKET_PRICE_CENTS, MAX_MARKET_PRICE_CENTS],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn initialize_activity_storage(db: &Connection) -> Result<(), InventoryError> {
+        if !has_activity_storage(db)? {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS comc_sync_sales_activity (
+                    source_url TEXT PRIMARY KEY,
+                    catalog_id TEXT NOT NULL,
+                    checked_at TEXT NOT NULL,
+                    evidence TEXT NOT NULL,
+                    deferral_reason TEXT CHECK(deferral_reason IN ('inactive','noRecordedSales','lowVolume')),
+                    recheck_at TEXT,
+                    CHECK((deferral_reason IS NULL) = (recheck_at IS NULL))
+                 );",
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_recorded_sales(tx: &Transaction<'_>, id: &str) -> Result<bool, InventoryError> {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'comc_sales_observations')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM comc_sales_observations WHERE catalog_id = ?1)",
+            [id], |row| row.get(0),
+        )?)
+    }
+
+    /// Any newer exact-source web capture can supersede stored turnover, even
+    /// when the importer deduplicated its sale rows against existing history.
+    pub(crate) fn activity_superseded(
+        tx: &Transaction<'_>, source: &str, id: &str, checked_at: &str,
+    ) -> Result<bool, InventoryError> {
+        let Ok(card) = CardReference::from_market_url(source) else { return Ok(true) };
+        if card.catalog_id != id { return Ok(true); }
+        if !has_sales_history(tx)? { return Ok(false); }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM comc_sales_captures
+             WHERE source_file = ?1 AND currency_basis = ?2
+               AND julianday(captured_at) > julianday(?3))",
+            params![web_sale_evidence(source), WEB_CURRENCY_BASIS, checked_at],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn stored_activity(
+        tx: &Transaction<'_>, source: &str, id: &str,
+    ) -> Result<Option<SalesActivityEvidence>, InventoryError> {
+        let Ok(card) = CardReference::from_market_url(source) else { return Ok(None) };
+        if card.catalog_id != id || !has_activity_storage(tx)? { return Ok(None); }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let record = tx.query_row(
+            "SELECT evidence, checked_at, deferral_reason, recheck_at FROM comc_sync_sales_activity
+             WHERE source_url = ?1 AND catalog_id = ?2
+               AND julianday(checked_at) <= julianday('now')
+               AND (deferral_reason IS NULL OR julianday(recheck_at) > julianday(checked_at))",
+            params![source, id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
+        ).optional()?;
+        let Some((data, checked_at, reason, recheck_at)) = record else { return Ok(None) };
+        let Ok(evidence) = serde_json::from_str::<SalesActivity>(&data) else { return Ok(None) };
+        if !evidence.valid() { return Ok(None); }
+        let deferral_reason = if let Some(reason) = reason {
+            let Some(reason) = ActivityReason::from_saved(&reason) else { return Ok(None) };
+            if !reason.supported_by(&evidence) || recheck_at.is_none() { return Ok(None); }
+            Some(reason)
+        } else {
+            if recheck_at.is_some() { return Ok(None); }
+            None
+        };
+        Ok(Some(SalesActivityEvidence { evidence, checked_at, deferral_reason, recheck_at }))
+    }
+
+    pub(crate) fn save_activity_in_transaction(
+        tx: &Transaction<'_>, source: &str, id: &str, activity: &SalesActivity,
+        reason: Option<ActivityReason>, cooldown_days: Option<u16>,
+    ) -> Result<(), InventoryError> {
+        let checked_at: String = tx.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |row| row.get(0),
+        )?;
+        Self::save_activity_at_in_transaction(tx, source, id, activity, reason, cooldown_days, &checked_at)
+    }
+
+    /// Also used for legacy verified no-sales observations using their original
+    /// check time, so migration cannot renew an expired cooldown.
+    pub(crate) fn save_activity_at_in_transaction(
+        tx: &Transaction<'_>, source: &str, id: &str, activity: &SalesActivity,
+        reason: Option<ActivityReason>, cooldown_days: Option<u16>, checked_at: &str,
+    ) -> Result<(), InventoryError> {
+        let invalid = InventoryError::Invalid("Invalid COMC sales activity evidence.");
+        let card = CardReference::from_market_url(source)?;
+        if card.catalog_id != id || !activity.valid() { return Err(invalid); }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let modifier = match (reason, cooldown_days) {
+            (Some(reason), Some(days)) if (1..=365).contains(&days) && reason.supported_by(activity) =>
+                Some(format!("+{days} days")),
+            (None, None) => None,
+            _ => return Err(invalid),
+        };
+        let (checked_at, recheck_at): (Option<String>, Option<String>) = tx.query_row(
+            "SELECT CASE WHEN julianday(?1) <= julianday('now') THEN strftime('%Y-%m-%dT%H:%M:%fZ',?1) END,
+               CASE WHEN ?2 IS NOT NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ',?1,?2) END",
+            params![checked_at, modifier], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let checked_at = checked_at.ok_or(invalid)?;
+        if reason.is_some() != recheck_at.is_some() { return Err(invalid); }
+        Self::initialize_activity_storage(tx)?;
+        if !activity.verified_latest() && Self::stored_activity(tx, source, id)?
+            .is_some_and(|existing| existing.evidence.verified_latest()) {
+            // An unreadable or unsorted result must not erase verified evidence.
+            return Ok(());
+        }
+        let data = serde_json::to_string(activity).map_err(|_| InventoryError::Unavailable)?;
+        tx.execute(
+            "INSERT INTO comc_sync_sales_activity(source_url, catalog_id, checked_at, evidence, deferral_reason, recheck_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(source_url) DO UPDATE SET
+               catalog_id = excluded.catalog_id, checked_at = excluded.checked_at,
+               evidence = excluded.evidence, deferral_reason = excluded.deferral_reason,
+               recheck_at = excluded.recheck_at
+             WHERE julianday(excluded.checked_at) >= julianday(comc_sync_sales_activity.checked_at)",
+            params![source, id, checked_at, data, reason.map(ActivityReason::as_str), recheck_at],
+        )?;
+        Ok(())
     }
 
     /// Legacy history pools rows by catalog ID. Reuse a browser capture only
@@ -377,6 +740,66 @@ impl SalesHistory {
     /// COMC can repeat the same sales across visits and omits transaction IDs in this table.
     pub fn save(&self, observation: SalesObservation) -> Result<SalesImport, InventoryError> {
         self.save_with_evidence(observation, false)
+    }
+
+    /// A manual or catalogue-index read can invalidate a prior market deferral
+    /// even if all of its observed sales were already saved.
+    pub fn save_verified_read(
+        &self,
+        observation: SalesObservation,
+        latest_sale: Option<LatestSale>,
+        sales_activity: Option<SalesActivity>,
+    ) -> Result<SalesImport, InventoryError> {
+        let card = CardReference::from_market_url(&observation.source_url)?;
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let empty = observation.sales.is_empty();
+        let no_sales = sales_activity.as_ref().is_some_and(|activity| activity.no_recorded_sales);
+        if latest_sale.as_ref().is_some_and(|sale| !sale.valid()) || empty && latest_sale.is_some()
+            || sales_activity.as_ref().is_some_and(|activity| !activity.valid())
+            || no_sales && !empty
+        {
+            return Err(InventoryError::Invalid("Invalid latest COMC sale evidence."));
+        }
+        let mut db = self.connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let imported = if empty {
+            SalesImport { added: 0 }
+        } else {
+            Self::save_in_transaction(&tx, observation, &card.catalog_id)?
+        };
+        Self::clear_conflicting_price_deferral(
+            &tx, source, &card.catalog_id, latest_sale.as_ref(), no_sales,
+        )?;
+        if let Some(activity) = sales_activity.as_ref() {
+            Self::save_activity_in_transaction(&tx, source, &card.catalog_id, activity, None, None)?;
+        }
+        tx.commit()?;
+        Ok(imported)
+    }
+
+    pub(crate) fn clear_conflicting_price_deferral(
+        tx: &Transaction<'_>,
+        source: &str,
+        id: &str,
+        latest_sale: Option<&LatestSale>,
+        no_sales: bool,
+    ) -> Result<(), InventoryError> {
+        if !no_sales && latest_sale.is_none() {
+            return Ok(());
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'comc_sync_price_deferral')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
+        let reason = latest_sale.and_then(LatestSale::deferral_reason).map(PriceDeferralReason::as_str);
+        tx.execute(
+            "DELETE FROM comc_sync_price_deferral WHERE source_url = ?1 AND catalog_id = ?2
+             AND (?3 IS NULL OR reason <> ?3)",
+            params![source, id, reason],
+        )?;
+        Ok(())
     }
 
     pub fn save_user_transcription(
@@ -447,7 +870,7 @@ impl PreparedSalesCapture {
         let currency_basis = if transcribed {
             "USD card prices transcribed from the user’s COMC Recent Sales table."
         } else {
-            "USD declared in card-page priceCurrency metadata; Recent Sales rows display $."
+            WEB_CURRENCY_BASIS
         };
         if observation.sales.is_empty()
             || observation.sales.len() > MAX_RECENT_ROWS
@@ -530,6 +953,22 @@ impl PreparedSalesCapture {
 
 fn web_sale_evidence(source: &str) -> String {
     format!("COMC Recent Sales displayed on {source}")
+}
+
+fn has_activity_storage(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'comc_sync_sales_activity')",
+        [], |row| row.get(0),
+    )
+}
+
+fn has_sales_history(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT count(*) = 2 FROM sqlite_schema
+         WHERE type = 'table' AND name IN ('comc_sales_captures', 'comc_sales_observations')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn has_catalog_cards(db: &Connection) -> rusqlite::Result<bool> {

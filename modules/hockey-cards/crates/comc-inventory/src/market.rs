@@ -10,6 +10,50 @@ use std::{
 
 use crate::{sales::CardReference, InventoryError};
 
+/// A live auction result may need a paced catalogue lookup.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuctionListing {
+    pub catalog_id: String,
+    pub listing_url: String,
+    pub title: String,
+    pub bid_cents: Option<i64>,
+    pub captured_at: String,
+}
+
+pub fn valid_auction_url(input: &str) -> bool {
+    if input.len() > 2048 {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(input) else { return false };
+    if url.origin().ascii_serialization() != "https://www.comc.com"
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        return false;
+    }
+    let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    matches!(parts.as_slice(), ["Promotions", "eBay_Auction", seller, "eBay_Auction", id]
+        if !seller.is_empty() && !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl AuctionListing {
+    pub(crate) fn validate(&self) -> Result<(), InventoryError> {
+        if !valid_auction_url(&self.listing_url)
+            || self.catalog_id.is_empty() || self.catalog_id.len() > 32
+            || !self.catalog_id.bytes().all(|b| b.is_ascii_digit())
+            || self.title.trim().is_empty() || self.title.len() > 450
+            || self.title.chars().any(char::is_control)
+            || self.bid_cents.is_some_and(|price| !(0..=1_000_000_000).contains(&price))
+            || self.captured_at.is_empty() || self.captured_at.len() > 35
+            || !self.captured_at.bytes().all(|b| b.is_ascii_digit() || b"-T:+.Z".contains(&b))
+        {
+            return Err(InventoryError::Invalid("Invalid COMC auction listing."));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketCard {

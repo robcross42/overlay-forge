@@ -1,5 +1,7 @@
 import { ComcSync } from "./ComcSync";
-import { invoke } from "@tauri-apps/api/core";
+import { HockeyBrowse } from "./HockeyBrowse";
+import type { SearchCriteria } from "./comcSearch";
+import { nativeHockeyTransport, type HockeyTransport } from "./hockeyTransport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComcInventory, type InventoryRefresh, type InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
 import { ComcMarket, type MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
@@ -8,68 +10,108 @@ import { ComcCatalogIndex, type CatalogIndexTransport } from "../../modules/hock
 import type { ComcWorkspacePanels } from "./NativeComcWatch";
 import "./hockey-workspace.css";
 
-type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean };
+type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean; sync?: boolean };
 
 const sections = [
   { id: "inventory", label: "Inventory" },
   { id: "history", label: "My COMC History" },
   { id: "sales", label: "Sales Index" },
+  { id: "browse", label: "Browse" },
   { id: "scan", label: "Scan" },
   { id: "settings", label: "Settings" },
 ] as const;
 
 type HockeySection = typeof sections[number]["id"];
 
-export function EmbeddedHockeyInventory({ sessionId, panels }: {
+export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserTransport, observedCard }: {
   sessionId: string;
   panels: ComcWorkspacePanels;
+  transport?: HockeyTransport;
+  observedCard?: { url: string };
 }) {
+  const transport = useMemo(() => browserTransport ?? nativeHockeyTransport(sessionId), [browserTransport, sessionId]);
   const [section, setSection] = useState<HockeySection>("inventory");
-  const [requestedCard, setRequestedCard] = useState<{ url: string }>();
+  const [requestedCard, setRequestedCard] = useState(observedCard);
+  const previousObservation = useRef(observedCard);
+  const [requestedCriteria, setRequestedCriteria] = useState<SearchCriteria>();
+  const [requestedResults, setRequestedResults] = useState<{ criteria: SearchCriteria }>();
   const pane = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
   const [available, setAvailable] = useState<HockeyAvailability>();
+  const [availabilityError, setAvailabilityError] = useState("");
   useEffect(() => {
     let active = true;
-    void invoke<HockeyAvailability>("hockey_saved_availability", { sessionId })
-      .then(result => { if (active) setAvailable(result); }, () => undefined);
+    setAvailable(undefined);
+    setAvailabilityError("");
+    void transport.command<HockeyAvailability>("hockey_saved_availability")
+      .then(result => { if (active) setAvailable(result); }, cause => {
+        if (active) setAvailabilityError(typeof cause === "string" ? cause
+          : cause instanceof Error ? cause.message : "Hockey Cards data is unavailable.");
+      });
     return () => { active = false; };
-  }, [sessionId]);
+  }, [transport]);
   const load = useCallback<InventoryTransport>(
-    query => invoke("hockey_inventory_query", { sessionId, query }),
-    [sessionId],
+    query => transport.command("hockey_inventory_query", { query }),
+    [transport],
   );
   const market = useCallback<MarketTransport>(
-    (sort, hideAt, hideAuctions, minAsking) => invoke("hockey_saved_market", {
-      sessionId, query: { sort, hideAt, hideAuctions, minAsking },
+    (sort, hideAt, hideAuctions, minAsking) => transport.command("hockey_saved_market", {
+      query: { sort, hideAt, hideAuctions, minAsking },
     }),
-    [sessionId],
+    [transport],
   );
   const sales = useCallback<SalesTransport>(
-    card => invoke("hockey_saved_sales", { sessionId, query: { card } }),
-    [sessionId],
+    card => transport.command("hockey_saved_sales", { query: { card } }),
+    [transport],
   );
   const refresh = useCallback<InventoryRefresh>(
-    () => invoke("hockey_inventory_refresh", { sessionId }),
-    [sessionId],
+    () => transport.command("hockey_inventory_refresh"),
+    [transport],
   );
   const readRecentSales = useCallback<RecentSalesTransport>(
-    sourceUrl => invoke("hockey_read_recent_sales", { sessionId, sourceUrl }),
-    [sessionId],
+    sourceUrl => transport.command("hockey_read_recent_sales", { sourceUrl }),
+    [transport],
   );
   const catalogIndex = useMemo<CatalogIndexTransport>(() => ({
-    progress: () => invoke("hockey_catalog_index_progress", { sessionId }),
-    step: skipCardIds => invoke("hockey_catalog_index_step", { sessionId, skipCardIds }),
-  }), [sessionId]);
+    progress: () => transport.command("hockey_catalog_index_progress"),
+    step: skipCardIds => transport.command("hockey_catalog_index_step", { skipCardIds }),
+  }), [transport]);
+  useEffect(() => {
+    if (observedCard && observedCard !== previousObservation.current && available?.sales) {
+      previousObservation.current = observedCard;
+      setRequestedCard(observedCard);
+      setSection("sales");
+    }
+  }, [observedCard, available?.sales]);
   useEffect(() => {
     pane.current?.scrollTo(0, 0);
   }, [section, requestedCard]);
 
-  return <div className="hockey-workspace">
+  function viewSales(url: string) {
+    setRequestedCard({ url });
+    setSection("sales");
+  }
+
+  function scanCriteria(criteria: SearchCriteria) {
+    setRequestedCriteria({ ...criteria });
+    setSection("scan");
+  }
+
+  function viewResults(criteria: SearchCriteria) {
+    setRequestedResults({ criteria: { ...criteria } });
+    setSection("browse");
+  }
+
+  return <div className="hockey-workspace" onClickCapture={event => {
+    // Explicit session controls own their actions, including reset and forget.
+    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings")) {
+      panels.ensureConnected();
+    }
+  }}>
     <nav className="hockey-section-nav" aria-label="Hockey Cards sections">
       <p className="hockey-connection" data-connected={panels.connected} role="status">
         <span className="status-dot" aria-hidden="true" />
-        {panels.connected ? "Connected" : "Disconnected"}
+        {panels.connected ? "Connected" : panels.connecting ? "Connecting…" : "Disconnected"}
       </p>
       {sections.map(({ id, label }) => <button key={id} type="button"
         aria-current={section === id ? "page" : undefined}
@@ -77,7 +119,9 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
         onClick={() => setSection(id)}>{label}</button>)}
     </nav>
     <div className="hockey-pane comc-inventory" ref={pane}>
+      {availabilityError && <p role="alert">{availabilityError}</p>}
       {panels.verification}
+      {section !== "settings" && panels.connectionNotice}
       <div id="hockey-inventory" hidden={section !== "inventory"}>
         <ComcInventory key={revision} load={load} refresh={available?.inventoryRefresh ? refresh : undefined} />
       </div>
@@ -94,14 +138,19 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
           <summary>Saved listings and filters</summary>
           <ComcMarket key={revision} market={market} onViewSales={available.sales ? url => setRequestedCard({ url }) : undefined} />
         </details>}
-        {available?.sales && <details className="hockey-research-tools">
+        {available?.sales && !browserTransport && <details className="hockey-research-tools">
           <summary>Catalogue index tools</summary>
           <ComcCatalogIndex transport={catalogIndex} />
         </details>}
         {available && !available.sales && !available.market && <p>Saved sales and listings are unavailable.</p>}
       </section>
+      <section id="hockey-browse" hidden={section !== "browse"} aria-label="Browse">
+        {available?.sales && <HockeyBrowse key={sessionId} transport={transport} visible={section === "browse"} revision={revision}
+          requestedResults={requestedResults} onScan={scanCriteria} onViewSales={viewSales} />}
+        {available && !available.sales && <p>The saved catalogue is unavailable.</p>}
+      </section>
       <section id="hockey-scan" hidden={section !== "scan"} aria-label="Scan">
-        {available?.inventoryRefresh && available.sales ? <ComcSync sessionId={sessionId}
+        {(available?.sync ?? available?.inventoryRefresh) && available?.sales ? <ComcSync key={sessionId} transport={transport} revision={revision} requestedCriteria={requestedCriteria} onViewResults={viewResults}
           onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />
           : available && <p>COMC sync is unavailable.</p>}
         <div className="hockey-hourly">

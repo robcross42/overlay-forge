@@ -129,8 +129,9 @@ pub(crate) fn run_step(
         hockey_inventory::InventoryRefresh, profiles::ProfileService, windows::ScanStepTrace,
     };
     use hockey_comc_inventory::{
+        activity::ActivityReason,
         market::MarketStore,
-        sales::{SalesHistory, SalesObservation},
+        sales::{PriceDeferralReason, SalesHistory, SalesObservation},
         sync::SalesCheck,
     };
     use std::{thread, time::Instant};
@@ -144,6 +145,11 @@ pub(crate) fn run_step(
     let state = app.state::<crate::AppState>();
     let authorize = || ProfileService::require_admin(&state, session);
     drop(authorize()?);
+    // The SQLite checkpoint has already been advanced for a cached deferral.
+    // No provider request or pacing delay is needed.
+    if matches!(&work, SyncStep::DeferredSales { .. }) {
+        return Ok(StepOutcome::Committed);
+    }
     let prepared = Instant::now();
     let previous_backoff = sync.rate_limit()?;
     if let Some(delay) = ScanStepTrace::take_rate_limit_ms() {
@@ -156,9 +162,11 @@ pub(crate) fn run_step(
     let finished = matches!(&work, SyncStep::Finished);
     let phase = match &work {
         SyncStep::Inventory => "inventory",
-        SyncStep::Market { .. } => "recently_added",
+        SyncStep::Market { .. } | SyncStep::Search { .. } => "recently_added",
         SyncStep::MatchOwned(_) => "match_owned",
+        SyncStep::MatchAuction { .. } => "match_auction",
         SyncStep::Sales { .. } => "recent_sales",
+        SyncStep::DeferredSales { .. } => "deferred_sales",
         SyncStep::Finished => "finished",
     };
     let step_started = Instant::now();
@@ -216,6 +224,34 @@ pub(crate) fn run_step(
                     }
                     sync.save_market_page(number, page.market, page.next)?;
                 }
+                SyncStep::Search { branch_id, page: number, path, broad } => {
+                    trace.log(format_args!("listing_page branch={branch_id} page={number}"));
+                    let page = browser
+                        .read_scoped_market(&path, number)
+                        .map_err(|error| StepFailure::page(error, Some(format!("COMC search {path}, page {number}"))))?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!(
+                        "storage_started page={number} rows={} auctions={} next={}",
+                        page.market.as_ref().map_or(0, |market| market.card_count()),
+                        page.auctions.len(), page.next
+                    ));
+                    if broad && number == 1 {
+                        if let (Some(market), Some(capture)) =
+                            (app.try_state::<MarketStore>(), page.market.as_ref())
+                        {
+                            market.save_recently_added(capture.clone())?;
+                        }
+                    }
+                    sync.save_search_page(branch_id, number, page.market, page.next, page.auctions)?;
+                }
+                SyncStep::MatchAuction { id, url } => {
+                    let source = browser.resolve_auction_card(&url).map_err(|error| {
+                        StepFailure::page(error, Some(format!("COMC auction catalogue ID {id}")))
+                    })?;
+                    let _profile = authorize()?;
+                    trace.log(format_args!("storage_started auction_card_matched={}", source.is_some()));
+                    sync.save_auction_match(&id, source.as_deref())?;
+                }
                 SyncStep::MatchOwned(item) => {
                     let source = browser.resolve_owned_card(&item).map_err(|error| {
                         StepFailure::page(error, Some(format!("Owned item {item}")))
@@ -224,9 +260,11 @@ pub(crate) fn run_step(
                     trace.log(format_args!("storage_started matched={}", source.is_some()));
                     sync.save_match(&item, source.as_deref())?;
                 }
-                SyncStep::Sales { id, url, head } => {
+                SyncStep::Sales { id, url, head, price_deferral_eligible, activity } => {
                     trace.log(format_args!("sales_checkpoint_started"));
-                    let checkpoint = sales.sync_checkpoint(&url, head)?;
+                    let checkpoint = sales.sync_checkpoint(&url, head)?
+                        .with_market_price_range(price_deferral_eligible)
+                        .with_market_activity(activity);
                     trace.log(format_args!(
                         "sales_checkpoint_ready previous_page={} saved_overlap_rows={}",
                         checkpoint.has_previous_page(),
@@ -242,7 +280,18 @@ pub(crate) fn run_step(
                         && !data.unchanged
                         && !data.incremental
                         && !data.limited;
-                    let decision = if data.unchanged {
+                    let decision = if let Some(reason) = data.price_deferral_reason.as_ref() {
+                        match reason {
+                            PriceDeferralReason::BelowMinimum => "below_one_dollar",
+                            PriceDeferralReason::AboveMaximum => "above_250_dollars",
+                        }
+                    } else if let Some(reason) = data.activity_deferral_reason.as_ref() {
+                        match reason {
+                            ActivityReason::Inactive => "inactive_sales",
+                            ActivityReason::NoRecordedSales => "no_recorded_sales",
+                            ActivityReason::LowVolume => "low_sales_volume",
+                        }
+                    } else if data.unchanged {
                         "first_page_unchanged"
                     } else if data.incremental {
                         "verified_overlap"
@@ -275,10 +324,14 @@ pub(crate) fn run_step(
                             no_sales,
                             observation,
                             limited: data.limited,
+                            latest_sale: data.latest_sale,
+                            price_deferral_reason: data.price_deferral_reason,
+                            sales_activity: data.sales_activity,
+                            activity_deferral_reason: data.activity_deferral_reason,
                         },
                     )?;
                 }
-                SyncStep::Finished => {}
+                SyncStep::Finished | SyncStep::DeferredSales { .. } => {}
             }
             trace.log(format_args!("storage_committed"));
             let pace = crate::comc_pacing::after_step(step_started.elapsed());

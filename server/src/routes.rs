@@ -38,6 +38,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/chatgpt/chat", post(crate::browser_chatgpt::chat))
         .route("/api/chatgpt/stop", post(crate::browser_chatgpt::stop))
         .route("/api/hockey/inventory", post(hockey_inventory_query))
+        .route("/api/hockey/desktop", post(crate::hockey_desktop::command))
         .route(
             "/api/hockey/inventory/import",
             post(crate::hockey_inventory::import_inventory)
