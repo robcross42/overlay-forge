@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.4 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 03:22:11 EST - Record COMC transaction Grade & Notes, retain graded and noted-condition observations, and restrict acquisition results, raw price history, sales activity and price decisions to verified unmarked raw sales. Preserve legacy observations as unverified and distinguish raw-only deferral evidence (#150).
+
+#### Validation
+
+- Frontend, browser server debug and native Ubuntu debug builds passed; all 14 version fields and Git diff checks passed. Inspected archived COMC Recent Sales evidence showing graded and condition notes on base-card pages. A targeted parser review preserved all four transactions and calculated price/activity from the two unmarked raw rows. Reviewed additive migration, deduplication, legacy evidence rejection, raw-only History and scan ranking against a temporary database. The live migration retained all 1,796,664 existing observation rows. Deployed while the prior sync was idle, confirmed COMC sign-in and started the owner-authorized 18-search Young Guns rescan (generation 37). No automated test suite ran.
+
 ## 1.20.3 - 2026-12-22
 
 ### 2026-12-22

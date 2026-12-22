@@ -153,7 +153,7 @@ export class BrowserClient {
   }
 
   hockeySalesTransport(csrf: string): SalesTransport {
-    return (card) => this.post("/api/hockey/sales", csrf, { card });
+    return (card, allConditions) => this.post("/api/hockey/sales", csrf, { card, allConditions });
   }
 
   hockeyInventoryCapture(csrf: string): InventoryCaptureTransport {

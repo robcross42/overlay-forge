@@ -37,7 +37,7 @@ export function readAllRecentSales(
   limited?: boolean;
   latestSale?: { soldOn: string; minPriceCents: number; maxPriceCents: number };
   priceDeferralReason?: "belowMinimum" | "aboveMaximum";
-  salesActivity: {
+  salesActivity?: {
     asOf: string;
     latestSaleOn: string | null;
     noRecordedSales: boolean;

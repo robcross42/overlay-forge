@@ -8,6 +8,7 @@ export type SaleRow = {
   priceCents: number;
   currency: string;
   itemUid: string | null;
+  gradeNotes?: string | null;
 };
 type CardReference = { catalogId: string; sourceUrl: string | null };
 export type SalesPage = {
@@ -17,7 +18,7 @@ export type SalesPage = {
   savedCards: number;
   savedSales: number;
 };
-export type SalesTransport = (card: string | null) => Promise<SalesPage>;
+export type SalesTransport = (card: string | null, allConditions?: boolean) => Promise<SalesPage>;
 export type RecentSalesTransport = (
   sourceUrl: string,
 ) => Promise<{ read: number; pages: number; added: number }>;
@@ -44,6 +45,7 @@ export function ComcSalesHistory({
   const [summaryError, setSummaryError] = useState("");
   const [salesError, setSalesError] = useState("");
   const [cardInput, setCardInput] = useState("");
+  const [allConditions, setAllConditions] = useState(false);
   const [reading, setReading] = useState(false);
   const [readStatus, setReadStatus] = useState("");
   const [readError, setReadError] = useState("");
@@ -78,7 +80,7 @@ export function ComcSalesHistory({
 
     async function loadSelection() {
       try {
-        const result = await sales(selection.card);
+        const result = await sales(selection.card, allConditions);
         if (!active) return;
         setHistory(result);
         updateSummary(result);
@@ -95,11 +97,12 @@ export function ComcSalesHistory({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [selection, sales, visible]);
+  }, [selection, sales, visible, allConditions]);
 
   useEffect(() => {
     if (!requestedCard) return;
     setCardInput(requestedCard.url);
+    setAllConditions(false);
     setSelection({ card: requestedCard.url });
   }, [requestedCard]);
 
@@ -216,11 +219,15 @@ export function ComcSalesHistory({
           </select>
         </label>
       )}
+      {history?.selected && <label className="hockey-checkbox">
+        <input type="checkbox" checked={allConditions} onChange={event => setAllConditions(event.target.checked)} />
+        Include graded, marked-condition and unverified sales
+      </label>}
       {salesError && <p role="alert">{salesError}</p>}
       {!history && !salesError && <p role="status">Loading saved sales…</p>}
       {history?.selected && (
         <p>
-          Catalog ID {history.selected.catalogId} · Catalog sales
+          Catalog ID {history.selected.catalogId} · {allConditions ? "All saved sales" : "Verified unmarked raw sales"}
           {history.selected.sourceUrl && (
             <>
               {" "}
@@ -242,7 +249,7 @@ export function ComcSalesHistory({
       {history && history.sales.length === 0 && (history.selected || history.savedCards === 0) && (
         <p role="status">
           {history.selected
-            ? `No saved sales for catalog ID ${history.selected.catalogId}.`
+            ? `No ${allConditions ? "saved" : "verified unmarked raw"} sales for catalog ID ${history.selected.catalogId}.`
             : "No COMC sales have been saved yet."}
         </p>
       )}
@@ -259,6 +266,7 @@ export function ComcSalesHistory({
                 <tr>
                   <th scope="col">Sale date</th>
                   <th scope="col">Sale price</th>
+                  {allConditions && <th scope="col">Grade &amp; Notes</th>}
                   <th scope="col">Item UID</th>
                 </tr>
               </thead>
@@ -273,6 +281,7 @@ export function ComcSalesHistory({
                         currencyDisplay: "code",
                       }).format(sale.priceCents / 100)}
                     </td>
+                    {allConditions && <td>{sale.gradeNotes == null ? "Condition unverified" : sale.gradeNotes || "Unmarked"}</td>}
                     <td>{sale.itemUid ?? "Unknown"}</td>
                   </tr>
                 ))}

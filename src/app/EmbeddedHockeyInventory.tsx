@@ -61,7 +61,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
     [transport],
   );
   const sales = useCallback<SalesTransport>(
-    card => transport.command("hockey_saved_sales", { query: { card } }),
+    (card, allConditions) => transport.command("hockey_saved_sales", { query: { card, allConditions } }),
     [transport],
   );
   const refresh = useCallback<InventoryRefresh>(

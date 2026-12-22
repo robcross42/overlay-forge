@@ -3,7 +3,7 @@ use crate::{
     activity::{calendar_day, SalesActivityEvidence},
     catalog_index::CatalogIndex,
     market::{ListingFormat, MarketCard},
-    sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
+    sales::{has_column, CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
     InventoryError,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -358,6 +358,7 @@ impl SearchStore<'_> {
         if table_exists(&db, "comc_search_profiles")?
             && table_exists(&db, "comc_search_collections")?
             && table_exists(&db, "comc_search_collection_profiles")?
+            && SalesHistory::condition_storage_ready(&db)?
         {
             return Ok(());
         }
@@ -380,6 +381,7 @@ impl SearchStore<'_> {
              CREATE INDEX IF NOT EXISTS comc_search_collection_profile
                 ON comc_search_collection_profiles(profile_id);",
         )?;
+        SalesHistory::initialize_condition_storage(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -650,7 +652,8 @@ impl SearchStore<'_> {
                      WHERE search_key = ?1 ORDER BY observed_at, source_url",
                     &key,
                 )? {
-                    if auction || record.card.listing_format.as_deref() != Some("auction")
+                    if (auction || record.card.listing_format.as_deref() != Some("auction"))
+                        && standard_raw_listing(&record.card.source_url)
                     {
                         merge_result(&mut cards, record.card);
                     }
@@ -664,7 +667,9 @@ impl SearchStore<'_> {
                      ORDER BY observed_at, listing_url",
                     &key,
                 )? {
-                    merge_result(&mut cards, card);
+                    if standard_raw_listing(&card.source_url) {
+                        merge_result(&mut cards, card);
+                    }
                 }
             }
         }
@@ -1012,6 +1017,10 @@ fn prefer_listing(incoming: &BrowseCard, existing: &BrowseCard) -> bool {
     }
 }
 
+fn standard_raw_listing(source_url: &str) -> bool {
+    CardReference::from_market_url(source_url).is_ok_and(|card| card.condition().is_none())
+}
+
 fn merge_result(cards: &mut BTreeMap<(String, String), BrowseCard>, mut incoming: BrowseCard) {
     let key = (
         incoming.catalog_id.clone(),
@@ -1036,13 +1045,14 @@ fn merge_result(cards: &mut BTreeMap<(String, String), BrowseCard>, mut incoming
 }
 
 fn enrich_price_deferrals(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), InventoryError> {
-    if rows.is_empty() || !table_exists(db, "comc_sync_price_deferral")? {
+    if rows.is_empty() || !table_exists(db, "comc_sync_price_deferral")?
+        || !has_column(db, "comc_sync_price_deferral", "raw_only")? {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
     let mut statement = tx.prepare(
         "SELECT sold_on, price_cents, checked_at, recheck_at, reason FROM comc_sync_price_deferral
-         WHERE source_url = ?1 AND catalog_id = ?2
+         WHERE source_url = ?1 AND catalog_id = ?2 AND raw_only = 1
            AND julianday(recheck_at) > julianday(checked_at)",
     )?;
     // Use the source URL primary key. Preserve verified evidence when the

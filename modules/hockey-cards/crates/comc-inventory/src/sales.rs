@@ -108,6 +108,8 @@ pub struct SaleRow {
     price_cents: i64,
     currency: String,
     item_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grade_notes: Option<String>,
 }
 
 fn valid_sale_date(sold_on: &str) -> bool {
@@ -124,6 +126,11 @@ impl SaleRow {
             && valid_sale_price(self.price_cents)
             && self.currency == "USD"
             && self.item_uid.as_deref().is_none_or(is_id)
+            && self.grade_notes.as_ref().is_none_or(|notes| notes.len() <= 512 && !notes.chars().any(char::is_control))
+    }
+
+    fn standard_raw(&self) -> bool {
+        self.grade_notes.as_deref() == Some("")
     }
 }
 
@@ -257,9 +264,11 @@ pub struct SalesObservation {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SalesQuery {
     pub card: Option<String>,
+    #[serde(default)]
+    pub all_conditions: bool,
 }
 
 #[derive(Serialize)]
@@ -357,7 +366,7 @@ impl SalesHistory {
                     .find(|saved| saved.catalog_id == card.catalog_id)
                     .and_then(|saved| saved.source_url.clone());
             }
-            sales = Self::saved_rows(&db, &card.catalog_id, MAX_DISPLAY_ROWS as i64)?;
+            sales = Self::saved_rows(&db, &card.catalog_id, MAX_DISPLAY_ROWS as i64, !input.all_conditions)?;
         }
         Ok(SalesPage {
             cards,
@@ -368,39 +377,53 @@ impl SalesHistory {
         })
     }
 
-    fn saved_rows_statement(db: &Connection) -> Result<rusqlite::CachedStatement<'_>, InventoryError> {
-        Ok(db.prepare_cached(
-            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
-             WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
-        )?)
+    fn saved_rows_statement(db: &Connection, raw_only: bool) -> Result<rusqlite::CachedStatement<'_>, InventoryError> {
+        let has_notes = has_column(db, "comc_sales_observations", "grade_notes")?;
+        let sql = match (raw_only, has_notes) {
+            (true, true) => "SELECT o.sold_on, o.price_cents, o.currency, o.item_uid, o.grade_notes
+                FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
+                WHERE o.catalog_id = ?1 AND o.grade_notes = '' AND
+                    (c.source_file = 'COMC Recent Sales displayed on ' || c.source_url OR
+                     c.source_file = 'User-provided COMC Recent Sales transcription from ' || c.source_url)
+                ORDER BY o.sold_on DESC, o.capture_sha256, o.row_number LIMIT ?2",
+            (true, false) => "SELECT sold_on, price_cents, currency, item_uid, NULL
+                FROM comc_sales_observations WHERE catalog_id = ?1 AND 0 LIMIT ?2",
+            (false, true) => "SELECT sold_on, price_cents, currency, item_uid, grade_notes
+                FROM comc_sales_observations WHERE catalog_id = ?1
+                ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
+            (false, false) => "SELECT sold_on, price_cents, currency, item_uid, NULL
+                FROM comc_sales_observations WHERE catalog_id = ?1
+                ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
+        };
+        Ok(db.prepare_cached(sql)?)
     }
 
-    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64) -> Result<Vec<SaleRow>, InventoryError> {
-        let mut statement = Self::saved_rows_statement(db)?;
+    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64, raw_only: bool) -> Result<Vec<SaleRow>, InventoryError> {
+        let mut statement = Self::saved_rows_statement(db, raw_only)?;
         let rows = statement.query_map(params![catalog_id, limit], read_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Every saved USD sale, newest date first, for the catalogue card.
+    /// Every verified unmarked raw USD sale, newest date first, for the catalogue card.
     pub(crate) fn saved_prices(db: &Connection, catalog_id: &str) -> Result<Vec<SavedSalePrice>, InventoryError> {
         if !has_sales_history(db)? {
             return Ok(Vec::new());
         }
-        Ok(Self::saved_rows(db, catalog_id, -1)?
+        Ok(Self::saved_rows(db, catalog_id, -1, true)?
             .into_iter()
             .filter(SaleRow::valid)
             .map(|row| SavedSalePrice { sold_on: row.sold_on, price_cents: row.price_cents })
             .collect())
     }
 
-    /// Read only the first valid saved USD sale for each card when ranking search results.
+    /// Read only the first verified unmarked raw USD sale for each card when ranking results.
     pub(crate) fn latest_saved_prices<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>)
         -> Result<BTreeMap<String, SavedSalePrice>, InventoryError> {
         let mut prices = BTreeMap::new();
         if !has_sales_history(db)? {
             return Ok(prices);
         }
-        let mut statement = Self::saved_rows_statement(db)?;
+        let mut statement = Self::saved_rows_statement(db, true)?;
         for id in ids {
             for row in statement.query_map(params![id, -1_i64], read_row)? {
                 let sale = row?;
@@ -447,10 +470,14 @@ impl SalesHistory {
                 return Ok(checkpoint);
             }
         }
+        if !has_column(&db, "comc_sales_observations", "grade_notes")? {
+            checkpoint.previous_head = None;
+            return Ok(checkpoint);
+        }
         let mut statement = db.prepare(
-            "SELECT sold_on, price_cents, currency, item_uid
+            "SELECT sold_on, price_cents, currency, item_uid, grade_notes
              FROM comc_sales_observations JOIN comc_sales_captures USING(capture_sha256)
-             WHERE catalog_id = ?1 AND source_file = ?2
+             WHERE catalog_id = ?1 AND source_file = ?2 AND grade_notes IS NOT NULL
              ORDER BY sold_on DESC LIMIT ?3",
         )?;
         let mut rows = statement
@@ -483,7 +510,8 @@ impl SalesHistory {
         id: &str,
     ) -> Result<Option<PriceDeferralEvidence>, InventoryError> {
         let Ok(card) = CardReference::from_market_url(source) else { return Ok(None) };
-        if card.catalog_id != id || card.condition().is_some() || !has_sales_history(tx)? {
+        if card.catalog_id != id || card.condition().is_some() || !has_sales_history(tx)?
+            || !has_column(tx, "comc_sales_observations", "grade_notes")? {
             return Ok(None);
         }
         let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
@@ -498,17 +526,18 @@ impl SalesHistory {
         ).optional()?;
         let Some((hash, checked_at, recheck_at)) = capture else { return Ok(None) };
         let mut statement = tx.prepare(
-            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+            "SELECT sold_on, price_cents, currency, item_uid, grade_notes FROM comc_sales_observations
              WHERE capture_sha256 = ?1 AND catalog_id = ?2 LIMIT ?3"
         )?;
         let mut rows = statement.query_map(params![hash, id, MAX_RECENT_ROWS + 1], read_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if rows.is_empty() || rows.len() > MAX_RECENT_ROWS || !rows.iter().all(SaleRow::valid)
-            || fingerprint(id, &mut rows) != hash
+        if rows.is_empty() || rows.len() > MAX_RECENT_ROWS || !rows.iter().all(|row| row.valid() && row.grade_notes.is_some())
+            || fingerprint(id, source, &mut rows) != hash
         {
             return Ok(None);
         }
-        let newest = rows.last().expect("nonempty capture checked");
+        rows.retain(SaleRow::standard_raw);
+        let Some(newest) = rows.last() else { return Ok(None); };
         if rows.first().is_none_or(|row| row.sold_on == newest.sold_on) {
             // A single date may have continued on an unread page.
             return Ok(None);
@@ -544,7 +573,7 @@ impl SalesHistory {
         if card.catalog_id != id || !evidence.valid() {
             return Ok(true);
         }
-        if !has_sales_history(tx)? {
+        if !has_sales_history(tx)? || !has_column(tx, "comc_sales_observations", "grade_notes")? {
             return Ok(false);
         }
         let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
@@ -552,7 +581,7 @@ impl SalesHistory {
             "SELECT EXISTS(
                 SELECT 1 FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
                 WHERE o.catalog_id = ?1 AND c.source_file = ?2 AND c.currency_basis = ?3
-                  AND o.currency = 'USD' AND julianday(c.captured_at) > julianday(?4)
+                  AND o.currency = 'USD' AND o.grade_notes = '' AND julianday(c.captured_at) > julianday(?4)
                   AND (o.sold_on > ?5 OR (o.sold_on = ?5 AND (
                     (?6 AND o.price_cents >= ?7) OR (NOT ?6 AND o.price_cents <= ?8)
                   )))
@@ -562,6 +591,27 @@ impl SalesHistory {
                 MIN_MARKET_PRICE_CENTS, MAX_MARKET_PRICE_CENTS],
             |row| row.get(0),
         )?)
+    }
+
+    pub(crate) fn condition_storage_ready(db: &Connection) -> Result<bool, InventoryError> {
+        Ok((!has_sales_history(db)? || has_column(db, "comc_sales_observations", "grade_notes")?)
+            && (!table_exists(db, "comc_sync_price_deferral")? || has_column(db, "comc_sync_price_deferral", "raw_only")?)
+            && (!has_activity_storage(db)? || has_column(db, "comc_sync_sales_activity", "raw_only")?))
+    }
+
+    /// Older imports omitted the Grade & Notes column. NULL keeps that provenance
+    /// unknown rather than interpreting a missing value as an unmarked raw sale.
+    pub(crate) fn initialize_condition_storage(db: &Connection) -> Result<(), InventoryError> {
+        if has_sales_history(db)? && !has_column(db, "comc_sales_observations", "grade_notes")? {
+            db.execute_batch("ALTER TABLE comc_sales_observations ADD COLUMN grade_notes TEXT;")?;
+        }
+        if table_exists(db, "comc_sync_price_deferral")? && !has_column(db, "comc_sync_price_deferral", "raw_only")? {
+            db.execute_batch("ALTER TABLE comc_sync_price_deferral ADD COLUMN raw_only INTEGER NOT NULL DEFAULT 0 CHECK(raw_only IN (0, 1));")?;
+        }
+        if has_activity_storage(db)? && !has_column(db, "comc_sync_sales_activity", "raw_only")? {
+            db.execute_batch("ALTER TABLE comc_sync_sales_activity ADD COLUMN raw_only INTEGER NOT NULL DEFAULT 0 CHECK(raw_only IN (0, 1));")?;
+        }
+        Ok(())
     }
 
     pub(crate) fn initialize_activity_storage(db: &Connection) -> Result<(), InventoryError> {
@@ -574,6 +624,7 @@ impl SalesHistory {
                     evidence TEXT NOT NULL,
                     deferral_reason TEXT CHECK(deferral_reason IN ('inactive','noRecordedSales','lowVolume')),
                     recheck_at TEXT,
+                    raw_only INTEGER NOT NULL DEFAULT 0 CHECK(raw_only IN (0, 1)),
                     CHECK((deferral_reason IS NULL) = (recheck_at IS NULL))
                  );",
             )?;
@@ -616,11 +667,11 @@ impl SalesHistory {
         tx: &Transaction<'_>, source: &str, id: &str,
     ) -> Result<Option<SalesActivityEvidence>, InventoryError> {
         let Ok(card) = CardReference::from_market_url(source) else { return Ok(None) };
-        if card.catalog_id != id || !has_activity_storage(tx)? { return Ok(None); }
+        if card.catalog_id != id || !has_activity_storage(tx)? || !has_column(tx, "comc_sync_sales_activity", "raw_only")? { return Ok(None); }
         let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
         let record = tx.query_row(
             "SELECT evidence, checked_at, deferral_reason, recheck_at FROM comc_sync_sales_activity
-             WHERE source_url = ?1 AND catalog_id = ?2
+             WHERE source_url = ?1 AND catalog_id = ?2 AND raw_only = 1
                AND julianday(checked_at) <= julianday('now')
                AND (deferral_reason IS NULL OR julianday(recheck_at) > julianday(checked_at))",
             params![source, id],
@@ -675,6 +726,7 @@ impl SalesHistory {
         let checked_at = checked_at.ok_or(invalid)?;
         if reason.is_some() != recheck_at.is_some() { return Err(invalid); }
         Self::initialize_activity_storage(tx)?;
+        Self::initialize_condition_storage(tx)?;
         if !activity.verified_latest() && Self::stored_activity(tx, source, id)?
             .is_some_and(|existing| existing.evidence.verified_latest()) {
             // An unreadable or unsorted result must not erase verified evidence.
@@ -682,8 +734,8 @@ impl SalesHistory {
         }
         let data = serde_json::to_string(activity).map_err(|_| InventoryError::Unavailable)?;
         tx.execute(
-            "INSERT INTO comc_sync_sales_activity(source_url, catalog_id, checked_at, evidence, deferral_reason, recheck_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(source_url) DO UPDATE SET
+            "INSERT INTO comc_sync_sales_activity(source_url, catalog_id, checked_at, evidence, deferral_reason, recheck_at, raw_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1) ON CONFLICT(source_url) DO UPDATE SET
                catalog_id = excluded.catalog_id, checked_at = excluded.checked_at,
                evidence = excluded.evidence, deferral_reason = excluded.deferral_reason,
                recheck_at = excluded.recheck_at
@@ -712,10 +764,11 @@ impl SalesHistory {
         let selected = captures.query_map([evidence], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut rows = db.prepare(
-            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+        let grade_column = if has_column(&db, "comc_sales_observations", "grade_notes")? { "grade_notes" } else { "NULL" };
+        let mut rows = db.prepare(&format!(
+            "SELECT sold_on, price_cents, currency, item_uid, {grade_column} FROM comc_sales_observations
              WHERE capture_sha256 = ?1 AND catalog_id = ?2 ORDER BY sold_on DESC LIMIT ?3",
-        )?;
+        ))?;
         for capture in selected {
             let (hash, observed_at) = capture?;
             let mut sales = rows
@@ -723,7 +776,11 @@ impl SalesHistory {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // The capture fingerprint covers multiplicity, including rows
             // discarded by the old cross-condition deduplication.
-            if !sales.is_empty() && fingerprint(&card.catalog_id, &mut sales.clone()) == hash {
+            if !sales.is_empty() && fingerprint(&card.catalog_id, source, &mut sales.clone()) == hash {
+                if card.condition().is_none() {
+                    sales.retain(SaleRow::standard_raw);
+                    if sales.is_empty() { continue; }
+                }
                 sales.truncate(20);
                 return Ok(Some(crate::research::Observation {
                     observed_at,
@@ -756,7 +813,7 @@ impl SalesHistory {
         let no_sales = sales_activity.as_ref().is_some_and(|activity| activity.no_recorded_sales);
         if latest_sale.as_ref().is_some_and(|sale| !sale.valid()) || empty && latest_sale.is_some()
             || sales_activity.as_ref().is_some_and(|activity| !activity.valid())
-            || no_sales && !empty
+            || no_sales && observation.sales.iter().any(SaleRow::standard_raw)
         {
             return Err(InventoryError::Invalid("Invalid latest COMC sale evidence."));
         }
@@ -840,6 +897,7 @@ impl SalesHistory {
 struct PreparedSalesCapture {
     catalog_id: String,
     base: String,
+    source: String,
     evidence: String,
     currency_basis: &'static str,
     capture: String,
@@ -881,10 +939,11 @@ impl PreparedSalesCapture {
             ));
         }
         let mut sales = observation.sales;
-        let capture = fingerprint(&card.catalog_id, &mut sales);
+        let capture = fingerprint(&card.catalog_id, source, &mut sales);
         Ok(Self {
             catalog_id: card.catalog_id,
             base,
+            source: source.to_owned(),
             evidence,
             currency_basis,
             capture,
@@ -893,6 +952,7 @@ impl PreparedSalesCapture {
     }
 
     fn save(self, tx: &Transaction<'_>) -> Result<SalesImport, InventoryError> {
+        SalesHistory::initialize_condition_storage(tx)?;
         if !has_catalog_cards(tx)? {
             tx.execute_batch(
                 "CREATE TABLE comc_sales_cards (
@@ -923,12 +983,13 @@ impl PreparedSalesCapture {
         let mut known = BTreeMap::<SaleRow, usize>::new();
         {
             let mut statement = tx.prepare(
-                "SELECT sold_on, price_cents, currency, item_uid, count(*)
-                 FROM comc_sales_observations WHERE catalog_id = ?1
-                 GROUP BY sold_on, price_cents, currency, item_uid",
+                "SELECT o.sold_on, o.price_cents, o.currency, o.item_uid, o.grade_notes, count(*)
+                 FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
+                 WHERE o.catalog_id = ?1 AND (o.grade_notes IS NULL OR c.source_file IN (?2, ?3))
+                 GROUP BY o.sold_on, o.price_cents, o.currency, o.item_uid, o.grade_notes",
             )?;
             for row in
-                statement.query_map([&self.catalog_id], |row| Ok((read_row(row)?, row.get(4)?)))?
+                statement.query_map(params![self.catalog_id, web_sale_evidence(&self.source), format!("User-provided COMC Recent Sales transcription from {}", self.source)], |row| Ok((read_row(row)?, row.get(5)?)))?
             {
                 let (sale, count) = row?;
                 known.insert(sale, count);
@@ -941,9 +1002,9 @@ impl PreparedSalesCapture {
             *count += 1;
             if *count > known.get(&sale).copied().unwrap_or(0) {
                 added += tx.execute(
-                    "INSERT INTO comc_sales_observations(capture_sha256, row_number, catalog_id, item_uid, sold_on, price_cents, currency)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![self.capture, index + 1, self.catalog_id, sale.item_uid, sale.sold_on, sale.price_cents, sale.currency],
+                    "INSERT INTO comc_sales_observations(capture_sha256, row_number, catalog_id, item_uid, sold_on, price_cents, currency, grade_notes)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![self.capture, index + 1, self.catalog_id, sale.item_uid, sale.sold_on, sale.price_cents, sale.currency, sale.grade_notes],
                 )?;
             }
         }
@@ -953,6 +1014,14 @@ impl PreparedSalesCapture {
 
 fn web_sale_evidence(source: &str) -> String {
     format!("COMC Recent Sales displayed on {source}")
+}
+
+pub(crate) fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", params![table, column], |row| row.get(0))
+}
+
+fn table_exists(db: &Connection, table: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)", [table], |row| row.get(0))
 }
 
 fn has_activity_storage(db: &Connection) -> rusqlite::Result<bool> {
@@ -985,13 +1054,21 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SaleRow> {
         price_cents: row.get(1)?,
         currency: row.get(2)?,
         item_uid: row.get(3)?,
+        grade_notes: row.get(4)?,
     })
 }
 
-fn fingerprint(catalog_id: &str, rows: &mut [SaleRow]) -> String {
+fn fingerprint(catalog_id: &str, source: &str, rows: &mut [SaleRow]) -> String {
     rows.sort();
     let mut digest = Sha256::new();
-    digest.update(b"comc-recent-sales-v1\n");
+    let verified_notes = rows.iter().any(|row| row.grade_notes.is_some());
+    if verified_notes {
+        digest.update(b"comc-recent-sales-v2\n");
+        digest.update(source.as_bytes());
+        digest.update(b"\n");
+    } else {
+        digest.update(b"comc-recent-sales-v1\n");
+    }
     digest.update(catalog_id.as_bytes());
     for row in rows {
         digest.update(format!(
@@ -1001,6 +1078,14 @@ fn fingerprint(catalog_id: &str, rows: &mut [SaleRow]) -> String {
             row.currency,
             row.item_uid.as_deref().unwrap_or("")
         ));
+        if verified_notes {
+            if let Some(notes) = &row.grade_notes {
+                digest.update(format!(":{}:", notes.len()));
+                digest.update(notes.as_bytes());
+            } else {
+                digest.update(b":unknown");
+            }
+        }
     }
     format!("{:x}", digest.finalize())
 }

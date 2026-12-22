@@ -34,6 +34,7 @@ function parseRecentSalesPage(html) {
   const [header, ...rows] = [...table.rows];
   if (
     visibleText(header?.cells[0] ?? table) !== "Date" ||
+    visibleText(header?.cells[2] ?? table) !== "Grade & Notes" ||
     visibleText(header?.cells[3] ?? table) !== "Sale Price"
   ) {
     throw new Error("COMC changed the Recent Sales table layout.");
@@ -54,7 +55,7 @@ function parseRecentSalesPage(html) {
       visibleText(row.cells[3] ?? row),
     );
     const month = date ? months.indexOf(date[1]) + 1 : 0;
-    if (!date || !money || !month)
+    if (!date || !money || !month || !row.cells[2])
       throw new Error("A Recent Sales row has an unsupported date or price.");
     return {
       soldOn: [
@@ -65,6 +66,7 @@ function parseRecentSalesPage(html) {
       priceCents: Number(money[1].replace(/,/g, "")) * 100 + Number(money[2]),
       currency: "USD",
       itemUid: null,
+      gradeNotes: visibleText(row.cells[2]),
     };
   });
   return { sales, pager };
@@ -133,8 +135,8 @@ function pageTurn(pager, sourceUrl, argument) {
 
 function saleCounts(sales) {
   const counts = new Map();
-  for (const { priceCents, currency, itemUid } of sales) {
-    const key = JSON.stringify([priceCents, currency, itemUid]);
+  for (const { priceCents, currency, itemUid, gradeNotes } of sales) {
+    const key = JSON.stringify([priceCents, currency, itemUid, gradeNotes]);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
@@ -173,8 +175,8 @@ function trackVerifiedOverlap(savedRows) {
   };
 }
 
-function latestCompleteSale(sales, hasMore) {
-  if (!sales.length || (hasMore && sales[0].soldOn === sales.at(-1).soldOn)) return undefined;
+function latestCompleteSale(sales, hasMore, oldestObservedDate) {
+  if (!sales.length || (hasMore && sales[0].soldOn === oldestObservedDate)) return undefined;
   const soldOn = sales[0].soldOn;
   let minPriceCents = sales[0].priceCents;
   let maxPriceCents = minPriceCents;
@@ -224,7 +226,7 @@ function verifiedNoSalesLayout(html) {
     !html.querySelector('[id*="gvItemsSold" i], [id*="RecentSales" i]');
 }
 
-function salesActivity(sales, hasMore, ordered, asOf, settings, noRecordedSales = false) {
+function salesActivity(sales, hasMore, ordered, asOf, settings, noRecordedSales = false, oldestObservedDate = sales.at(-1)?.soldOn) {
   const windows = [...new Set([7, 30, ...(settings?.minimumSales > 0 ? [settings.minimumLookbackDays] : [])])]
     .sort((a, b) => a - b);
   const today = calendarDay(asOf);
@@ -233,6 +235,7 @@ function salesActivity(sales, hasMore, ordered, asOf, settings, noRecordedSales 
     return day === undefined ? undefined : today - day;
   }).filter(age => Number.isFinite(age) && age >= 0);
   const verified = ordered && ages.length === sales.length;
+  const oldestAge = today - calendarDay(oldestObservedDate);
   return {
     asOf,
     latestSaleOn: verified && sales.length ? sales[0].soldOn : null,
@@ -241,7 +244,7 @@ function salesActivity(sales, hasMore, ordered, asOf, settings, noRecordedSales 
       days,
       count: ages.filter(age => age <= days).length,
       complete: noRecordedSales || (verified && sales.length > 0 &&
-        (!hasMore || ages.at(-1) > days)),
+        (!hasMore || oldestAge > days)),
     })),
   };
 }
@@ -282,12 +285,15 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
   }
 
   const asOf = activityDate();
-  const settings = checkpoint?.marketActivity;
+  // A standard catalogue URL and an empty transaction Grade & Notes cell are
+  // both required for raw-card comparisons. Retain every observed sale row.
+  const rawScope = new URL(sourceUrl).pathname.split("/").filter(Boolean).length === 7;
+  const settings = rawScope ? checkpoint?.marketActivity : undefined;
   let currentPage = parseRecentSalesPage(initial);
   if (!currentPage) {
     const noRecordedSales = verifiedNoSalesLayout(initial);
     const activity = salesActivity([], !noRecordedSales, true, asOf, settings, noRecordedSales);
-    return { sales: [], pages: 0, limited: !noRecordedSales, salesActivity: activity,
+    return { sales: [], pages: 0, limited: !noRecordedSales, salesActivity: rawScope ? activity : undefined,
       activityDeferralReason: activityDeferral(activity, settings) };
   }
   if (currentPage.pager && selectedSalesPage(currentPage.pager) !== 1) {
@@ -319,14 +325,16 @@ async function readAllRecentSales(initial, sourceUrl, checkpoint = null, maxPage
     const argument = currentPage.pager && nextSalesPageArgument(currentPage.pager, page);
     // An older row (or the end of the table) closes the newest full sale day.
     // If the first page is all one date, read further before applying price triage.
-    if (ordered && !latestSale) latestSale = latestCompleteSale(sales, Boolean(argument));
+    const rawSales = rawScope ? sales.filter(sale => sale.gradeNotes === "") : [];
+    const oldestObservedDate = sales.at(-1)?.soldOn;
+    if (rawScope && ordered && !latestSale) latestSale = latestCompleteSale(rawSales, Boolean(argument), oldestObservedDate);
     const priceDeferralReason = marketPriceDeferral(latestSale, checkpoint);
-    const activity = salesActivity(sales, Boolean(argument), ordered, asOf, settings,
-      sales.length === 0 && !argument);
+    const activity = salesActivity(rawSales, Boolean(argument), ordered, asOf, settings,
+      rawScope && rawSales.length === 0 && !argument, oldestObservedDate);
     const activityDeferralReason = activityDeferral(activity, settings);
     const defer = priceDeferralReason || activityDeferralReason;
     const volumeResolved = minimumVolumeResolved(activity, settings);
-    const evidence = { latestSale, priceDeferralReason, salesActivity: activity, activityDeferralReason };
+    const evidence = { latestSale, priceDeferralReason, salesActivity: rawScope ? activity : undefined, activityDeferralReason };
     if (page === 1 && currentPage.sales.length > 0) {
       if (newestFirst && (!argument || currentPage.sales[0].soldOn > currentPage.sales.at(-1).soldOn)) {
         head = JSON.stringify([Boolean(argument), currentPage.sales]);
