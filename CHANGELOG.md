@@ -18,6 +18,30 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.14.5 - 2026-12-18
+
+### 2026-12-18
+
+#### Added
+
+- 02:26:55 EST - Back off automatically on COMC HTTP 429 responses, starting at five seconds, increasing on repeated rate limiting, and honoring longer Retry-After values. Preserve saved progress and show the cooldown in Scan (#132).
+
+## 1.14.4 - 2026-12-18
+
+### 2026-12-18
+
+#### Changed
+
+- 01:27:42 EST - Trial 50 ms pacing between COMC sync steps, inventory pages, and Recent Sales pages.
+
+## 1.14.3 - 2026-12-18
+
+### 2026-12-18
+
+#### Changed
+
+- 01:22:24 EST - Trial 100 ms pacing between COMC sync steps, inventory pages, and Recent Sales pages.
+
 ## 1.14.2 - 2026-12-17
 
 ### 2026-12-17

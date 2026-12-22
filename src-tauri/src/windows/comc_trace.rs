@@ -22,6 +22,10 @@ const BODY_LIMIT: usize = 128 * 1024;
 const SCAN_MESSAGE: &str = "overlayForgeComcScan";
 static NEXT_STEP_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCAN_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+// Resource responses can arrive after their card's reader has completed. The
+// next sync step must still honor them. Zero means no observation; other values
+// encode the maximum Retry-After in milliseconds plus one.
+static PENDING_RATE_LIMIT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Default)]
 pub(crate) struct ScanStepTrace(Option<Arc<ScanStep>>);
@@ -31,13 +35,11 @@ struct ScanStep {
     id: u64,
     phase: &'static str,
     started: Instant,
+    detailed: bool,
 }
 
 impl ScanStepTrace {
     pub(crate) fn begin(phase: &'static str, run: impl FnOnce() -> Option<String>) -> Self {
-        if !Self::enabled() {
-            return Self::default();
-        }
         let trace = Self(Some(Arc::new(ScanStep {
             run: run()
                 .filter(|value| {
@@ -50,6 +52,7 @@ impl ScanStepTrace {
             id: NEXT_STEP_ID.fetch_add(1, Ordering::Relaxed),
             phase,
             started: Instant::now(),
+            detailed: Self::enabled(),
         })));
         trace.log(format_args!("step_started"));
         trace
@@ -59,8 +62,38 @@ impl ScanStepTrace {
         std::env::var_os("OVERLAY_FORGE_COMC_SCAN_TRACE").is_some_and(|value| value == "1")
     }
 
+    fn detailed(&self) -> bool {
+        self.0.as_ref().is_some_and(|step| step.detailed)
+    }
+
+    pub(crate) fn take_rate_limit_ms() -> Option<u64> {
+        PENDING_RATE_LIMIT.swap(0, Ordering::AcqRel).checked_sub(1)
+    }
+
+    pub(super) fn observe_rate_limit(&self, retry_after_ms: u64, source: &str) {
+        if self.0.is_some() {
+            PENDING_RATE_LIMIT.fetch_max(retry_after_ms.saturating_add(1), Ordering::AcqRel);
+            self.log_rate_limit(format_args!(
+                "http_429 source={source} retry_after_ms={retry_after_ms}"
+            ));
+        }
+    }
+
+    pub(crate) fn log_rate_limit(&self, event: std::fmt::Arguments<'_>) {
+        if let Some(step) = &self.0 {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            eprintln!(
+                "comc-rate-limit ts_ms={timestamp} run={} step={} phase={} {event}",
+                step.run, step.id, step.phase
+            );
+        }
+    }
+
     pub(super) fn document_script(&self, script: &str) -> String {
-        if self.id().is_none() {
+        if !self.detailed() {
             return script.into();
         }
         format!(
@@ -77,7 +110,7 @@ impl ScanStepTrace {
     }
 
     pub(crate) fn log(&self, event: std::fmt::Arguments<'_>) {
-        if let Some(step) = &self.0 {
+        if let Some(step) = self.0.as_ref().filter(|step| step.detailed) {
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -94,10 +127,13 @@ impl ScanStepTrace {
 
     pub(super) fn reader_script(&self, script: String) -> String {
         let Some(id) = self.id() else { return script };
+        let detailed = self.detailed();
         format!(
-            r#"const fetch = (() => {{
+            r#"let rateLimitRetryAfterMs = null;
+            const fetch = (() => {{
                 let sequence = 0;
                 const log = (id, event, data) => {{
+                    if (!{detailed}) return;
                     try {{
                         window.webkit.messageHandlers.{SCAN_MESSAGE}.postMessage({{
                             step: {id}, request: id, timestamp: Date.now(), detail: {{ event, ...data }}
@@ -111,6 +147,16 @@ impl ScanStepTrace {
                     log(id, "request", {{ method }});
                     try {{
                         const response = await globalThis.fetch(input, options);
+                        if (response.status === 429) {{
+                            const target = new URL(response.url || input, location.href);
+                            if (target.protocol === "https:" &&
+                                (target.hostname === "comc.com" || target.hostname.endsWith(".comc.com"))) {{
+                                const value = response.headers.get("Retry-After")?.trim() ?? "";
+                                const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+                                const delay = Number.isNaN(ms) ? 0 : Math.min(Math.max(ms, 0), 253402300799999);
+                                rateLimitRetryAfterMs = Math.max(rateLimitRetryAfterMs ?? 0, Math.ceil(delay));
+                            }}
+                        }}
                         log(id, "response", {{ status: response.status, duration: performance.now() - started }});
                         return response;
                     }} catch (error) {{
@@ -119,7 +165,8 @@ impl ScanStepTrace {
                     }}
                 }};
             }})();
-            {script}"#
+            const result = await (async () => {{ {script} }})();
+            return {{ result, rateLimitRetryAfterMs }};"#
         )
     }
 
@@ -293,12 +340,13 @@ impl ComcTrace {
             if request.http_method().is_none() {
                 return;
             }
-            let Some((id, first, step)) = trace.record(|timeline| {
+            let Some((id, first, scan)) = trace.record(|timeline| {
                 let first = timeline.next_id == 1;
-                (timeline.start_request(request), first, timeline.scan.id())
+                (timeline.start_request(request), first, timeline.scan.clone())
             }) else {
                 return;
             };
+            let step = scan.id();
             if first {
                 let trace = trace.clone();
                 glib::timeout_add_local(STALL_INTERVAL, move || {
@@ -315,7 +363,7 @@ impl ComcTrace {
                     }
                 });
             }
-            trace.attach_resource(resource, id);
+            trace.attach_resource(resource, id, scan);
         });
 
         let trace = self.clone();
@@ -347,7 +395,30 @@ impl ComcTrace {
         });
     }
 
-    fn attach_resource(&self, resource: &WebResource, id: u64) {
+    fn attach_resource(&self, resource: &WebResource, id: u64, scan: ScanStepTrace) {
+        // Keep the originating scan step even if the detailed timeline has ended.
+        if scan.id().is_some() {
+            let reported = Arc::new(AtomicBool::new(false));
+            let observe = move |resource: &WebResource| {
+                let Some(response) = resource.response() else { return };
+                if response.status_code() != 429
+                    || !is_comc_response(response.uri().as_deref().unwrap_or_default())
+                    || reported.swap(true, Ordering::Relaxed)
+                {
+                    return;
+                }
+                let wait = response.http_headers()
+                    .and_then(|headers| headers.one("retry-after"))
+                    .map_or(0, |value| retry_after_ms(value.as_str()));
+                scan.observe_rate_limit(wait, "web_resource");
+            };
+            let notify = observe.clone();
+            resource.connect_response_notify(move |resource| notify(resource));
+            let failed = observe.clone();
+            resource.connect_failed(move |resource, _| failed(resource));
+            resource.connect_finished(move |resource| observe(resource));
+        }
+
         let trace = self.clone();
         // The initial send has no redirect response. Read the nullable signal
         // argument through GLib because the generated binding expects a response.
@@ -423,6 +494,26 @@ impl ComcTrace {
             });
         });
     }
+}
+
+fn is_comc_response(uri: &str) -> bool {
+    Url::parse(uri).is_ok_and(|url| {
+        url.scheme() == "https" && url.host_str().is_some_and(|host| {
+            host == "comc.com" || host.ends_with(".comc.com")
+        })
+    })
+}
+
+pub(super) fn retry_after_ms(header: &str) -> u64 {
+    let header = header.trim();
+    let delay = if let Ok(seconds) = header.parse::<u64>() {
+        Duration::from_secs(seconds)
+    } else {
+        httpdate::parse_http_date(header).ok()
+            .and_then(|when| when.duration_since(SystemTime::now()).ok())
+            .unwrap_or_default()
+    };
+    delay.as_millis().min(253_402_300_799_999) as u64
 }
 
 impl Timeline {

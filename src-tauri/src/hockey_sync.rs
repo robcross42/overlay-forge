@@ -58,6 +58,59 @@ fn storage_error(error: hockey_comc_inventory::InventoryError) -> String {
 }
 
 #[cfg(target_os = "linux")]
+enum StepFailure {
+    Provider(String),
+    Other(String),
+}
+
+#[cfg(target_os = "linux")]
+impl From<String> for StepFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl StepFailure {
+    fn page(error: crate::windows::ComcPageError, context: Option<String>) -> Self {
+        use crate::windows::ComcPageError;
+        let (message, recoverable) = match error {
+            ComcPageError::NeedsSignIn => ("Connect COMC, then resume the sync.".into(), false),
+            ComcPageError::Unavailable(message) => (message, true),
+        };
+        let message = match context {
+            Some(context) => format!("{context}: {message}"),
+            None => message,
+        };
+        if recoverable { Self::Provider(message) } else { Self::Other(message) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+#[cfg(target_os = "linux")]
+fn record_backoff(
+    sync: &ComcSync<'_>,
+    previous: Option<hockey_comc_inventory::sync::RateLimitBackoff>,
+    retry_after_ms: u64,
+    step_committed: Option<bool>,
+) -> Result<(), String> {
+    use hockey_comc_inventory::sync::RateLimitBackoff;
+    let now = now_ms();
+    let backoff = RateLimitBackoff::next(previous, now, retry_after_ms);
+    sync.save_rate_limit(backoff).map_err(storage_error)?;
+    eprintln!(
+        "comc-rate-limit ts_ms={now} backoff_started attempt={} wait_ms={} retry_at_ms={} step_committed={step_committed:?}",
+        backoff.attempt, backoff.retry_at_ms.saturating_sub(now), backoff.retry_at_ms
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn run_step(
     app: &tauri::AppHandle,
     session: &str,
@@ -67,7 +120,7 @@ fn run_step(
 ) -> Result<SyncProgress, String> {
     use crate::{
         hockey_inventory::InventoryRefresh,
-        windows::{ComcPageError, ScanStepTrace},
+        windows::ScanStepTrace,
     };
     use hockey_comc_inventory::{
         market::MarketStore,
@@ -92,15 +145,18 @@ fn run_step(
         .ok_or("The COMC sales store is unavailable.")?;
     let state = app.state::<crate::AppState>();
     let authorize = || ProfileService::require_admin(&state, session);
-    let page_error = |error| match error {
-        ComcPageError::NeedsSignIn => "Connect COMC, then resume the sync.".into(),
-        ComcPageError::Unavailable(message) => message,
-    };
-
     let prepared = Instant::now();
     sync.initialize().map_err(storage_error)?;
     if start {
         sync.start_or_resume(scope).map_err(storage_error)?;
+    }
+    let previous_backoff = sync.rate_limit().map_err(storage_error)?;
+    if let Some(delay) = ScanStepTrace::take_rate_limit_ms() {
+        record_backoff(sync, previous_backoff, delay, None)?;
+        return sync.progress().map_err(storage_error);
+    }
+    if previous_backoff.is_some_and(|backoff| backoff.retry_at_ms > now_ms()) {
+        return sync.progress().map_err(storage_error);
     }
     let work = sync.next().map_err(storage_error)?;
     let phase = match &work {
@@ -118,12 +174,21 @@ fn run_step(
         prepared.elapsed().as_millis()
     ));
 
-    let result = (|| {
+    if let Some(backoff) = previous_backoff {
+        trace.log_rate_limit(format_args!("backoff_resume attempt={}", backoff.attempt));
+    }
+
+    if let Some(delay) = ScanStepTrace::take_rate_limit_ms() {
+        record_backoff(sync, previous_backoff, delay, None)?;
+        return sync.progress().map_err(storage_error);
+    }
+
+    let result: Result<(), StepFailure> = (|| {
         if !matches!(work, SyncStep::Finished) {
             let browser = state.windows.open_comc_watch(app)?.with_scan_trace(&trace);
             match work {
                 SyncStep::Inventory => {
-                    let capture = browser.read_inventory(true).map_err(page_error)?;
+                    let capture = browser.read_inventory(true).map_err(|error| StepFailure::page(error, None))?;
                     let _profile = authorize()?;
                     let items = capture.owned_cards().map_err(storage_error)?;
                     trace.log(format_args!("storage_started owned={}", items.len()));
@@ -135,7 +200,7 @@ fn run_step(
                 }
                 SyncStep::Market { page: number, filter } => {
                     trace.log(format_args!("listing_page page={number}"));
-                    let page = browser.read_recently_added(number, filter).map_err(page_error)?;
+                    let page = browser.read_recently_added(number, filter).map_err(|error| StepFailure::page(error, None))?;
                     let _profile = authorize()?;
                     trace.log(format_args!(
                         "storage_started page={number} rows={} next={}",
@@ -157,7 +222,7 @@ fn run_step(
                 SyncStep::MatchOwned(item) => {
                     let source = browser
                         .resolve_owned_card(&item)
-                        .map_err(|error| format!("Owned item {item}: {}", page_error(error)))?;
+                        .map_err(|error| StepFailure::page(error, Some(format!("Owned item {item}"))))?;
                     let _profile = authorize()?;
                     trace.log(format_args!("storage_started matched={}", source.is_some()));
                     sync.save_match(&item, source.as_deref())
@@ -174,7 +239,7 @@ fn run_step(
                     let data = browser
                         .refresh_recent_sales(&url, Some(checkpoint))
                         .map_err(|error| {
-                            format!("COMC catalogue ID {id}: {}", page_error(error))
+                            StepFailure::page(error, Some(format!("COMC catalogue ID {id}")))
                         })?;
                     let _profile = authorize()?;
                     let no_sales = data.sales.is_empty()
@@ -224,12 +289,30 @@ fn run_step(
                 SyncStep::Finished => {}
             }
             trace.log(format_args!("storage_committed"));
-            const PACE: Duration = Duration::from_millis(250);
+            const PACE: Duration = Duration::from_millis(50);
             trace.log(format_args!("pacing_started wait_ms={}", PACE.as_millis()));
             thread::sleep(PACE);
         }
-        sync.progress().map_err(storage_error)
+        Ok(())
     })();
+
+    let result = match (ScanStepTrace::take_rate_limit_ms(), result) {
+        (Some(retry_after_ms), outcome) => {
+            record_backoff(sync, previous_backoff, retry_after_ms, Some(outcome.is_ok()))?;
+            match outcome {
+                Ok(()) | Err(StepFailure::Provider(_)) => sync.progress().map_err(storage_error),
+                Err(StepFailure::Other(message)) => Err(message),
+            }
+        }
+        (None, Ok(())) => {
+            if previous_backoff.is_some() {
+                sync.clear_rate_limit().map_err(storage_error)?;
+                trace.log_rate_limit(format_args!("backoff_cleared"));
+            }
+            sync.progress().map_err(storage_error)
+        }
+        (None, Err(StepFailure::Provider(message) | StepFailure::Other(message))) => Err(message),
+    };
     match &result {
         Ok(status) => trace.log(format_args!(
             "step_finished next_phase={:?} listing_pages={} listing_baseline={} listing_gap={} sales_checked={} sales_pending={} sales_added={}",
