@@ -3,7 +3,7 @@ use crate::{
     activity::SalesActivityEvidence,
     catalog_index::CatalogIndex,
     market::{ListingFormat, MarketCard},
-    sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory},
+    sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
     InventoryError,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -288,6 +288,15 @@ pub struct BrowseCard {
     pub listing_url: Option<String>,
     pub price_deferral: Option<PriceDeferralEvidence>,
     pub sales_activity: Option<SalesActivityEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_details: Option<ScanCardDetails>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCardDetails {
+    pub owned_copies: u32,
+    pub sale_prices: Vec<SavedSalePrice>,
 }
 
 #[derive(Debug, Serialize)]
@@ -494,6 +503,7 @@ impl SearchStore<'_> {
         rows.retain(|card| card.price_deferral.is_none());
         let mut result = page(rows, offset);
         enrich_sales_activity(&db, &mut result.rows)?;
+        enrich_scan_details(&db, &mut result.rows)?;
         Ok(result)
     }
 
@@ -602,6 +612,7 @@ impl BrowseRecord {
                 listing_url: None,
                 price_deferral: None,
                 sales_activity: None,
+                scan_details: None,
             },
         })
     }
@@ -737,6 +748,7 @@ fn auction_cards(
             listing_url: Some(listing_url),
             price_deferral: None,
             sales_activity: None,
+            scan_details: None,
         });
     }
     Ok(cards)
@@ -885,6 +897,32 @@ fn enrich_sales_activity(db: &Connection, rows: &mut [BrowseCard]) -> Result<(),
                 card.sales_activity = Some(activity);
             }
         }
+    }
+    Ok(())
+}
+
+fn enrich_scan_details(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), InventoryError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    let mut owned = BTreeMap::new();
+    // Market-only searches keep the last completed owned inventory generation.
+    if table_exists(&tx, "comc_sync_owned")? && table_exists(&tx, "comc_sync_run")? {
+        let mut statement = tx.prepare(
+            "SELECT catalog_id, count(*) FROM comc_sync_owned
+             WHERE catalog_id IS NOT NULL
+               AND seen_generation = (SELECT latest_owned_generation FROM comc_sync_run WHERE id = 1)
+             GROUP BY catalog_id",
+        )?;
+        owned = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    }
+    for card in rows {
+        card.scan_details = Some(ScanCardDetails {
+            owned_copies: owned.get(&card.catalog_id).copied().unwrap_or(0),
+            sale_prices: SalesHistory::saved_prices(&tx, &card.catalog_id)?,
+        });
     }
     Ok(())
 }

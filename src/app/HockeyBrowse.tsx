@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { ListingPriceComparison, PriceHistoryGraph, RecentSalePrices } from "./ScanCardPriceHistory";
 import {
-  describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
+  comcDollars as dollars, describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
   type BrowseCardPage, type BrowseSet, type SalesActivity, type SearchCriteria,
 } from "./comcSearch";
 
-const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
 function observedTime(value: string) {
   return new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
@@ -62,6 +62,7 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
   const [page, setPage] = useState<BrowseCardPage>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  const scanResults = "criteria" in query;
 
   useEffect(() => {
     let active = true;
@@ -92,13 +93,18 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
           <button type="button" disabled={page.offset + page.rows.length >= page.total} onClick={() => setOffset(page.offset + page.pageSize)}>Next</button>
         </div>
       </div>
-      {page.rows.length > 0 && <div className="comc-inventory-table" tabIndex={0} aria-label="Indexed cards">
+      {page.rows.length > 0 && <div className={`comc-inventory-table${scanResults ? " hockey-scan-results" : ""}`} tabIndex={0} aria-label={scanResults ? "Scan results" : "Indexed cards"}>
         <table>
           <thead>
             <tr>
               <th scope="col">Card</th>
+              {scanResults && <th scope="col">Owned</th>}
               <th scope="col">Copies for sale</th>
               <th scope="col">Saved listing price (USD)</th>
+              {scanResults && <>
+                <th scope="col">Latest 5 sales (USD)</th>
+                <th scope="col">Price history</th>
+              </>}
               <th scope="col">Sales</th>
             </tr>
           </thead>
@@ -107,8 +113,9 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
               <th scope="row">
                 {card.sourceUrl ? <a href={card.sourceUrl} target="_blank" rel="noreferrer">{card.title}</a> : card.title}
               </th>
-              <td>{card.copiesForSale ?? "Unknown"}</td>
-              <td>
+              {scanResults && <td className="hockey-owned-copies" data-label="Owned">{card.scanDetails?.ownedCopies ?? 0}</td>}
+              <td data-label="Copies for sale">{card.copiesForSale ?? "Unknown"}</td>
+              <td data-label="Listing price (USD)">
                 {card.askingCents != null && <>
                   {card.listingFormat === "auction" ? "Bid " : card.listingFormat === "fixedPrice" ? "Asking " : ""}
                   {dollars.format(card.askingCents / 100)}
@@ -117,11 +124,16 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
                 {card.listingFormat === "auction" && card.listingUrl && <><br />
                   <a href={card.listingUrl} target="_blank" rel="noreferrer">Open auction</a>
                 </>}
+                {scanResults && <ListingPriceComparison listingCents={card.askingCents} latest={card.scanDetails?.salePrices[0]} />}
                 {card.observedAt && <small className="hockey-observed-at">
                   {observedDate(card.observedAt)}
                 </small>}
               </td>
-              <td>
+              {scanResults && <>
+                <td data-label="Latest 5 sales (USD)"><RecentSalePrices sales={card.scanDetails?.salePrices ?? []} /></td>
+                <td data-label="Price history"><PriceHistoryGraph sales={card.scanDetails?.salePrices ?? []} /></td>
+              </>}
+              <td data-label="Sales activity">
                 <button type="button" onClick={() => onViewSales(card.sourceUrl || card.catalogId)}>View sales</button>
                 {card.priceDeferral && <div className="hockey-price-deferral">
                   <strong>{card.priceDeferral.reason === "belowMinimum" ? "Below $1" : "Above $250"} · {dollars.format(card.priceDeferral.priceCents / 100)}</strong>

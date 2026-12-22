@@ -375,6 +375,7 @@ pub async fn hockey_watch_connect(
     use_saved_password: Option<bool>,
     check_existing: Option<bool>,
     reset_session: Option<bool>,
+    automatic: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -393,11 +394,12 @@ pub async fn hockey_watch_connect(
             } else {
                 None
             };
-            let check_existing = check_existing.unwrap_or(false) && credentials.is_none();
+            let automatic = automatic.unwrap_or(false);
+            let check_existing = check_existing.unwrap_or(false) && (credentials.is_none() || automatic);
             if reset_session.unwrap_or(false) {
                 state.windows.reset_comc(app, credentials)
             } else {
-                state.windows.show_comc(app, credentials, check_existing)
+                state.windows.show_comc(app, credentials, check_existing, automatic)
             }
         })
         .await
@@ -405,7 +407,7 @@ pub async fn hockey_watch_connect(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (window, session_id, use_saved_password, check_existing, reset_session);
+        let _ = (window, session_id, use_saved_password, check_existing, reset_session, automatic);
         Err("The native COMC watch is unavailable.".into())
     }
 }

@@ -46,6 +46,7 @@ const CATALOG_READER: &str =
 const COMC_SCRIPT_WORLD: &str = "overlay-forge-comc-watch";
 const CONNECTED_EVENT: &str = "hockey-watch-comc-connected";
 const SIGN_IN_INTERRUPTED_EVENT: &str = "hockey-watch-comc-interrupted";
+const SIGN_IN_CLOSED_EVENT: &str = "hockey-watch-comc-sign-in-closed";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const SYNC_RECENT_SALES_PAGES: u16 = 5;
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(300);
@@ -396,8 +397,12 @@ impl WindowManager {
         app: &AppHandle,
         credentials: Option<(String, ComcCredentials)>,
         check_existing: bool,
+        automatic: bool,
     ) -> Result<(), String> {
         let _session = self.comc_session.try_lock().map_err(|_| "The COMC browser is busy.")?;
+        if automatic && self.comc_sign_in.active()? {
+            return Ok(());
+        }
         self.show_comc_session(app, credentials, check_existing)
     }
 
@@ -663,6 +668,12 @@ fn comc_verification(url: &Url) -> bool {
 }
 
 impl ComcSignInState {
+    fn active(&self) -> Result<bool, String> {
+        self.attempt.lock()
+            .map(|attempt| attempt.phase != SignInPhase::Idle)
+            .map_err(|_| "The COMC sign-in is busy.".into())
+    }
+
     fn verifying(&self) -> bool {
         self.attempt.lock().is_ok_and(|attempt| attempt.challenge.is_some())
     }
@@ -777,7 +788,31 @@ impl ComcSignInState {
             return;
         }
         let login = self.clone();
-        check_sign_in(window, url, move |window| login.confirm(window, revision));
+        check_sign_in(window, url, move |window, signed_in| {
+            if signed_in {
+                login.confirm(window, revision);
+            } else {
+                login.sign_in_if_needed(window, revision);
+            }
+        });
+    }
+
+    fn sign_in_if_needed(&self, window: &WebviewWindow, revision: u64) {
+        let Ok(mut attempt) = self.attempt.lock() else { return };
+        // Only the automatic check has credentials waiting in this phase.
+        // Do not retry an already submitted or manually entered login.
+        if attempt.revision != revision || attempt.phase != SignInPhase::Checking
+            || attempt.credentials.is_none() || attempt.challenge.is_some() {
+            return;
+        }
+        attempt.revision += 1;
+        attempt.phase = SignInPhase::SigningIn;
+        drop(attempt);
+        crate::hockey_watch::reset_connection(window.app_handle());
+        self.trace.begin();
+        if navigate_comc_view(window, COMC_LOGIN, true).is_err() {
+            interrupt_sign_in(window);
+        }
     }
 
     fn confirm(&self, window: &WebviewWindow, revision: u64) {
@@ -811,12 +846,16 @@ impl ComcSignInState {
         if !window.is_visible().unwrap_or(false) {
             return;
         }
-        let Some((session, credentials)) = self
-            .attempt
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.credentials.take())
-        else {
+        let Some((session, credentials)) = self.attempt.lock().ok().and_then(|mut pending| {
+            let credentials = pending.credentials.take()?;
+            // A session check may redirect straight to the identity provider.
+            if pending.phase == SignInPhase::Checking {
+                pending.revision += 1;
+                pending.phase = SignInPhase::SigningIn;
+                self.trace.begin();
+            }
+            Some(credentials)
+        }) else {
             return;
         };
         let Ok(values) = serde_json::to_string(&credentials).map(Zeroizing::new) else {
@@ -898,15 +937,21 @@ fn navigate_comc_view(window: &WebviewWindow, url: &str, load_images: bool) -> t
 fn check_sign_in(
     window: WebviewWindow,
     url: Url,
-    confirmed: impl FnOnce(&WebviewWindow) + Send + 'static,
+    checked: impl FnOnce(&WebviewWindow, bool) + Send + 'static,
 ) {
-    let Some(script) = comc_script("isComcSignedIn(document, location)") else {
+    // Leave unknown or blocked pages open for the owner. A positive sign-in
+    // link is the same signed-out evidence used by the COMC page readers.
+    let Some(script) = comc_script("isComcSignedIn(document, location) ? true :
+        [...document.querySelectorAll('a, button')].some(link =>
+            /^sign in(?:\\s*\\/\\s*sign up)?$/i.test(link.textContent?.trim() ?? '')) ||
+        /\\bsign in\\b/i.test(document.getElementById('userButton')?.textContent ?? '') ? false : null") else {
         return;
     };
     let sign_in = window.clone();
     let _ = window.with_webview(move |view| {
         let page = view.inner();
-        if page.uri().as_deref() != Some(url.as_str()) {
+        if page.uri().as_deref() != Some(url.as_str())
+            || ComcResponse::main_document(&page).is_some_and(|response| response.challenge || response.status >= 400) {
             return;
         }
         let current_page = page.clone();
@@ -916,12 +961,15 @@ fn check_sign_in(
             None,
             None::<&webkit2gtk::gio::Cancellable>,
             move |result| {
-                if result.is_ok_and(|value| value.is_boolean() && value.to_boolean()) {
-                    glib::idle_add_local_once(move || {
-                        if current_page.uri().as_deref() == Some(url.as_str()) {
-                            confirmed(&sign_in);
-                        }
-                    });
+                if let Ok(value) = result {
+                    if value.is_boolean() {
+                        let signed_in = value.to_boolean();
+                        glib::idle_add_local_once(move || {
+                            if current_page.uri().as_deref() == Some(url.as_str()) {
+                                checked(&sign_in, signed_in);
+                            }
+                        });
+                    }
                 }
             },
         );
@@ -946,6 +994,8 @@ fn return_to_main(window: &WebviewWindow, connected: bool) {
         if connected {
             crate::hockey_watch::confirmed_sign_in(app);
             let _ = app.emit_to(WindowKind::Main.label(), CONNECTED_EVENT, ());
+        } else {
+            let _ = app.emit_to(WindowKind::Main.label(), SIGN_IN_CLOSED_EVENT, ());
         }
     }
 }

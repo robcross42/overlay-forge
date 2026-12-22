@@ -272,6 +272,13 @@ pub struct SalesPage {
     pub saved_sales: i64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSalePrice {
+    pub sold_on: String,
+    pub price_cents: i64,
+}
+
 #[derive(Serialize)]
 pub struct SalesImport {
     pub added: usize,
@@ -350,13 +357,7 @@ impl SalesHistory {
                     .find(|saved| saved.catalog_id == card.catalog_id)
                     .and_then(|saved| saved.source_url.clone());
             }
-            let mut statement = db.prepare(
-                "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
-                 WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
-            )?;
-            sales = statement
-                .query_map(params![card.catalog_id, MAX_DISPLAY_ROWS], read_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            sales = Self::saved_rows(&db, &card.catalog_id, MAX_DISPLAY_ROWS as i64)?;
         }
         Ok(SalesPage {
             cards,
@@ -365,6 +366,27 @@ impl SalesHistory {
             saved_cards,
             saved_sales,
         })
+    }
+
+    fn saved_rows(db: &Connection, catalog_id: &str, limit: i64) -> Result<Vec<SaleRow>, InventoryError> {
+        let mut statement = db.prepare_cached(
+            "SELECT sold_on, price_cents, currency, item_uid FROM comc_sales_observations
+             WHERE catalog_id = ?1 ORDER BY sold_on DESC, capture_sha256, row_number LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![catalog_id, limit], read_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every saved USD sale, newest date first, for the catalogue card.
+    pub(crate) fn saved_prices(db: &Connection, catalog_id: &str) -> Result<Vec<SavedSalePrice>, InventoryError> {
+        if !has_sales_history(db)? {
+            return Ok(Vec::new());
+        }
+        Ok(Self::saved_rows(db, catalog_id, -1)?
+            .into_iter()
+            .filter(SaleRow::valid)
+            .map(|row| SavedSalePrice { sold_on: row.sold_on, price_cents: row.price_cents })
+            .collect())
     }
 
     /// Supply recent complete date groups only when this card has a verified

@@ -85,11 +85,16 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
     setSection("browse");
   }
 
-  return <div className="hockey-workspace">
+  return <div className="hockey-workspace" onClickCapture={event => {
+    // Explicit session controls own their actions, including reset and forget.
+    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings")) {
+      panels.ensureConnected();
+    }
+  }}>
     <nav className="hockey-section-nav" aria-label="Hockey Cards sections">
       <p className="hockey-connection" data-connected={panels.connected} role="status">
         <span className="status-dot" aria-hidden="true" />
-        {panels.connected ? "Connected" : "Disconnected"}
+        {panels.connected ? "Connected" : panels.connecting ? "Connecting…" : "Disconnected"}
       </p>
       {sections.map(({ id, label }) => <button key={id} type="button"
         aria-current={section === id ? "page" : undefined}
@@ -98,6 +103,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels }: {
     </nav>
     <div className="hockey-pane comc-inventory" ref={pane}>
       {panels.verification}
+      {section !== "settings" && panels.connectionNotice}
       <div id="hockey-inventory" hidden={section !== "inventory"}>
         <ComcInventory key={revision} load={load} refresh={available?.inventoryRefresh ? refresh : undefined} />
       </div>

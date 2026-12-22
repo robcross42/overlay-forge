@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.18.0 - 2026-12-21
+
+### 2026-12-21
+
+#### Added
+
+- 21:05:57 EST - Automatically check disconnected COMC sessions and submit saved credentials when entering Hockey Cards, interacting with its buttons, or detecting expired sign-in. Add owned-copy counts, the five latest logged USD sales, complete saved price-history graphs, and colour-coded listing-to-sale comparisons to targeted scan results (#79, #120).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed; all 14 version metadata fields and diff checks passed (PowerShell was unavailable). In the running desktop preview, opened Hockey Cards with COMC signed out and verified automatic saved-password submission and confirmed connection without manual input. Reviewed the live saved Series 1 results at standard and maximized window widths, including owned and zero-copy counts, five latest sales, full-history graphs, yellow and red comparisons, and the rainbow indicator for a $9.00 listing against an $18.65 recorded sale. The completed generation 30 remained inactive. No new live scan or automated test suite was run.
+
 ## 1.17.2 - 2026-12-21
 
 ### 2026-12-21

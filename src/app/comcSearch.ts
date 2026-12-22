@@ -44,6 +44,13 @@ export type SalesActivity = {
   recheckAt?: string | null;
 };
 
+export const comcDollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+export type SavedSalePrice = {
+  soldOn: string;
+  priceCents: number;
+};
+
 export type BrowseCard = {
   catalogId: string;
   title: string;
@@ -61,6 +68,10 @@ export type BrowseCard = {
     reason: "belowMinimum" | "aboveMaximum";
   } | null;
   salesActivity?: SalesActivity | null;
+  scanDetails?: {
+    ownedCopies: number;
+    salePrices: SavedSalePrice[];
+  };
 };
 
 export type BrowseCardPage = {
