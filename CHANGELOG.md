@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.17.2 - 2026-12-21
+
+### 2026-12-21
+
+#### Fixed
+
+- 20:52:10 EST - Exclude cards with verified recent-sale evidence below $1 or above $250 from targeted scan results before pagination, using the existing exact-card price deferral validation (#140).
+
+#### Validation
+
+- Frontend and Ubuntu native debug builds passed. A read-only review of the latest Series 1 rookie scan verified 32 below-minimum and two above-maximum exclusions, leaving 148 of 182 saved listing results (50, 50 and 48 per page). The updated desktop preview preserved completed generation 30 with all 53 sales checks. Diff and 14 version metadata checks passed; PowerShell and automated tests were not run.
+
 ## 1.17.1 - 2026-12-21
 
 ### 2026-12-21

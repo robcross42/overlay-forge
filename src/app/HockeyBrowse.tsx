@@ -86,7 +86,7 @@ function CardResults({ sessionId, query, revision, onViewSales }: {
       <div className="comc-inventory-summary">
         <p role="status">{page.total > 0
           ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${"criteria" in query ? "listing results" : "indexed cards"}.`
-          : "No cards indexed for this search yet."}</p>
+          : "criteria" in query ? "No matching scan results." : "No cards indexed for this search yet."}</p>
         <div className="hockey-inline-actions">
           <button type="button" disabled={page.offset === 0} onClick={() => setOffset(Math.max(0, page.offset - page.pageSize))}>Previous</button>
           <button type="button" disabled={page.offset + page.rows.length >= page.total} onClick={() => setOffset(page.offset + page.pageSize)}>Next</button>

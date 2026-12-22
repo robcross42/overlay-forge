@@ -488,8 +488,11 @@ impl SearchStore<'_> {
                 }
             }
         }
+        // Resolve verified price evidence before pagination so excluded cards
+        // do not occupy result slots or contribute to the displayed total.
+        enrich_price_deferrals(&db, &mut rows)?;
+        rows.retain(|card| card.price_deferral.is_none());
         let mut result = page(rows, offset);
-        enrich_price_deferrals(&db, &mut result.rows)?;
         enrich_sales_activity(&db, &mut result.rows)?;
         Ok(result)
     }
@@ -823,8 +826,8 @@ fn enrich_price_deferrals(db: &Connection, rows: &mut [BrowseCard]) -> Result<()
          WHERE source_url = ?1 AND catalog_id = ?2
            AND julianday(recheck_at) > julianday(checked_at)",
     )?;
-    // Only look up visible cards, using the source URL primary key. Keep the
-    // stored observation and deadline visible when the next check is due.
+    // Use the source URL primary key. Preserve verified evidence when the
+    // next check is due, until a newer conflicting observation supersedes it.
     for card in rows.iter_mut().filter(|card| !card.source_url.is_empty()) {
         let Some((sold_on, price_cents, checked_at, recheck_at, reason)) = statement
             .query_row(params![card.source_url, card.catalog_id], |row| {
