@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.5 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 03:38:13 EST - Retry ambiguous empty COMC scoped search pages up to three times at least 30 seconds apart. Pause at the affected page if results remain empty, retaining prior completed search observations and the durable pending page (#151).
+
+#### Validation
+
+- Reviewed the prior 17 HTTP 200 zero-row page captures, including seven first pages, and confirmed the current 18-search run found listings in every search. Reviewed the scoped-reader guard, existing durable retry loop, and branch storage sequence. Ubuntu native debug build passed with its existing unused-field warning. All 14 version fields and Git diff checks passed. The live sync remains on v1.20.4; no live provider scan or automated test suite ran for this change.
+
 ## 1.20.4 - 2026-12-22
 
 ### 2026-12-22

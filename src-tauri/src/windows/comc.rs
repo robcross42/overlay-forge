@@ -1268,6 +1268,18 @@ impl ComcWatchBrowser {
         let base = format!("https://www.comc.com{path_without_size}");
         let url = if page == 1 { format!("{base},i100") } else { format!("{base},p{page},i100") };
         match self.read(&url, CaptureKind::ScopedMarket(page), PAGE_TIMEOUT)? {
+            // COMC can return HTTP 200 with a no-results message for a populated
+            // search. Keep the pending page and prior completed results until
+            // a retry returns listings; even an explicit empty message is ambiguous.
+            Capture::MarketSync(result)
+                if result.market.as_ref().map_or(true, |market| market.card_count() == 0)
+                    && result.auctions.is_empty() =>
+            {
+                Err(ComcPageError::transient(
+                    "COMC returned an empty search page. The results could not be verified.".into(),
+                    30_000,
+                ))
+            }
             Capture::MarketSync(result) => Ok(result),
             _ => Err(ComcPageError::unavailable("Invalid COMC search response.")),
         }
