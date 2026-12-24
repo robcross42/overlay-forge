@@ -18,6 +18,18 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.20.6 - 2026-12-23
+
+### 2026-12-23
+
+#### Changed
+
+- 22:39:32 EST - Limit background COMC syncs to the newest Recent Sales page per card, including resumed queues. Preserve older saved observations and use card-level history tools for deeper reads (#152).
+
+#### Validation
+
+- Ubuntu native debug build passed with the existing unused-field warning. Reviewed the background page limit, manual history entry points, and partial-coverage behavior. Independently checked all 14 version fields and Git diff. Deployed with the Young Guns queue paused and verified that its 36 completed and 2,414 pending checks were preserved. No new provider scan or automated test suite ran.
+
 ## 1.20.5 - 2026-12-22
 
 ### 2026-12-22
