@@ -89,6 +89,7 @@ export type BrowseCard = {
 };
 
 export type BrowseCardPage = {
+  includesSavedCards?: boolean;
   total: number;
   offset: number;
   pageSize: number;

@@ -57,6 +57,8 @@ type SyncProgress = ActivityProgress & {
   salesChecked: number;
   salesUnchanged: number;
   salesEmpty: number;
+  salesSkips?: number;
+  recentSalesSkips?: { catalogId: string; reason: "fetchTimedOut" | "notFound" | "gone" }[];
   salesAdded: number;
   salesBelowMinimum?: number;
   salesAboveMaximum?: number;
@@ -80,6 +82,12 @@ const labels: Record<Phase, string> = {
   matchOwned: "Matching owned copies to the COMC catalogue",
   sales: "Checking Recent Sales",
   finished: "Sync finished",
+};
+
+const salesSkipLabels = {
+  fetchTimedOut: "Fetch timed out",
+  notFound: "HTTP 404 · Card not found",
+  gone: "HTTP 410 · Card no longer available",
 };
 
 const searchStopLabels: Record<MarketStopReason, string> = {
@@ -305,6 +313,13 @@ export function ComcSync({ transport, revision, requestedSearch, onProgress, onV
           progress.salesChecked.toLocaleString()} sales checks · {progress.salesPending.toLocaleString()} pending</p>
         {progress.endedEarly && <p>{(progress.salesRemainingAtEnd ?? 0).toLocaleString()} unfinished sales checks saved for later.</p>}
         <p>{progress.salesUnchanged.toLocaleString()} unchanged · {progress.salesEmpty.toLocaleString()} with no sales · {progress.salesAdded.toLocaleString()} new sale rows</p>
+        {!!progress.salesSkips && <details>
+          <summary>{progress.salesSkips.toLocaleString()} sales checks skipped after retries</summary>
+          <ul>{progress.recentSalesSkips?.map(skip => <li key={skip.catalogId}>
+            COMC catalogue ID {skip.catalogId} · {salesSkipLabels[skip.reason]}
+          </li>)}</ul>
+          {progress.salesSkips > (progress.recentSalesSkips?.length ?? 0) && <p>Showing the most recent skips.</p>}
+        </details>}
         <p>{(progress.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(progress.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(progress.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</p>
         {progress.activity && <p>{activitySummary(progress)}</p>}
         {progress.unmatched > 0 && <p>{progress.unmatched.toLocaleString()} owned copies awaiting a catalogue match.</p>}

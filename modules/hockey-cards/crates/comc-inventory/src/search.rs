@@ -1,7 +1,7 @@
 //! Validated COMC Recently Added searches and product-owned saved profiles.
 use crate::{
     activity::{calendar_day, SalesActivityEvidence},
-    catalog_index::CatalogIndex,
+    catalog_index::{is_young_guns, CatalogIndex},
     market::{ListingFormat, MarketCard},
     sales::{has_column, CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
     InventoryError,
@@ -344,6 +344,7 @@ pub struct ScanCardDetails {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowseCardPage {
+    pub includes_saved_cards: bool,
     pub total: usize,
     pub offset: u32,
     pub page_size: u32,
@@ -616,7 +617,7 @@ impl SearchStore<'_> {
         criteria: &SearchCriteria,
         offset: u32,
     ) -> Result<BrowseCardPage, InventoryError> {
-        self.results_for_criteria(std::iter::once(criteria), offset)
+        self.results_for_criteria(&[criteria], *criteria != SearchCriteria::default(), offset)
     }
 
     pub fn collection_results(
@@ -625,13 +626,15 @@ impl SearchStore<'_> {
         offset: u32,
     ) -> Result<BrowseCardPage, InventoryError> {
         let profiles = self.selected_profiles(Vec::new(), vec![id])?;
-        self.results_for_criteria(profiles.iter().map(|profile| &profile.criteria), offset)
+        let criteria = profiles.iter().map(|profile| &profile.criteria).collect::<Vec<_>>();
+        self.results_for_criteria(&criteria, true, offset)
     }
 
     /// Combine all canonical branches before filtering, ranking, and paginating.
-    fn results_for_criteria<'a>(
+    fn results_for_criteria(
         &self,
-        criteria: impl Iterator<Item = &'a SearchCriteria>,
+        criteria: &[&SearchCriteria],
+        include_saved: bool,
         offset: u32,
     ) -> Result<BrowseCardPage, InventoryError> {
         let mut branches = BTreeMap::<String, bool>::new();
@@ -673,6 +676,9 @@ impl SearchStore<'_> {
                 }
             }
         }
+        if include_saved {
+            add_saved_search_cards(&db, criteria, &mut cards)?;
+        }
         let mut rows = cards.into_values().collect::<Vec<_>>();
         let known_sources = rows
             .iter()
@@ -686,83 +692,101 @@ impl SearchStore<'_> {
                 }
             }
         }
-        // Resolve verified price evidence before pagination so excluded cards
-        // do not occupy result slots or contribute to the displayed total.
-        enrich_price_deferrals(&db, &mut rows)?;
-        rows.retain(|card| card.price_deferral.is_none());
-        // Rank against a consistent sales snapshot before paginating. Chart
-        // history is read only for the selected page in the same transaction.
+        if !include_saved {
+            enrich_price_deferrals(&db, &mut rows)?;
+            rows.retain(|card| card.price_deferral.is_none());
+        }
+        // Compare recent sale prices before pagination. Include all matching
+        // catalogue cards in targeted results, even without recent price evidence.
         let mut result = {
             let tx = db.unchecked_transaction()?;
             let as_of: String = tx.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?;
             let today = calendar_day(&as_of).ok_or(InventoryError::Unavailable)?;
-            let latest = SalesHistory::latest_saved_prices(&tx, rows.iter().map(|card| card.catalog_id.as_str()))?;
+            let ids = rows.iter().filter(|card| !include_saved || card.asking_cents.is_some())
+                .map(|card| card.catalog_id.as_str()).collect::<BTreeSet<_>>();
+            let latest = SalesHistory::latest_saved_prices(&tx, ids.into_iter())?;
             rows.retain_mut(|card| {
-                let Some(sale) = latest.get(&card.catalog_id) else { return false; };
-                let Some(age) = calendar_day(&sale.sold_on).and_then(|day| today.checked_sub(day)) else {
-                    return false;
-                };
-                if age > MAX_RESULT_SALE_AGE_DAYS {
-                    return false;
-                }
-                let comparison = ListingPriceComparison::from_prices(card.asking_cents, Some(sale.price_cents));
+                let recent_price = latest.get(&card.catalog_id).and_then(|sale| {
+                    let age = today.checked_sub(calendar_day(&sale.sold_on)?)?;
+                    (age <= MAX_RESULT_SALE_AGE_DAYS).then_some(sale.price_cents)
+                });
+                let comparison = ListingPriceComparison::from_prices(card.asking_cents, recent_price);
                 card.price_comparison = Some(comparison);
-                comparison != ListingPriceComparison::Higher
+                include_saved || recent_price.is_some()
             });
             let mut result = page(rows, offset);
+            result.includes_saved_cards = include_saved;
             enrich_scan_details(&tx, &mut result.rows)?;
             result
         };
+        if include_saved {
+            enrich_price_deferrals(&db, &mut result.rows)?;
+        }
         enrich_sales_activity(&db, &mut result.rows)?;
         Ok(result)
     }
 
     fn browse_year(&self, year: u16) -> Result<BTreeMap<String, BrowseRecord>, InventoryError> {
         validate_year(year)?;
-        let prefix = format!("{COMC_ORIGIN}{HOCKEY_PATH}{year}%");
-        let db = self.0.connection()?;
-        let mut cards = BTreeMap::new();
-        // Older sales databases may have captures but no card lookup table yet.
-        if table_exists(&db, "comc_sales_cards")? {
-            collect_saved_cards(&db, &mut cards, year, &prefix,
-                "SELECT catalog_id, source_url, NULL FROM comc_sales_cards WHERE source_url LIKE ?1")?;
-        } else if table_exists(&db, "comc_sales_observations")?
-            && table_exists(&db, "comc_sales_captures")?
-        {
-            collect_saved_cards(
-                &db,
-                &mut cards,
-                year,
-                &prefix,
-                "SELECT o.catalog_id, max(c.source_url), NULL FROM comc_sales_observations o
-                 JOIN comc_sales_captures c USING(capture_sha256)
-                 WHERE c.source_url LIKE ?1 GROUP BY o.catalog_id",
-            )?;
-        }
-        if table_exists(&db, "comc_index_cards")? {
-            collect_saved_cards(
-                &db,
-                &mut cards,
-                year,
-                &prefix,
-                "SELECT catalog_id, source_url, title FROM comc_index_cards
-                 WHERE sport = 'Hockey' AND source_url LIKE ?1",
-            )?;
-        }
-        if table_exists(&db, "comc_sync_market")? {
-            for record in market_records(
-                &db,
-                "SELECT catalog_id, source_url, card, observed_at FROM comc_sync_market
-                 WHERE source_url LIKE ?1 ORDER BY observed_at, source_url",
-                &prefix,
-            )? {
-                if record.card.listing_format.as_deref() != Some("auction") {
-                    merge_browse_record(&mut cards, year, record);
-                }
+        saved_catalogue(&self.0.connection()?, Some(year), false)
+    }
+}
+
+fn saved_catalogue(
+    db: &Connection, year: Option<u16>, raw_only: bool,
+) -> Result<BTreeMap<String, BrowseRecord>, InventoryError> {
+    let prefix = match year {
+        Some(year) => format!("{COMC_ORIGIN}{HOCKEY_PATH}{year}%"),
+        None => format!("{COMC_ORIGIN}{HOCKEY_PATH}20%"),
+    };
+    let mut cards = BTreeMap::new();
+    // Older sales databases may have captures but no card lookup table yet.
+    if table_exists(db, "comc_sales_cards")? {
+        collect_saved_cards(db, &mut cards, year, raw_only, &prefix,
+            "SELECT catalog_id, source_url, NULL FROM comc_sales_cards WHERE source_url LIKE ?1")?;
+    } else if table_exists(db, "comc_sales_observations")?
+        && table_exists(db, "comc_sales_captures")?
+    {
+        collect_saved_cards(
+            db,
+            &mut cards,
+            year,
+            raw_only,
+            &prefix,
+            "SELECT o.catalog_id, max(c.source_url), NULL FROM comc_sales_observations o
+             JOIN comc_sales_captures c USING(capture_sha256)
+             WHERE c.source_url LIKE ?1 GROUP BY o.catalog_id",
+        )?;
+    }
+    if table_exists(db, "comc_index_cards")? {
+        collect_saved_cards(
+            db,
+            &mut cards,
+            year,
+            raw_only,
+            &prefix,
+            "SELECT catalog_id, source_url, title FROM comc_index_cards
+             WHERE sport = 'Hockey' AND source_url LIKE ?1",
+        )?;
+    }
+    if raw_only && table_exists(db, "comc_sync_owned")? {
+        collect_saved_cards(db, &mut cards, year, raw_only, &prefix,
+            "SELECT DISTINCT catalog_id, source_url, NULL FROM comc_sync_owned
+             WHERE catalog_id IS NOT NULL AND source_url LIKE ?1")?;
+    }
+    if table_exists(db, "comc_sync_market")? {
+        for record in market_records(
+            db,
+            "SELECT catalog_id, source_url, card, observed_at FROM comc_sync_market
+             WHERE source_url LIKE ?1 ORDER BY observed_at, source_url",
+            &prefix,
+        )? {
+            if record.card.listing_format.as_deref() != Some("auction") {
+                merge_browse_record(&mut cards, year, raw_only, record);
             }
         }
-        Ok(cards)
     }
+    Ok(cards)
 }
 
 fn table_exists(db: &Connection, name: &str) -> Result<bool, InventoryError> {
@@ -773,10 +797,119 @@ fn table_exists(db: &Connection, name: &str) -> Result<bool, InventoryError> {
     )?)
 }
 
+#[derive(Clone, Copy, Default)]
+struct SavedAttributes {
+    rookie_card: bool,
+    autographed: bool,
+    serial_numbered: bool,
+}
+
+impl SavedAttributes {
+    fn merge(&mut self, other: Self) {
+        self.rookie_card |= other.rookie_card;
+        self.autographed |= other.autographed;
+        self.serial_numbered |= other.serial_numbered;
+    }
+
+    fn matches(self, criteria: &SearchCriteria) -> bool {
+        let selected = [
+            (criteria.rookie_card, self.rookie_card),
+            (criteria.autographed, self.autographed),
+            (criteria.serial_numbered, self.serial_numbered),
+        ];
+        if criteria.match_all {
+            selected.into_iter().all(|(required, known)| !required || known)
+        } else {
+            !selected.iter().any(|(required, _)| *required)
+                || selected.into_iter().any(|(required, known)| required && known)
+        }
+    }
+}
+
+fn saved_search_attributes(db: &Connection) -> Result<BTreeMap<String, SavedAttributes>, InventoryError> {
+    let mut result = BTreeMap::<String, SavedAttributes>::new();
+    for table in ["comc_sync_search_results", "comc_sync_search_auction_results"] {
+        if !table_exists(db, table)? {
+            continue;
+        }
+        let sql = format!("SELECT DISTINCT catalog_id, search_key FROM {table}");
+        let mut statement = db.prepare(&sql)?;
+        let mut by_branch = BTreeMap::<String, SavedAttributes>::new();
+        for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+            let (id, branch) = row?;
+            let known = by_branch.entry(branch).or_insert_with_key(|branch| {
+                SearchCriteria::from_url(&format!("{COMC_ORIGIN}{branch}")).map_or_else(
+                    |_| SavedAttributes::default(),
+                    |criteria| SavedAttributes {
+                        rookie_card: criteria.rookie_card,
+                        autographed: criteria.autographed,
+                        serial_numbered: criteria.serial_numbered,
+                    },
+                )
+            });
+            result.entry(id).or_default().merge(*known);
+        }
+    }
+    if table_exists(db, "comc_index_scope_cards")? && table_exists(db, "comc_index_scopes")? {
+        let mut statement = db.prepare(
+            "SELECT catalog_id, filter FROM comc_index_scope_cards JOIN comc_index_scopes USING(scope_key)
+             WHERE sport = 'Hockey' AND filter IN ('rookie', 'numbered')",
+        )?;
+        for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+            let (id, filter) = row?;
+            let known = result.entry(id).or_default();
+            known.rookie_card |= filter == "rookie";
+            known.serial_numbered |= filter == "numbered";
+        }
+    }
+    Ok(result)
+}
+
+fn add_saved_search_cards(
+    db: &Connection,
+    criteria: &[&SearchCriteria],
+    cards: &mut BTreeMap<(String, String), BrowseCard>,
+) -> Result<(), InventoryError> {
+    // A catalogue match alone cannot establish a sale promotion or auction.
+    let eligible = criteria.iter().copied().filter(|search| {
+        (search.buy_now || !search.auction) && (search.available || !search.on_sale)
+    }).collect::<Vec<_>>();
+    if eligible.is_empty() {
+        return Ok(());
+    }
+    let years = if eligible.iter().any(|search| search.year.is_none()) {
+        BTreeSet::from([None])
+    } else {
+        eligible.iter().map(|search| search.year).collect()
+    };
+    let attributes = if eligible.iter().any(|search| search.rookie_card || search.autographed || search.serial_numbered) {
+        saved_search_attributes(db)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut included = cards.values().map(|card| card.catalog_id.clone()).collect::<HashSet<_>>();
+    for year in years {
+        for (id, mut record) in saved_catalogue(db, year, true)? {
+            if let Some(known) = attributes.get(&id) {
+                record.attributes.merge(*known);
+            }
+            if eligible.iter().any(|search| {
+                search.year.is_none_or(|year| year == record.year)
+                    && search.set.as_ref().is_none_or(|set| *set == record.family || *set == record.set)
+                    && record.attributes.matches(search)
+            }) && included.insert(id) {
+                merge_result(cards, record.card);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct BrowseRecord {
     year: u16,
     family: String,
     set: String,
+    attributes: SavedAttributes,
     card: BrowseCard,
 }
 
@@ -794,6 +927,7 @@ impl BrowseRecord {
         };
         let year = season.get(..4)?.parse::<u16>().ok()?;
         let family = product_family(season, set);
+        let rookie_card = is_young_guns(set, subject);
         let set = format!("{season}/{set}");
         validate_set(year, &family).ok()?;
         validate_set(year, &set).ok()?;
@@ -811,6 +945,7 @@ impl BrowseRecord {
             year,
             family,
             set,
+            attributes: SavedAttributes { rookie_card, ..SavedAttributes::default() },
             card: BrowseCard {
                 catalog_id: id.to_owned(),
                 title,
@@ -843,7 +978,8 @@ fn display_slug(slug: &str) -> String {
 fn collect_saved_cards(
     db: &Connection,
     cards: &mut BTreeMap<String, BrowseRecord>,
-    year: u16,
+    year: Option<u16>,
+    raw_only: bool,
     prefix: &str,
     sql: &str,
 ) -> Result<(), InventoryError> {
@@ -857,10 +993,12 @@ fn collect_saved_cards(
     })?;
     for row in rows {
         let (id, source, title) = row?;
-        if let Some(record) =
-            BrowseRecord::from_source(&id, &source, title).filter(|record| record.year == year)
-        {
-            cards.insert(id, record);
+        if let Some(record) = BrowseRecord::from_source(&id, &source, title) {
+            if year.is_none_or(|year| record.year == year)
+                && (!raw_only || standard_raw_listing(&record.card.source_url))
+            {
+                cards.insert(id, record);
+            }
         }
     }
     Ok(())
@@ -890,6 +1028,10 @@ fn market_records(
             if card.source_url == source {
                 if useful_title(&card.title) {
                     record.card.title = card.title;
+                }
+                if let Some(research) = &card.research {
+                    record.attributes.rookie_card |= research.rc == Some(true);
+                    record.attributes.serial_numbered |= research.numbered == Some(true);
                 }
                 record.card.asking_cents = card
                     .asking_cents
@@ -968,19 +1110,24 @@ fn auction_cards(
 
 fn merge_browse_record(
     cards: &mut BTreeMap<String, BrowseRecord>,
-    year: u16,
-    record: BrowseRecord,
+    year: Option<u16>,
+    raw_only: bool,
+    mut record: BrowseRecord,
 ) {
-    if record.year != year {
+    if year.is_some_and(|year| record.year != year)
+        || (raw_only && !standard_raw_listing(&record.card.source_url))
+    {
         return;
     }
     let key = record.card.catalog_id.clone();
-    if cards
-        .get(&key)
-        .is_none_or(|existing| prefer_listing(&record.card, &existing.card))
-    {
-        cards.insert(key, record);
+    if let Some(existing) = cards.get_mut(&key) {
+        if !prefer_listing(&record.card, &existing.card) {
+            existing.attributes.merge(record.attributes);
+            return;
+        }
+        record.attributes.merge(existing.attributes);
     }
+    cards.insert(key, record);
 }
 
 fn prefer_listing(incoming: &BrowseCard, existing: &BrowseCard) -> bool {
@@ -1153,6 +1300,7 @@ fn page(mut rows: Vec<BrowseCard>, offset: u32) -> BrowseCardPage {
         )
     });
     BrowseCardPage {
+        includes_saved_cards: false,
         total: rows.len(),
         offset,
         page_size: BROWSE_PAGE_SIZE,
