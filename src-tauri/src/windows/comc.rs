@@ -1277,7 +1277,7 @@ impl ComcWatchBrowser {
             {
                 Err(ComcPageError::transient(
                     "COMC returned an empty search page. The results could not be verified.".into(),
-                    30_000,
+                    15_000,
                 ))
             }
             Capture::MarketSync(result) => Ok(result),

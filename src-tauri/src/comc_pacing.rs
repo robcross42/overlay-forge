@@ -1,8 +1,8 @@
 //! Native COMC request pacing. The start interval caps fast consecutive steps.
 use std::time::Duration;
 
-const DEFAULT_DELAY_MS: u64 = 500;
-const MIN_STEP_INTERVAL: Duration = Duration::from_millis(1_500);
+const DEFAULT_DELAY_MS: u64 = 250;
+const MIN_STEP_INTERVAL: Duration = Duration::from_millis(750);
 
 pub(crate) fn delay_ms() -> u64 {
     std::env::var("OVERLAY_FORGE_COMC_SYNC_PACE_MS")

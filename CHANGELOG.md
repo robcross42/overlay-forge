@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.1 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:47:35 EST - Halve COMC sync pacing, retry and rate-limit delays, and Scan status polling intervals. Keep server-provided Retry-After minimums (#122).
+
 ## 1.20.6 - 2026-12-23
 
 ### 2026-12-23
