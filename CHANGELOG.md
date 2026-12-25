@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.2 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:51:33 EST - Collapse the individual COMC search stats and links under Per-search progress on the Scan screen (#153).
+
 ## 1.21.1 - 2026-12-24
 
 ### 2026-12-24

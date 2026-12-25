@@ -314,18 +314,21 @@ export function ComcSync({ transport, revision, requestedSearch, onProgress, onV
           <p>{progress.unmatchedItems.join(", ")}</p>
         </details>}
         <p>Last saved progress {new Date(progress.updatedAt.replace(" ", "T") + "Z").toLocaleString()}.</p>
-        {searches.length > 0 && <ul className="hockey-search-progress">
-          {searches.map(search => <li key={search.path}>
-            <strong>{search.label}</strong> · {search.pages} / {savedPageLimit} pages read
-            {search.stopReason ? ` · ${searchStopLabels[search.stopReason]}` : search.done ? " · Complete" : ""}
-            {search.gap && " · Gap"}
-            <small>{search.listings.toLocaleString()} listings · {search.salesChecked.toLocaleString()} sales checked · {search.salesPending.toLocaleString()} {progress.endedEarly ? "left unfinished" : "pending"}</small>
-            <small>{(search.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(search.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(search.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</small>
-            {progress.activity && <small>{activitySummary(search)}</small>}
-            {search.checkpointListings > 0 && <small>{search.matchedListings} of {search.checkpointListings} checkpoint listings found</small>}
-            <small><a href={`https://www.comc.com${search.path}`} target="_blank" rel="noreferrer">{search.path}</a></small>
-          </li>)}
-        </ul>}
+        {searches.length > 0 && <details>
+          <summary>Per-search progress</summary>
+          <ul className="hockey-search-progress">
+            {searches.map(search => <li key={search.path}>
+              <strong>{search.label}</strong> · {search.pages} / {savedPageLimit} pages read
+              {search.stopReason ? ` · ${searchStopLabels[search.stopReason]}` : search.done ? " · Complete" : ""}
+              {search.gap && " · Gap"}
+              <small>{search.listings.toLocaleString()} listings · {search.salesChecked.toLocaleString()} sales checked · {search.salesPending.toLocaleString()} {progress.endedEarly ? "left unfinished" : "pending"}</small>
+              <small>{(search.salesBelowMinimum ?? 0).toLocaleString()} checked below $1 · {(search.salesAboveMaximum ?? 0).toLocaleString()} checked above $250 · {(search.salesDeferredPrice ?? 0).toLocaleString()} deferred by price</small>
+              {progress.activity && <small>{activitySummary(search)}</small>}
+              {search.checkpointListings > 0 && <small>{search.matchedListings} of {search.checkpointListings} checkpoint listings found</small>}
+              <small><a href={`https://www.comc.com${search.path}`} target="_blank" rel="noreferrer">{search.path}</a></small>
+            </li>)}
+          </ul>
+        </details>}
         {searches.length === 0 && (progress.marketStopReason ? <p>{marketStopLabels[progress.marketStopReason]}
           {progress.marketGap && (progress.marketCheckpointListings ?? 0) > 0 && " The previous checkpoint was not reached."}</p>
           : progress.marketBaseline ? <p>{marketStopLabels.baselineCreated}</p>
