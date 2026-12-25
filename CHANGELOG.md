@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.9 - 2026-12-25
+
+### 2026-12-25
+
+#### Documentation
+
+- 02:41:20 EST - Update the Young Guns baseline to the completed 50 ms run and document response-header wait as the largest measured delay (#122).
+
 ## 1.21.8 - 2026-12-25
 
 ### 2026-12-25

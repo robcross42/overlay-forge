@@ -217,14 +217,23 @@ For a paired Recent Sales read comparison, start the Ubuntu debug desktop with `
 
 ### Young Guns pacing baseline
 
-The December 25, 2026 Young Guns collection run finished all 2,414 sales checks, read 80 listing pages with zero discovery gaps, and saved 333 new sales rows. The full run took 46 minutes 24 seconds of wall time, including verification, pauses, restarts, and a three-minute provider cooldown.
+On December 25, 2026, Young Guns run 48 finished 2,372 of 2,372 sales checks in 22 minutes 7 seconds, with 80 discovery pages, zero discovery gaps, and 12 new sale rows. Discovery and queue preparation took 90.2 seconds. Background sales checks used authenticated HTML fetch, a 50 ms base wait, and a 375 ms minimum interval between starts. No COMC 4xx or 5xx responses were recorded. Five non-COMC background requests returned HTTP 400.
 
-| Recent Sales segment | Checks completed | Elapsed | Median between check starts | Logged COMC requests |
-| --- | ---: | ---: | ---: | ---: |
-| 100 ms pacing after verification recovery | 297 | 2 min 54 s | 516 ms | 325 |
-| 50 ms pacing through completion | 1,392 | 10 min 54 s | 454 ms | 1,420 |
+**Waiting for COMC response headers was the largest measured delay.** The median was 334 ms out of 454 ms between sales-check starts. At the 90th percentile, the header wait rose to 533 ms.
 
-Both comparison segments used authenticated HTML fetch after establishing the COMC origin and a 375 ms minimum between step starts. The 50 ms segment completed about 128 checks per minute. It recorded two HTTP 400 responses from background resources on non-COMC hosts and zero COMC 4xx or 5xx responses. WebKit's logged request counts include document and resource sends. This run provides a measured comparison at these settings. It does not establish COMC's rate limit or guarantee the same throughput on another run.
+| Sales timing | Median | 90th percentile |
+| --- | ---: | ---: |
+| Check start to next check start | 454 ms | 686 ms |
+| Check start to fetch | 5 ms | 6 ms |
+| Fetch to COMC response headers | 334 ms | 533 ms |
+| Response headers to complete HTML text | 13 ms | 59 ms |
+| Parse and return sales result | 6 ms | 8 ms |
+| Save the result | 11 ms | 13 ms |
+| Pacing through step completion | 54 ms | 55 ms |
+
+The TCP-header capture covered all sales checks and saw 17 new connections, with a median 16.1 ms from SYN to SYN-ACK. Most sales checks reused an existing connection. The fetch-to-headers measurement includes network transit and provider response time. COMC processing time and complete TLS negotiation time remain unmeasured. The capture used one 9.45 MB file without rotation.
+
+In the preceding run, the 297-check segment at 100 ms pacing had a median check interval of 516 ms. Its final 1,392 checks at 50 ms had the same 454 ms median as run 48. The 50 ms setting remains the default for background sales checks.
 
 ### COMC card index
 
