@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.21.12 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 03:40:52 EST - Include matching saved cards in targeted COMC results when a scan skips sales checks or finds only part of the existing catalogue (#120).
+
 ## 1.21.11 - 2026-12-25
 
 ### 2026-12-25

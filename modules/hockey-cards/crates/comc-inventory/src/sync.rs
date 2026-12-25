@@ -1769,7 +1769,7 @@ impl ComcSync<'_> {
         let gap = reason.is_some() && broad && baseline != 0 && !checkpoint_reached;
         let baseline_created = reason.is_some() && baseline == 0 && listings > 0;
         if reason.is_some() {
-            Self::finish_search_branch(&tx, branch_id, &key, !gap && (listings > 0 || !broad))?;
+            Self::finish_search_branch(&tx, branch_id, &key, targeted, !gap && (listings > 0 || !broad))?;
             if broad && !targeted {
                 Self::copy_fixed_results(&tx, &key)?;
             }
@@ -1794,14 +1794,19 @@ impl ComcSync<'_> {
     }
 
     fn finish_search_branch(
-        tx: &Transaction<'_>, branch_id: i64, key: &str, replace_checkpoint: bool,
+        tx: &Transaction<'_>, branch_id: i64, key: &str, targeted: bool, replace_checkpoint: bool,
     ) -> Result<(), InventoryError> {
-        // Retain the previously completed scan until this branch finishes. A stop
-        // or retry in the middle cannot replace a complete result with a partial one.
-        tx.execute("DELETE FROM comc_sync_search_results WHERE search_key = ?1", [key])?;
+        // Targeted results retain fixed-price observations across completed
+        // branches. The live run and checkpoint still use only its seen rows.
+        if !targeted {
+            tx.execute("DELETE FROM comc_sync_search_results WHERE search_key = ?1", [key])?;
+        }
         tx.execute(
             "INSERT INTO comc_sync_search_results(search_key, source_url, catalog_id, card, observed_at)
-             SELECT ?1, source_url, catalog_id, card, observed_at FROM comc_sync_search_seen WHERE branch_id = ?2",
+             SELECT ?1, source_url, catalog_id, card, observed_at FROM comc_sync_search_seen WHERE branch_id = ?2
+             ON CONFLICT(search_key, source_url) DO UPDATE SET
+                catalog_id = excluded.catalog_id, card = excluded.card, observed_at = excluded.observed_at
+             WHERE excluded.observed_at >= comc_sync_search_results.observed_at",
             params![key, branch_id],
         )?;
         tx.execute("DELETE FROM comc_sync_search_auction_results WHERE search_key = ?1", [key])?;
