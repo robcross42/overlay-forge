@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.3 - 2026-12-24
+
+### 2026-12-24
+
+#### Added
+
+- 23:57:59 EST - Add opt-in Windows service mode for the headless browser server with manual start and graceful stop. Document the Windows foreground demo and service setup (#154).
+
 ## 1.21.2 - 2026-12-24
 
 ### 2026-12-24

@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge-server"
-version = "1.21.2"
+version = "1.21.3"
 edition = "2021"
 publish = false
 
@@ -24,6 +24,9 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1.8", features = ["derive"] }
 overlay-forge-media = { path = "../modules/media/src-tauri", default-features = false }
 overlay-forge-google-identity = { path = "../crates/google-identity" }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
 
 [dev-dependencies]
 overlay-forge-admin-integrations = { path = "../crates/admin-integrations", features = ["fixtures"] }

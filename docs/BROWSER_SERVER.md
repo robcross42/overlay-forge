@@ -60,6 +60,41 @@ Use the same server and frontend build. Put a local config outside Git with `pub
 
 HTTP cookies without Secure are supported only in this explicit localhost mode; production requires HTTPS. `localhost` and `127.0.0.1` are different origins: browse using the configured host. `http://localhost:1420` is the desktop Vite preview, not the browser server.
 
+### Windows laptop quick start
+
+From the repository root in PowerShell, initialize the Media submodule, then build the browser frontend. Set the private config path to your actual file. Use the same config to approve your Google email and start the server:
+
+```powershell
+git submodule update --init --recursive -- modules/media
+npm.cmd ci
+npm.cmd run build
+$config = 'C:\OverlayForge\private\server.json'
+cargo run --manifest-path server/Cargo.toml -- --config $config approve 'you@gmail.com'
+cargo run --manifest-path server/Cargo.toml -- --config $config serve
+```
+
+Open [Overlay Forge](http://localhost:4280/) in your browser. For a one-off demo, use the same browser window and stop the foreground server with Ctrl+C when you finish. A new Windows configuration starts with its own data and account approvals. The existing Ubuntu deployment can be viewed on Windows using the SSH tunnel described under [Hockey Cards](#hockey-cards).
+
+### Optional Windows service
+
+Run the foreground command first to confirm that the config, Google sign-in, and port work. Stop it before using that port in service mode. Use a standard Windows account with the **Log on as a service** right. Give it read access to the executable, frontend, config and Google Web client file, plus write access to its configured private data directory and writable database directories. Keep those files outside the public frontend directory. Keep the executable and its parent directory writable only by administrators or the trusted deployment owner.
+
+Build the debug server locally from the repository root with `cargo build --manifest-path server/Cargo.toml`. In an elevated PowerShell, set the absolute paths to the built server and the private config, then register it for manual startup. The password prompt is for the dedicated Windows service account.
+
+```powershell
+$server = (Resolve-Path 'server\target\debug\overlay-forge-server.exe').Path
+$config = (Resolve-Path 'C:\OverlayForge\private\server.json').Path
+$account = Get-Credential -UserName ".\OverlayForgeSvc" -Message 'Enter the Windows service account password'
+$command = '"{0}" --windows-service --config "{1}"' -f $server, $config
+New-Service -Name 'OverlayForgeBrowser' -DisplayName 'Overlay Forge Browser Server' `
+  -BinaryPathName $command -StartupType Manual -Credential $account
+Start-Service -Name 'OverlayForgeBrowser'
+```
+
+Use `Stop-Service -Name 'OverlayForgeBrowser'` to stop it and `Get-Service -Name 'OverlayForgeBrowser'` to check its status. Use the foreground command under the same account for startup diagnostics. Shell-scoped provider environment variables do not carry over to a Windows service.
+
+The Windows server can serve its configured browser workspaces and saved Hockey Cards data without a desktop app. Live COMC sync and interactive verification still need the existing Ubuntu worker and are unavailable on a standalone Windows server.
+
 ## Admin Home and User view
 
 The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Switch to User view** control. User view opens the shared Media workspace and hides administrator features. **Switch to Admin view** returns the owner to Home. The view switch is a preview. Native commands and browser endpoints still check the verified account.
