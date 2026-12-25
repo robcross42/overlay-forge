@@ -12,6 +12,8 @@ mod hockey_inventory;
 mod hockey_catalog_index;
 mod hockey_sync;
 mod hockey_sync_job;
+#[cfg(all(target_os = "linux", debug_assertions))]
+mod hockey_sales_trial;
 #[cfg(target_os = "linux")]
 mod hockey_remote_sync;
 mod hockey_search;

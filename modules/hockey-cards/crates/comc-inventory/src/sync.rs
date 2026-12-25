@@ -98,8 +98,8 @@ pub struct RateLimitBackoff {
 
 impl RateLimitBackoff {
     pub fn next(previous: Option<Self>, now_ms: u64, retry_after_ms: u64) -> Self {
-        const INITIAL_MS: u64 = 5_000;
-        const MAX_BACKOFF_MS: u64 = 300_000;
+        const INITIAL_MS: u64 = 1_250;
+        const MAX_BACKOFF_MS: u64 = 75_000;
         const MAX_TIMESTAMP_MS: u64 = 253_402_300_799_999;
         let attempt = previous.map_or(1, |value| value.attempt.saturating_add(1));
         let delay = (INITIAL_MS << (attempt - 1).min(6))

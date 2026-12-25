@@ -18,6 +18,70 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.9 - 2026-12-25
+
+### 2026-12-25
+
+#### Documentation
+
+- 02:41:20 EST - Update the Young Guns baseline to the completed 50 ms run and document response-header wait as the largest measured delay (#122).
+
+## 1.21.8 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 01:51:52 EST - Default background COMC sales checks to a 50 ms base wait and record the completed Young Guns run as the pacing baseline (#122).
+
+## 1.21.7 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 00:46:58 EST - Route a confirmed Cloudflare 403 on a COMC sales fetch into the existing browser verification flow. Honor provider waits before any retry (#122).
+
+## 1.21.6 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:42:42 EST - Default background COMC sales checks to signed-in HTML fetch after establishing the COMC origin, and lower the post-step delay to 100 ms (#122).
+
+## 1.21.5 - 2026-12-25
+
+### 2026-12-25
+
+#### Added
+
+- 00:36:25 EST - Add a local development probe to compare COMC Recent Sales navigation with a signed-in HTML fetch using the same parser. Handle all HTTP 4xx and 5xx responses with status-specific pause, retry, cooldown or resource logging (#122).
+
+## 1.21.4 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:27:28 EST - Halve built-in COMC sync waits again for the Young Guns pacing trial while honoring provider Retry-After minimums (#122).
+
+## 1.21.2 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:51:33 EST - Collapse the individual COMC search stats and links under Per-search progress on the Scan screen (#153).
+
+## 1.21.1 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:47:35 EST - Halve COMC sync pacing, retry and rate-limit delays, and Scan status polling intervals. Keep server-provided Retry-After minimums (#122).
+
 ## 1.20.6 - 2026-12-23
 
 ### 2026-12-23
