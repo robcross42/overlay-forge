@@ -1068,7 +1068,6 @@ fn comc_script(expression: &str) -> Option<String> {
 #[derive(Clone, Copy)]
 enum RecentSalesSource {
     Navigation,
-    #[cfg(debug_assertions)]
     Fetch,
 }
 
@@ -1099,7 +1098,6 @@ fn recent_sales_script(
                     'DOMContentLoaded', resolve, { once: true }));
             }
         "#,
-        #[cfg(debug_assertions)]
         RecentSalesSource::Fetch => r#"
             const salesUrl = new URL(sourceUrl);
             if (salesUrl.origin !== location.origin) {
@@ -1110,7 +1108,7 @@ fn recent_sales_script(
                 credentials: 'same-origin',
                 redirect: 'error',
                 cache: 'no-store',
-                signal: AbortSignal.timeout(5000),
+                signal: AbortSignal.timeout(30_000),
             });
             const headers = performance.now();
             if (!response.ok || response.headers.get('cf-mitigated')?.toLowerCase() === 'challenge') {
@@ -1268,25 +1266,36 @@ impl ComcWatchBrowser {
     }
 
     pub fn read_recent_sales(&self, source: &str) -> Result<RecentSalesCapture, ComcPageError> {
-        self.refresh_recent_sales(source, None)
+        self.read_sales(source, None, RecentSalesSource::Navigation)
     }
 
     pub fn refresh_recent_sales(
         &self,
         source: &str,
-        checkpoint: Option<SalesReadCheckpoint>,
+        checkpoint: SalesReadCheckpoint,
     ) -> Result<RecentSalesCapture, ComcPageError> {
-        match self.read_with_checkpoint(
-            source,
-            CaptureKind::RecentSales,
-            Duration::from_secs(1230),
-            checkpoint,
-            RecentSalesSource::Navigation,
-        )? {
+        let mode = if self.window.url().ok().is_some_and(|url| comc_site(&url) && !sign_in_page(&url)) {
+            RecentSalesSource::Fetch
+        } else {
+            self.scan_trace.log(format_args!("sales_origin_bootstrap"));
+            RecentSalesSource::Navigation
+        };
+        self.read_sales(source, Some(checkpoint), mode)
+    }
+
+    fn read_sales(
+        &self,
+        source: &str,
+        checkpoint: Option<SalesReadCheckpoint>,
+        mode: RecentSalesSource,
+    ) -> Result<RecentSalesCapture, ComcPageError> {
+        let timeout = match mode {
+            RecentSalesSource::Navigation => Duration::from_secs(1230),
+            RecentSalesSource::Fetch => Duration::from_secs(32),
+        };
+        match self.read_with_checkpoint(source, CaptureKind::RecentSales, timeout, checkpoint, mode)? {
             Capture::RecentSales(sales) => Ok(sales),
-            _ => Err(ComcPageError::unavailable(
-                "Invalid COMC Recent Sales response.",
-            )),
+            _ => Err(ComcPageError::unavailable("Invalid COMC Recent Sales response.")),
         }
     }
 
@@ -1297,19 +1306,8 @@ impl ComcWatchBrowser {
         checkpoint: SalesReadCheckpoint,
         fetch: bool,
     ) -> Result<RecentSalesCapture, ComcPageError> {
-        if !fetch {
-            return self.refresh_recent_sales(source, Some(checkpoint));
-        }
-        match self.read_with_checkpoint(
-            source,
-            CaptureKind::RecentSales,
-            Duration::from_secs(7),
-            Some(checkpoint),
-            RecentSalesSource::Fetch,
-        )? {
-            Capture::RecentSales(sales) => Ok(sales),
-            _ => Err(ComcPageError::unavailable("Invalid fetched Recent Sales response.")),
-        }
+        let mode = if fetch { RecentSalesSource::Fetch } else { RecentSalesSource::Navigation };
+        self.read_sales(source, Some(checkpoint), mode)
     }
 
     pub fn read_catalog_page(&self, source: &str) -> Result<CatalogPage, ComcPageError> {
@@ -1397,7 +1395,6 @@ impl ComcWatchBrowser {
         let app = self.window.app_handle();
         let state = app.state::<crate::AppState>();
         let (send, receive) = mpsc::sync_channel(2);
-        #[cfg(debug_assertions)]
         let fetch_reader = match page_source {
             RecentSalesSource::Navigation => None,
             RecentSalesSource::Fetch => Some((
@@ -1438,8 +1435,8 @@ impl ComcWatchBrowser {
                 navigate_comc_view(&self.window, url.as_str(), false)
                     .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
             }
-            #[cfg(debug_assertions)]
             RecentSalesSource::Fetch => {
+                self.scan_trace.log(format_args!("fetch_requested"));
                 let trace = self.scan_trace.clone();
                 let started = Instant::now();
                 let (reader, send) = fetch_reader.expect("fetch reader prepared for a fetch");

@@ -1,7 +1,7 @@
 //! Native COMC request pacing. The start interval caps fast consecutive steps.
 use std::time::Duration;
 
-const DEFAULT_DELAY_MS: u64 = 125;
+const DEFAULT_DELAY_MS: u64 = 100;
 const MIN_STEP_INTERVAL: Duration = Duration::from_millis(375);
 
 pub(crate) fn delay_ms() -> u64 {

@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.6 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:42:42 EST - Default background COMC sales checks to signed-in HTML fetch after establishing the COMC origin, and lower the post-step delay to 100 ms (#122).
+
 ## 1.21.5 - 2026-12-25
 
 ### 2026-12-25

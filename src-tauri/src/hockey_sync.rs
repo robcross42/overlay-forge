@@ -271,7 +271,7 @@ pub(crate) fn run_step(
                         checkpoint.overlap_row_count()
                     ));
                     let data = browser
-                        .refresh_recent_sales(&url, Some(checkpoint))
+                        .refresh_recent_sales(&url, checkpoint)
                         .map_err(|error| {
                             StepFailure::page(error, Some(format!("COMC catalogue ID {id}")))
                         })?;
