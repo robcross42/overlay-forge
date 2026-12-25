@@ -18,6 +18,16 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## Unreleased
+
+## 1.21.10 - 2026-12-25
+
+### 2026-12-25
+
+#### Documentation
+
+- 03:25:31 EST - Document the completed Windows-triggered Young Guns scan, the COMC response-header delay, and the steps taken to reduce scan overhead (#122).
+
 ## 1.21.9 - 2026-12-25
 
 ### 2026-12-25
