@@ -135,6 +135,8 @@ pub struct SyncProgress {
     pub sales_pending: usize,
     pub sales_remaining_at_end: usize,
     pub sales_checked: usize,
+    pub sales_skips: usize,
+    pub recent_sales_skips: Vec<SalesSkip>,
     pub sales_unchanged: usize,
     pub sales_empty: usize,
     pub sales_added: usize,
@@ -229,6 +231,30 @@ impl SyncStep {
 }
 
 pub struct ComcSync<'a>(pub &'a CatalogIndex);
+
+#[derive(Clone, Copy)]
+pub enum SalesSkipReason {
+    FetchTimedOut,
+    NotFound,
+    Gone,
+}
+
+impl SalesSkipReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FetchTimedOut => "fetchTimedOut",
+            Self::NotFound => "notFound",
+            Self::Gone => "gone",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesSkip {
+    catalog_id: String,
+    reason: String,
+}
 
 pub struct SalesCheck {
     pub observation: Option<SalesObservation>,
@@ -438,6 +464,13 @@ impl ComcSync<'_> {
                 above_maximum INTEGER NOT NULL DEFAULT 0 CHECK(above_maximum IN (0, 1)),
                 deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(deferred_price IN (0, 1)),
                 activity_reason TEXT CHECK(activity_reason IN ('inactive','noRecordedSales','lowVolume'))
+             );
+             CREATE TABLE IF NOT EXISTS comc_sync_sales_skips (
+                generation INTEGER NOT NULL,
+                catalog_id TEXT NOT NULL,
+                reason TEXT NOT NULL CHECK(reason IN ('fetchTimedOut','notFound','gone')),
+                skipped_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(generation, catalog_id)
              );
              CREATE TABLE IF NOT EXISTS comc_sync_deferred_sales (
                 catalog_id TEXT PRIMARY KEY,
@@ -1004,6 +1037,8 @@ impl ComcSync<'_> {
                     sales_pending: 0,
                     sales_remaining_at_end: 0,
                     sales_checked: 0,
+                    sales_skips: 0,
+                    recent_sales_skips: Vec::new(),
                     sales_unchanged: 0,
                     sales_empty: 0,
                     sales_added: 0,
@@ -1127,6 +1162,22 @@ impl ComcSync<'_> {
                 ))
             },
         )?;
+        status.sales_skips = db.query_row(
+            "SELECT count(*) FROM comc_sync_sales_skips WHERE generation =
+             (SELECT generation FROM comc_sync_run WHERE id = 1)", [], |row| row.get(0),
+        )?;
+        status.sales_checked = status.sales_checked.saturating_sub(status.sales_skips);
+        if status.sales_skips > 0 {
+            let mut statement = db.prepare(
+                "SELECT catalog_id, reason FROM comc_sync_sales_skips WHERE generation =
+                 (SELECT generation FROM comc_sync_run WHERE id = 1)
+                 ORDER BY skipped_at DESC, catalog_id LIMIT 20",
+            )?;
+            status.recent_sales_skips = statement.query_map([], |row| Ok(SalesSkip {
+                catalog_id: row.get(0)?,
+                reason: row.get(1)?,
+            }))?.collect::<Result<Vec<_>, _>>()?;
+        }
         if status.ended_early {
             status.sales_remaining_at_end = status.sales_pending;
             status.sales_pending = 0;
@@ -2079,7 +2130,7 @@ impl ComcSync<'_> {
             [id],
         )?;
         tx.execute("DELETE FROM comc_sync_deferred_sales WHERE catalog_id = ?1", [id])?;
-        Self::advance_search_sales(&tx, id, reason, activity_outcome)?;
+        Self::advance_search_sales(&tx, id, true, reason, activity_outcome)?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",
             [],
@@ -2088,11 +2139,33 @@ impl ComcSync<'_> {
         Ok(())
     }
 
+    pub fn skip_unavailable_sales(&self, id: &str, reason: SalesSkipReason) -> Result<(), InventoryError> {
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP
+             WHERE catalog_id = ?1 AND checked_at IS NULL
+               AND EXISTS (SELECT 1 FROM comc_sync_run WHERE id = 1 AND phase = 3)",
+            [id],
+        )?;
+        if changed != 0 {
+            tx.execute(
+                "INSERT INTO comc_sync_sales_skips(generation, catalog_id, reason)
+                 SELECT generation, ?1, ?2 FROM comc_sync_run WHERE id = 1",
+                params![id, reason.as_str()],
+            )?;
+            Self::advance_search_sales(&tx, id, false, None, None)?;
+            tx.execute("UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn advance_search_sales(
-        tx: &Transaction<'_>, id: &str, reason: Option<PriceDeferralReason>, activity: Option<ActivityReason>,
+        tx: &Transaction<'_>, id: &str, checked: bool, reason: Option<PriceDeferralReason>, activity: Option<ActivityReason>,
     ) -> Result<(), InventoryError> {
         tx.execute(
-            "UPDATE comc_sync_search_plan SET sales_checked = sales_checked + 1,
+            "UPDATE comc_sync_search_plan SET sales_checked = sales_checked + ?7,
                 sales_pending = sales_pending - 1,
                 sales_below_minimum = sales_below_minimum + ?2,
                 sales_above_maximum = sales_above_maximum + ?3,
@@ -2105,7 +2178,7 @@ impl ComcSync<'_> {
             params![id, reason == Some(PriceDeferralReason::BelowMinimum),
                 reason == Some(PriceDeferralReason::AboveMaximum),
                 activity == Some(ActivityReason::Inactive), activity == Some(ActivityReason::NoRecordedSales),
-                activity == Some(ActivityReason::LowVolume)],
+                activity == Some(ActivityReason::LowVolume), checked],
         )?;
         Ok(())
     }

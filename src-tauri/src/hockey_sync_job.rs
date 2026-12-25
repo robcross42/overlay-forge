@@ -7,7 +7,7 @@ use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
     remote_sync::ScanSelection,
     search::SearchStore,
-    sync::{ComcSync, Phase, SalesScope, ScanOptions, SyncProgress},
+    sync::{ComcSync, Phase, SalesScope, ScanOptions, SyncProgress, SyncStep},
     InventoryError,
 };
 use serde::Serialize;
@@ -431,6 +431,10 @@ fn run_worker(
         if job.stopping() {
             return Ok(WorkerEnd::Stopped);
         }
+        let exhausted_sales_id = match &work {
+            SyncStep::Sales { id, .. } if usize::from(attempt) >= RETRY_DELAYS_MS.len() => Some(id.clone()),
+            _ => None,
+        };
         match run_step(app, session, sync, work, first || attempt > 0) {
             Ok(StepOutcome::Finished) => return Ok(WorkerEnd::Finished),
             Ok(StepOutcome::Committed) => {
@@ -453,6 +457,17 @@ fn run_worker(
                         sync.save_job_retry(next, retry_at_ms, &key, error.message())
                     })?;
                     eprintln!("comc-sync-job step={key} retry_scheduled attempt={next} wait_ms={wait_ms} retry_at_ms={retry_at_ms} reason={}", error.message());
+                } else if let (Some(id), Some(reason)) = (exhausted_sales_id, error.sales_skip()) {
+                    let host = app.state::<crate::AppState>();
+                    let _profile = ProfileService::require_admin(&host, session)?;
+                    if retry_after > 0 {
+                        let deadline = now_ms().saturating_add(retry_after).min(253_402_300_799_999);
+                        storage_retry("save final retry deadline", || {
+                            sync.save_job_retry(attempt, deadline, &key, error.message())
+                        })?;
+                    }
+                    storage_retry("record unavailable sales", || sync.skip_unavailable_sales(&id, reason))?;
+                    eprintln!("comc-sync-job step={key} skipped reason={} retries={attempt}", reason.as_str());
                 } else {
                     let message =
                         format!("COMC sync stopped after three retries. {}", error.message());

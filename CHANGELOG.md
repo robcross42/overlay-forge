@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.21.13 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 03:48:23 EST - Retry aborted COMC sales fetches and record unavailable catalogue cards when retries are exhausted (#122).
+
 ## 1.21.12 - 2026-12-25
 
 ### 2026-12-25
