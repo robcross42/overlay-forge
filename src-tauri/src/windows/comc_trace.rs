@@ -78,6 +78,10 @@ impl ScanStepTrace {
         self.0.as_ref().is_some_and(|step| step.detailed)
     }
 
+    pub(super) fn has_pending_rate_limit() -> bool {
+        PENDING_RATE_LIMIT.load(Ordering::Acquire) != 0
+    }
+
     pub(crate) fn take_rate_limit_ms() -> Option<u64> {
         PENDING_RATE_LIMIT.swap(0, Ordering::AcqRel).checked_sub(1)
     }

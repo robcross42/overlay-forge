@@ -157,6 +157,7 @@ pub enum RecentSalesTimeout {
 #[derive(Debug)]
 pub enum ComcPageError {
     NeedsSignIn,
+    NeedsBrowserVerification(String),
     ActionRequired(String),
     Unavailable(String),
     Transient {
@@ -190,7 +191,9 @@ impl ComcPageError {
     pub fn into_message(self, sign_in_message: &str) -> String {
         match self {
             Self::NeedsSignIn => sign_in_message.into(),
-            Self::ActionRequired(message) | Self::Unavailable(message)
+            Self::NeedsBrowserVerification(message)
+            | Self::ActionRequired(message)
+            | Self::Unavailable(message)
             | Self::Transient { message, .. } => message,
         }
     }
@@ -1280,7 +1283,28 @@ impl ComcWatchBrowser {
             self.scan_trace.log(format_args!("sales_origin_bootstrap"));
             RecentSalesSource::Navigation
         };
-        self.read_sales(source, Some(checkpoint), mode)
+        if matches!(mode, RecentSalesSource::Navigation) {
+            return self.read_sales(source, Some(checkpoint), mode);
+        }
+
+        let started = Instant::now();
+        match self.read_sales(source, Some(checkpoint.clone()), mode) {
+            Err(ComcPageError::NeedsBrowserVerification(_))
+                if !ScanStepTrace::has_pending_rate_limit() =>
+            {
+                // Give COMC the normal visible browser verification flow, at the
+                // same pacing used between steps. The capture remains pending.
+                std::thread::sleep(crate::comc_pacing::after_step(started.elapsed()));
+                if ScanStepTrace::has_pending_rate_limit() {
+                    return Err(ComcPageError::NeedsBrowserVerification(
+                        "Wait for COMC's rate-limit cooldown before verifying.".into(),
+                    ));
+                }
+                self.scan_trace.log(format_args!("sales_fetch_verification_navigation"));
+                self.read_sales(source, Some(checkpoint), RecentSalesSource::Navigation)
+            }
+            result => result,
+        }
     }
 
     fn read_sales(
@@ -1566,14 +1590,25 @@ fn decode_page_result(
             needs_sign_in: true,
         }) => Err(ComcPageError::NeedsSignIn),
         Some(PageResult::HttpError { access, step }) => {
+            let is_card_fetch = step == "COMC card HTML GET";
             let phase = match kind {
-                CaptureKind::RecentSales if step == "COMC card HTML GET" => "recent-sales-card-fetch",
+                CaptureKind::RecentSales if is_card_fetch => "recent-sales-card-fetch",
                 CaptureKind::RecentSales => "recent-sales-pagination",
                 CaptureKind::Inventory { .. } => "inventory-pagination",
                 _ => kind.phase(),
             };
             access.log(phase, "http-error", started.elapsed());
-            Err(access.blocked(&step))
+            let failure = if is_card_fetch && access.status == 403 && access.challenge {
+                let message = "COMC card HTML GET returned HTTP 403 with Cloudflare verification.".into();
+                if access.retry_after_ms > 0 {
+                    ComcPageError::transient(message, access.retry_after_ms)
+                } else {
+                    ComcPageError::NeedsBrowserVerification(message)
+                }
+            } else {
+                access.blocked(&step)
+            };
+            Err(failure)
         }
         Some(PageResult::ReaderTimeout { reader_timeout: true }) => {
             Err(kind.timeout(true))

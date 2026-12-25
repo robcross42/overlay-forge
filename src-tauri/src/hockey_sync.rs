@@ -40,7 +40,9 @@ impl StepFailure {
             ComcPageError::NeedsSignIn => {
                 Self::Fatal(with_context("Connect COMC, then resume the sync.".into()))
             }
-            ComcPageError::ActionRequired(message) => Self::Fatal(with_context(message)),
+            ComcPageError::ActionRequired(message) | ComcPageError::NeedsBrowserVerification(message) => {
+                Self::Fatal(with_context(message))
+            }
             ComcPageError::Unavailable(message) => Self::Provider(with_context(message)),
             ComcPageError::Transient {
                 message,

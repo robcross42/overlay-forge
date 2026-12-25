@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.7 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 00:46:58 EST - Route a confirmed Cloudflare 403 on a COMC sales fetch into the existing browser verification flow. Honor provider waits before any retry (#122).
+
 ## 1.21.6 - 2026-12-25
 
 ### 2026-12-25
