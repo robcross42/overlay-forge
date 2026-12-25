@@ -2,7 +2,7 @@
 use crate::{profiles::ProfileService, AppState};
 use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
-    search::{BrowseCardPage, BrowseSet, SearchCriteria, SearchProfile, SearchStore},
+    search::{BrowseCardPage, BrowseSet, SearchCollection, SearchCriteria, SearchProfile, SearchStore},
     InventoryError,
 };
 use tauri::{Manager, WebviewWindow};
@@ -62,6 +62,34 @@ pub async fn hockey_search_delete(
 }
 
 #[tauri::command]
+pub async fn hockey_search_collections(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<Vec<SearchCollection>, String> {
+    command(window, session_id, |store| store.collections()).await
+}
+
+#[tauri::command]
+pub async fn hockey_search_save_collection(
+    window: WebviewWindow,
+    session_id: String,
+    id: Option<i64>,
+    name: String,
+    profile_ids: Vec<i64>,
+) -> Result<SearchCollection, String> {
+    command(window, session_id, move |store| store.save_collection(id, &name, profile_ids)).await
+}
+
+#[tauri::command]
+pub async fn hockey_search_delete_collection(
+    window: WebviewWindow,
+    session_id: String,
+    id: i64,
+) -> Result<(), String> {
+    command(window, session_id, move |store| store.delete_collection(id)).await
+}
+
+#[tauri::command]
 pub async fn hockey_search_parse(
     window: WebviewWindow,
     session_id: String,
@@ -81,6 +109,16 @@ pub async fn hockey_search_results(
         store.results(&criteria, offset)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn hockey_search_collection_results(
+    window: WebviewWindow,
+    session_id: String,
+    id: i64,
+    offset: u32,
+) -> Result<BrowseCardPage, String> {
+    command(window, session_id, move |store| store.collection_results(id, offset)).await
 }
 
 #[tauri::command]

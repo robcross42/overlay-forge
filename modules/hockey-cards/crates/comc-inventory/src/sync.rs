@@ -98,8 +98,8 @@ pub struct RateLimitBackoff {
 
 impl RateLimitBackoff {
     pub fn next(previous: Option<Self>, now_ms: u64, retry_after_ms: u64) -> Self {
-        const INITIAL_MS: u64 = 5_000;
-        const MAX_BACKOFF_MS: u64 = 300_000;
+        const INITIAL_MS: u64 = 1_250;
+        const MAX_BACKOFF_MS: u64 = 75_000;
         const MAX_TIMESTAMP_MS: u64 = 253_402_300_799_999;
         let attempt = previous.map_or(1, |value| value.attempt.saturating_add(1));
         let delay = (INITIAL_MS << (attempt - 1).min(6))
@@ -472,6 +472,7 @@ impl ComcSync<'_> {
                  ON comc_sync_sales_queue(checked_at, catalog_id);",
         )?;
         SalesHistory::initialize_activity_storage(&tx)?;
+        SalesHistory::initialize_condition_storage(&tx)?;
         let has_scope: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comc_sync_run') WHERE name = 'full_catalogue')",
             [],
@@ -1335,7 +1336,7 @@ impl ComcSync<'_> {
                     WHERE a.source_url = seen.source_url AND a.catalog_id = seen.catalog_id
                       AND a.deferral_reason IS NOT NULL)
              ))
-             ORDER BY p.id, seen.source_url;
+             ORDER BY length(seen.source_url), p.id, seen.source_url;
              INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
              SELECT seen.catalog_id, resolved.source_url FROM comc_sync_search_auction_seen seen
              JOIN comc_sync_search_auction_match resolved ON resolved.catalog_id = seen.catalog_id
@@ -1352,7 +1353,7 @@ impl ComcSync<'_> {
                     WHERE a.source_url = resolved.source_url AND a.catalog_id = seen.catalog_id
                       AND a.deferral_reason IS NOT NULL)
              )))
-             ORDER BY p.id, seen.listing_url;
+             ORDER BY length(resolved.source_url), p.id, seen.listing_url;
              UPDATE comc_sync_search_plan SET sales_checked = 0, sales_below_minimum = 0,
                 sales_above_maximum = 0, sales_deferred_price = 0, sales_inactive = 0,
                 sales_no_recorded = 0, sales_low_volume = 0, sales_deferred_activity = 0, sales_pending = (
@@ -1392,11 +1393,11 @@ impl ComcSync<'_> {
             return Err(InventoryError::Invalid("Invalid COMC price deferral evidence."));
         }
         tx.execute(
-            "INSERT INTO comc_sync_price_deferral(source_url, catalog_id, sold_on, price_cents, checked_at, recheck_at, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO comc_sync_price_deferral(source_url, catalog_id, sold_on, price_cents, checked_at, recheck_at, reason, raw_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
              ON CONFLICT(source_url) DO UPDATE SET catalog_id = excluded.catalog_id, sold_on = excluded.sold_on,
                 price_cents = excluded.price_cents, checked_at = excluded.checked_at,
-                recheck_at = excluded.recheck_at, reason = excluded.reason",
+                recheck_at = excluded.recheck_at, reason = excluded.reason, raw_only = excluded.raw_only",
             params![source, id, evidence.sold_on, evidence.price_cents, evidence.checked_at,
                 evidence.recheck_at, evidence.reason.as_str()],
         )?;
@@ -1410,7 +1411,7 @@ impl ComcSync<'_> {
             "SELECT sold_on, price_cents, checked_at, recheck_at, reason,
                     coalesce(julianday(recheck_at) > julianday('now')
                         AND julianday(checked_at) <= julianday('now'), 0)
-             FROM comc_sync_price_deferral WHERE source_url = ?1 AND catalog_id = ?2",
+             FROM comc_sync_price_deferral WHERE source_url = ?1 AND catalog_id = ?2 AND raw_only = 1",
             params![source, id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, bool>(5)?)),
@@ -1447,6 +1448,7 @@ impl ComcSync<'_> {
         tx: &Transaction<'_>, id: &str, source: &str, settings: Option<ActivitySettings>,
     ) -> Result<Option<DiscoveryDeferral>, InventoryError> {
         let source = Self::price_source(id, source)?;
+        if CardReference::from_market_url(&source)?.condition().is_some() { return Ok(None); }
         if let Some(price) = Self::defer_from_saved_price(tx, id, &source)? {
             return Ok(Some(price));
         }

@@ -20,8 +20,19 @@ export type SearchProfile = {
   criteria: SearchCriteria;
 };
 
+export type SearchCollection = {
+  id: number;
+  name: string;
+  profileIds: number[];
+};
+
+export type SearchResultTarget =
+  | { criteria: SearchCriteria }
+  | { collection: SearchCollection };
+
 export type SearchSelection = {
   profileIds: number[];
+  collectionIds?: number[];
   criteria?: SearchCriteria;
   includeBroad: boolean;
 };

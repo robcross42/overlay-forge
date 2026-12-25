@@ -77,6 +77,10 @@ fn dispatch(app: &AppHandle, request: RemoteSyncRequest) -> Result<serde_json::V
                 options.unwrap_or_default(),
             ),
         )?),
+        #[cfg(debug_assertions)]
+        RemoteSyncAction::ProbeRecentSales { source_url, fetch } => {
+            return crate::hockey_sales_trial::probe(app, &session, &source_url, fetch);
+        }
         RemoteSyncAction::Stop => {
             serde_json::to_value(hockey_sync_job::run_command(app, session, JobAction::Stop)?)
         }

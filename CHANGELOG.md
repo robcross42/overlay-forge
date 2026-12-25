@@ -18,6 +18,158 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.9 - 2026-12-25
+
+### 2026-12-25
+
+#### Documentation
+
+- 02:41:20 EST - Update the Young Guns baseline to the completed 50 ms run and document response-header wait as the largest measured delay (#122).
+
+## 1.21.8 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 01:51:52 EST - Default background COMC sales checks to a 50 ms base wait and record the completed Young Guns run as the pacing baseline (#122).
+
+## 1.21.7 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 00:46:58 EST - Route a confirmed Cloudflare 403 on a COMC sales fetch into the existing browser verification flow. Honor provider waits before any retry (#122).
+
+## 1.21.6 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:42:42 EST - Default background COMC sales checks to signed-in HTML fetch after establishing the COMC origin, and lower the post-step delay to 100 ms (#122).
+
+## 1.21.5 - 2026-12-25
+
+### 2026-12-25
+
+#### Added
+
+- 00:36:25 EST - Add a local development probe to compare COMC Recent Sales navigation with a signed-in HTML fetch using the same parser. Handle all HTTP 4xx and 5xx responses with status-specific pause, retry, cooldown or resource logging (#122).
+
+## 1.21.4 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:27:28 EST - Halve built-in COMC sync waits again for the Young Guns pacing trial while honoring provider Retry-After minimums (#122).
+
+## 1.21.2 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:51:33 EST - Collapse the individual COMC search stats and links under Per-search progress on the Scan screen (#153).
+
+## 1.21.1 - 2026-12-24
+
+### 2026-12-24
+
+#### Changed
+
+- 23:47:35 EST - Halve COMC sync pacing, retry and rate-limit delays, and Scan status polling intervals. Keep server-provided Retry-After minimums (#122).
+
+## 1.20.6 - 2026-12-23
+
+### 2026-12-23
+
+#### Changed
+
+- 22:39:32 EST - Limit background COMC syncs to the newest Recent Sales page per card, including resumed queues. Preserve older saved observations and use card-level history tools for deeper reads (#152).
+
+#### Validation
+
+- Ubuntu native debug build passed with the existing unused-field warning. Reviewed the background page limit, manual history entry points, and partial-coverage behavior. Independently checked all 14 version fields and Git diff. Deployed with the Young Guns queue paused and verified that its 36 completed and 2,414 pending checks were preserved. No new provider scan or automated test suite ran.
+
+## 1.20.5 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 03:38:13 EST - Retry ambiguous empty COMC scoped search pages up to three times at least 30 seconds apart. Pause at the affected page if results remain empty, retaining prior completed search observations and the durable pending page (#151).
+
+#### Validation
+
+- Reviewed the prior 17 HTTP 200 zero-row page captures, including seven first pages, and confirmed the current 18-search run found listings in every search. Reviewed the scoped-reader guard, existing durable retry loop, and branch storage sequence. Ubuntu native debug build passed with its existing unused-field warning. All 14 version fields and Git diff checks passed. The live sync remains on v1.20.4; no live provider scan or automated test suite ran for this change.
+
+## 1.20.4 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 03:22:11 EST - Record COMC transaction Grade & Notes, retain graded and noted-condition observations, and restrict acquisition results, raw price history, sales activity and price decisions to verified unmarked raw sales. Preserve legacy observations as unverified and distinguish raw-only deferral evidence (#150).
+
+#### Validation
+
+- Frontend, browser server debug and native Ubuntu debug builds passed; all 14 version fields and Git diff checks passed. Inspected archived COMC Recent Sales evidence showing graded and condition notes on base-card pages. A targeted parser review preserved all four transactions and calculated price/activity from the two unmarked raw rows. Reviewed additive migration, deduplication, legacy evidence rejection, raw-only History and scan ranking against a temporary database. The live migration retained all 1,796,664 existing observation rows. Deployed while the prior sync was idle, confirmed COMC sign-in and started the owner-authorized 18-search Young Guns rescan (generation 37). No automated test suite ran.
+
+## 1.20.3 - 2026-12-22
+
+### 2026-12-22
+
+#### Changed
+
+- 03:06:29 EST - Require a recorded USD sale within the preceding seven calendar days for individual and collection scan results. Exclude older or missing sale evidence before ranking and pagination while preserving their historical records (#148).
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed. All 14 version fields and Git diff checks passed. Read all three pages of the actual saved Young Guns collection and confirmed 124 eligible listings, reduced from 535, with 23 rainbow, 13 green and 88 yellow. All latest sale dates were on or after December 15, 2026, including three listings dated exactly seven days earlier. Reviewed the first page of all 18 saved individual searches for the same restriction. The browser and native preview were updated while the sync was idle, retaining the 897 completed checks. No new scan or automated test suite ran.
+
+## 1.20.2 - 2026-12-22
+
+### 2026-12-22
+
+#### Added
+
+- 03:00:06 EST - View combined scan results for any saved COMC collection. Reuse the existing sale-price filters, deduplicate catalogue/format observations across member searches, rank results before pagination, and retain the full card details. Scan again opens the selected collection in the Scan workspace (#148).
+
+#### Fixed
+
+- Restore the native `typenum` lockfile entry to its original dependency version and checksum after the previous application-version bump changed that entry.
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed; all 14 version values matched and Git diff checks passed. Read the saved Young Guns collection through the new shared result query: 535 unique filtered listings over 11 pages, including 156 rainbow, 43 green, 268 yellow and 68 unknown comparisons. Confirmed global rank, deduplication, card details and individual search results; no provider requests or automated test suite ran. Deployed the new browser and native preview after verifying the full 18-search sync was finished, preserving its 897 completed sales checks. The Ubuntu COMC session reconnected after the idle restart.
+
+## 1.20.1 - 2026-12-22
+
+### 2026-12-22
+
+#### Fixed
+
+- 01:14:10 EST - Show why a selected collection cannot start beside its Run button, including when the current sync is running or paused. The same readiness checks control the individual search run action (#148).
+
+#### Validation
+
+- Frontend build passed and all 14 version locations match (PowerShell unavailable). Updated the browser frontend assets without restarting either service and verified the active sync continued. The backend behavior is unchanged. No automated tests or new live syncs ran.
+
+## 1.20.0 - 2026-12-22
+
+### 2026-12-22
+
+#### Added
+
+- 01:03:42 EST - Save and select named collections of COMC search profiles in the native and browser Scan workspace. Run a collection as one targeted sync with deduplicated search branches, independent checkpoints, and persisted membership (#148).
+
+#### Validation
+
+- Frontend, browser server debug and Ubuntu native debug builds passed. All 14 version fields matched independently (PowerShell unavailable). On an isolated copy of the saved profiles, reviewed the additive migration, collection edits, duplicate names, missing-profile rollback, profile removal, delete behavior, and legacy worker payload with all 18 Young Guns branches. Created the owner’s Young Guns collection in the private sales database and verified the ongoing generation 34 remained active with the same 14-branch plan and desktop PID before and after the browser-only deployment. Browser server returned HTTP 200 and rejected an unsigned request. Native activation is deferred while the sync runs. No new live sync or automated test suite ran.
+
 ## 1.19.0 - 2026-12-21
 
 ### 2026-12-21

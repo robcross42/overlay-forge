@@ -1,24 +1,27 @@
 //! Validated COMC Recently Added searches and product-owned saved profiles.
 use crate::{
-    activity::SalesActivityEvidence,
+    activity::{calendar_day, SalesActivityEvidence},
     catalog_index::CatalogIndex,
     market::{ListingFormat, MarketCard},
-    sales::{CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
+    sales::{has_column, CardReference, PriceDeferralEvidence, PriceDeferralReason, SalesHistory, SavedSalePrice},
     InventoryError,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use url::Url;
 
 const COMC_ORIGIN: &str = "https://www.comc.com";
 const HOCKEY_PATH: &str = "/Cards/Hockey/";
 const BROWSE_PAGE_SIZE: u32 = 50;
+const MAX_RESULT_SALE_AGE_DAYS: u32 = 7;
 const INVALID_SEARCH: InventoryError =
     InventoryError::Invalid("Use a supported COMC Hockey search from 2020 onward.");
 const INVALID_OPTIONS: InventoryError =
     InventoryError::Invalid("The COMC search has unsupported or conflicting URL options.");
 const MISSING_PROFILE: InventoryError = InventoryError::Invalid("COMC search profile not found.");
+const MISSING_COLLECTION: InventoryError = InventoryError::Invalid("COMC scan collection not found.");
+const EMPTY_COLLECTION: InventoryError = InventoryError::Invalid("Choose at least one saved search for the collection.");
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -269,6 +272,14 @@ pub struct SearchProfile {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SearchCollection {
+    pub id: i64,
+    pub name: String,
+    pub profile_ids: Vec<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrowseSet {
     pub path: String,
     pub name: String,
@@ -343,17 +354,35 @@ pub struct SearchStore<'a>(pub &'a CatalogIndex);
 
 impl SearchStore<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
-        let db = self.0.connection()?;
-        if table_exists(&db, "comc_search_profiles")? {
+        let mut db = self.0.connection()?;
+        if table_exists(&db, "comc_search_profiles")?
+            && table_exists(&db, "comc_search_collections")?
+            && table_exists(&db, "comc_search_collection_profiles")?
+            && SalesHistory::condition_storage_ready(&db)?
+        {
             return Ok(());
         }
-        db.execute_batch(
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS comc_search_profiles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 criteria TEXT NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS comc_search_collections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE
+             );
+             CREATE TABLE IF NOT EXISTS comc_search_collection_profiles (
+                collection_id INTEGER NOT NULL REFERENCES comc_search_collections(id) ON DELETE CASCADE,
+                profile_id INTEGER NOT NULL REFERENCES comc_search_profiles(id) ON DELETE CASCADE,
+                PRIMARY KEY (collection_id, profile_id)
+             );
+             CREATE INDEX IF NOT EXISTS comc_search_collection_profile
+                ON comc_search_collection_profiles(profile_id);",
         )?;
+        SalesHistory::initialize_condition_storage(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -367,16 +396,7 @@ impl SearchStore<'_> {
     }
 
     pub fn profile(&self, id: i64) -> Result<SearchProfile, InventoryError> {
-        let db = self.0.connection()?;
-        let row = db
-            .query_row(
-                "SELECT id, name, criteria FROM comc_search_profiles WHERE id = ?1",
-                [id],
-                read_profile_row,
-            )
-            .optional()?
-            .ok_or(MISSING_PROFILE)?;
-        decode_profile(row)
+        read_profile(&self.0.connection()?, id)
     }
 
     pub fn save(
@@ -386,12 +406,7 @@ impl SearchStore<'_> {
         criteria: SearchCriteria,
     ) -> Result<SearchProfile, InventoryError> {
         criteria.branches()?;
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
-            return Err(InventoryError::Invalid(
-                "Enter a COMC search name of up to 120 characters.",
-            ));
-        }
+        let name = validated_name(name)?;
         let data = serde_json::to_string(&criteria).map_err(|_| InventoryError::Unavailable)?;
         let db = self.0.connection()?;
         let id = if let Some(id) = id {
@@ -417,6 +432,85 @@ impl SearchStore<'_> {
         })
     }
 
+    pub fn collections(&self) -> Result<Vec<SearchCollection>, InventoryError> {
+        read_collections(&self.0.connection()?)
+    }
+
+    pub fn save_collection(
+        &self,
+        id: Option<i64>,
+        name: &str,
+        profile_ids: Vec<i64>,
+    ) -> Result<SearchCollection, InventoryError> {
+        let name = validated_name(name)?;
+        let profile_ids: Vec<_> = profile_ids.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+        if profile_ids.is_empty() {
+            return Err(EMPTY_COLLECTION);
+        }
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for &profile_id in &profile_ids {
+            read_profile(&tx, profile_id)?;
+        }
+        let duplicate: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM comc_search_collections WHERE name = ?1 AND (?2 IS NULL OR id != ?2))",
+            params![name, id], |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(InventoryError::Invalid("A scan collection already has that name."));
+        }
+        let id = if let Some(id) = id {
+            if tx.execute("UPDATE comc_search_collections SET name = ?2 WHERE id = ?1", params![id, name])? == 0 {
+                return Err(MISSING_COLLECTION);
+            }
+            tx.execute("DELETE FROM comc_search_collection_profiles WHERE collection_id = ?1", [id])?;
+            id
+        } else {
+            tx.execute("INSERT INTO comc_search_collections(name) VALUES (?1)", [name])?;
+            tx.last_insert_rowid()
+        };
+        {
+            let mut insert = tx.prepare("INSERT INTO comc_search_collection_profiles(collection_id, profile_id) VALUES (?1, ?2)")?;
+            for &profile_id in &profile_ids {
+                insert.execute(params![id, profile_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(SearchCollection { id, name: name.to_owned(), profile_ids })
+    }
+
+    pub fn delete_collection(&self, id: i64) -> Result<(), InventoryError> {
+        if self.0.connection()?.execute("DELETE FROM comc_search_collections WHERE id = ?1", [id])? == 0 {
+            return Err(MISSING_COLLECTION);
+        }
+        Ok(())
+    }
+
+    /// Resolve memberships and profiles from one read snapshot before a new sync plan is saved.
+    pub(crate) fn selected_profiles(
+        &self,
+        mut profile_ids: Vec<i64>,
+        collection_ids: Vec<i64>,
+    ) -> Result<Vec<SearchProfile>, InventoryError> {
+        let db = self.0.connection()?;
+        let tx = db.unchecked_transaction()?;
+        if !collection_ids.is_empty() {
+            let collections = read_collections(&tx)?;
+            for id in collection_ids {
+                let collection = collections.iter().find(|item| item.id == id).ok_or(MISSING_COLLECTION)?;
+                if collection.profile_ids.is_empty() {
+                    return Err(EMPTY_COLLECTION);
+                }
+                profile_ids.extend(&collection.profile_ids);
+            }
+        }
+        let mut seen = HashSet::new();
+        let profiles = profile_ids.into_iter().filter(|id| seen.insert(*id))
+            .map(|id| read_profile(&tx, id)).collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(profiles)
+    }
+
     pub fn delete(&self, id: i64) -> Result<(), InventoryError> {
         if self
             .0
@@ -428,6 +522,44 @@ impl SearchStore<'_> {
         }
         Ok(())
     }
+}
+
+fn validated_name(name: &str) -> Result<&str, InventoryError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(InventoryError::Invalid("Enter a name of up to 120 characters."));
+    }
+    Ok(name)
+}
+
+fn read_profile(db: &Connection, id: i64) -> Result<SearchProfile, InventoryError> {
+    let row = db.query_row(
+        "SELECT id, name, criteria FROM comc_search_profiles WHERE id = ?1",
+        [id], read_profile_row,
+    ).optional()?.ok_or(MISSING_PROFILE)?;
+    decode_profile(row)
+}
+
+fn read_collections(db: &Connection) -> Result<Vec<SearchCollection>, InventoryError> {
+    let mut statement = db.prepare(
+        "SELECT c.id, c.name, m.profile_id FROM comc_search_collections c
+         LEFT JOIN comc_search_collection_profiles m ON m.collection_id = c.id
+         ORDER BY c.name COLLATE NOCASE, c.id, m.profile_id",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut collections: Vec<SearchCollection> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if collections.last().is_none_or(|collection| collection.id != id) {
+            collections.push(SearchCollection { id, name: row.get(1)?, profile_ids: Vec::new() });
+        }
+        if let Some(profile_id) = row.get::<_, Option<i64>>(2)? {
+            if let Some(collection) = collections.last_mut() {
+                collection.profile_ids.push(profile_id);
+            }
+        }
+    }
+    Ok(collections)
 }
 
 fn read_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String, String)> {
@@ -484,34 +616,60 @@ impl SearchStore<'_> {
         criteria: &SearchCriteria,
         offset: u32,
     ) -> Result<BrowseCardPage, InventoryError> {
-        let branches = criteria.branches()?;
+        self.results_for_criteria(std::iter::once(criteria), offset)
+    }
+
+    pub fn collection_results(
+        &self,
+        id: i64,
+        offset: u32,
+    ) -> Result<BrowseCardPage, InventoryError> {
+        let profiles = self.selected_profiles(Vec::new(), vec![id])?;
+        self.results_for_criteria(profiles.iter().map(|profile| &profile.criteria), offset)
+    }
+
+    /// Combine all canonical branches before filtering, ranking, and paginating.
+    fn results_for_criteria<'a>(
+        &self,
+        criteria: impl Iterator<Item = &'a SearchCriteria>,
+        offset: u32,
+    ) -> Result<BrowseCardPage, InventoryError> {
+        let mut branches = BTreeMap::<String, bool>::new();
+        for search in criteria {
+            for branch in search.branches()? {
+                branches.entry(branch.key).and_modify(|auction| *auction |= search.auction).or_insert(search.auction);
+            }
+        }
         let db = self.0.connection()?;
         let has_market = table_exists(&db, "comc_sync_search_results")?;
         let has_auctions = table_exists(&db, "comc_sync_search_auction_results")?;
         let mut cards = BTreeMap::new();
-        for branch in branches {
+        for (key, auction) in branches {
             if has_market {
                 for record in market_records(
                     &db,
                     "SELECT catalog_id, source_url, card, observed_at FROM comc_sync_search_results
                      WHERE search_key = ?1 ORDER BY observed_at, source_url",
-                    &branch.key,
+                    &key,
                 )? {
-                    if criteria.auction || record.card.listing_format.as_deref() != Some("auction")
+                    if (auction || record.card.listing_format.as_deref() != Some("auction"))
+                        && standard_raw_listing(&record.card.source_url)
                     {
                         merge_result(&mut cards, record.card);
                     }
                 }
             }
-            if criteria.auction && has_auctions {
+            if auction && has_auctions {
                 for card in auction_cards(
                     &db,
                     "SELECT catalog_id, listing_url, source_url, title, bid_cents, observed_at
                      FROM comc_sync_search_auction_results WHERE search_key = ?1
                      ORDER BY observed_at, listing_url",
-                    &branch.key,
+                    &key,
                 )? {
-                    merge_result(&mut cards, card);
+                    if standard_raw_listing(&card.source_url) {
+                        merge_result(&mut cards, card);
+                    }
                 }
             }
         }
@@ -536,13 +694,21 @@ impl SearchStore<'_> {
         // history is read only for the selected page in the same transaction.
         let mut result = {
             let tx = db.unchecked_transaction()?;
+            let as_of: String = tx.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?;
+            let today = calendar_day(&as_of).ok_or(InventoryError::Unavailable)?;
             let latest = SalesHistory::latest_saved_prices(&tx, rows.iter().map(|card| card.catalog_id.as_str()))?;
-            for card in &mut rows {
-                card.price_comparison = Some(ListingPriceComparison::from_prices(
-                    card.asking_cents, latest.get(&card.catalog_id).copied(),
-                ));
-            }
-            rows.retain(|card| card.price_comparison != Some(ListingPriceComparison::Higher));
+            rows.retain_mut(|card| {
+                let Some(sale) = latest.get(&card.catalog_id) else { return false; };
+                let Some(age) = calendar_day(&sale.sold_on).and_then(|day| today.checked_sub(day)) else {
+                    return false;
+                };
+                if age > MAX_RESULT_SALE_AGE_DAYS {
+                    return false;
+                }
+                let comparison = ListingPriceComparison::from_prices(card.asking_cents, Some(sale.price_cents));
+                card.price_comparison = Some(comparison);
+                comparison != ListingPriceComparison::Higher
+            });
             let mut result = page(rows, offset);
             enrich_scan_details(&tx, &mut result.rows)?;
             result
@@ -851,6 +1017,10 @@ fn prefer_listing(incoming: &BrowseCard, existing: &BrowseCard) -> bool {
     }
 }
 
+fn standard_raw_listing(source_url: &str) -> bool {
+    CardReference::from_market_url(source_url).is_ok_and(|card| card.condition().is_none())
+}
+
 fn merge_result(cards: &mut BTreeMap<(String, String), BrowseCard>, mut incoming: BrowseCard) {
     let key = (
         incoming.catalog_id.clone(),
@@ -875,13 +1045,14 @@ fn merge_result(cards: &mut BTreeMap<(String, String), BrowseCard>, mut incoming
 }
 
 fn enrich_price_deferrals(db: &Connection, rows: &mut [BrowseCard]) -> Result<(), InventoryError> {
-    if rows.is_empty() || !table_exists(db, "comc_sync_price_deferral")? {
+    if rows.is_empty() || !table_exists(db, "comc_sync_price_deferral")?
+        || !has_column(db, "comc_sync_price_deferral", "raw_only")? {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
     let mut statement = tx.prepare(
         "SELECT sold_on, price_cents, checked_at, recheck_at, reason FROM comc_sync_price_deferral
-         WHERE source_url = ?1 AND catalog_id = ?2
+         WHERE source_url = ?1 AND catalog_id = ?2 AND raw_only = 1
            AND julianday(recheck_at) > julianday(checked_at)",
     )?;
     // Use the source URL primary key. Preserve verified evidence when the

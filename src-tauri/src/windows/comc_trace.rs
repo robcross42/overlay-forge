@@ -78,6 +78,10 @@ impl ScanStepTrace {
         self.0.as_ref().is_some_and(|step| step.detailed)
     }
 
+    pub(super) fn has_pending_rate_limit() -> bool {
+        PENDING_RATE_LIMIT.load(Ordering::Acquire) != 0
+    }
+
     pub(crate) fn take_rate_limit_ms() -> Option<u64> {
         PENDING_RATE_LIMIT.swap(0, Ordering::AcqRel).checked_sub(1)
     }
@@ -96,13 +100,17 @@ impl ScanStepTrace {
     }
 
     pub(crate) fn log_rate_limit(&self, event: std::fmt::Arguments<'_>) {
+        self.log_http_event("comc-rate-limit", event);
+    }
+
+    fn log_http_event(&self, prefix: &str, event: std::fmt::Arguments<'_>) {
         if let Some(step) = &self.0 {
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis();
             eprintln!(
-                "comc-rate-limit ts_ms={timestamp} run={} step={} phase={} {event}",
+                "{prefix} ts_ms={timestamp} run={} step={} phase={} {event}",
                 step.run, step.id, step.phase
             );
         }
@@ -428,10 +436,16 @@ impl ComcTrace {
             let reported = Arc::new(AtomicBool::new(false));
             let observe = move |resource: &WebResource| {
                 let Some(response) = resource.response() else { return };
-                if response.status_code() != 429
-                    || !is_comc_response(response.uri().as_deref().unwrap_or_default())
-                    || reported.swap(true, Ordering::Relaxed)
-                {
+                let status = response.status_code();
+                if !(400..600).contains(&status) || reported.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+                let comc = is_comc_response(response.uri().as_deref().unwrap_or_default());
+                if status != 429 || !comc {
+                    scan.log_http_event(
+                        "comc-resource-http",
+                        format_args!("request={id} status={status} comc_origin={comc}"),
+                    );
                     return;
                 }
                 if let Some(headers) = response.http_headers() {

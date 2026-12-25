@@ -1,6 +1,6 @@
 import { ComcSync } from "./ComcSync";
 import { HockeyBrowse } from "./HockeyBrowse";
-import type { SearchCriteria } from "./comcSearch";
+import type { SearchResultTarget } from "./comcSearch";
 import { nativeHockeyTransport, type HockeyTransport } from "./hockeyTransport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComcInventory, type InventoryRefresh, type InventoryTransport } from "../../modules/hockey-cards/src/ComcInventory";
@@ -33,8 +33,8 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
   const [section, setSection] = useState<HockeySection>("inventory");
   const [requestedCard, setRequestedCard] = useState(observedCard);
   const previousObservation = useRef(observedCard);
-  const [requestedCriteria, setRequestedCriteria] = useState<SearchCriteria>();
-  const [requestedResults, setRequestedResults] = useState<{ criteria: SearchCriteria }>();
+  const [requestedSearch, setRequestedSearch] = useState<SearchResultTarget>();
+  const [requestedResults, setRequestedResults] = useState<SearchResultTarget>();
   const pane = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
   const [available, setAvailable] = useState<HockeyAvailability>();
@@ -61,7 +61,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
     [transport],
   );
   const sales = useCallback<SalesTransport>(
-    card => transport.command("hockey_saved_sales", { query: { card } }),
+    (card, allConditions) => transport.command("hockey_saved_sales", { query: { card, allConditions } }),
     [transport],
   );
   const refresh = useCallback<InventoryRefresh>(
@@ -92,13 +92,13 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
     setSection("sales");
   }
 
-  function scanCriteria(criteria: SearchCriteria) {
-    setRequestedCriteria({ ...criteria });
+  function scanSearch(target: SearchResultTarget) {
+    setRequestedSearch({ ...target });
     setSection("scan");
   }
 
-  function viewResults(criteria: SearchCriteria) {
-    setRequestedResults({ criteria: { ...criteria } });
+  function viewResults(target: SearchResultTarget) {
+    setRequestedResults({ ...target });
     setSection("browse");
   }
 
@@ -146,11 +146,11 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
       </section>
       <section id="hockey-browse" hidden={section !== "browse"} aria-label="Browse">
         {available?.sales && <HockeyBrowse key={sessionId} transport={transport} visible={section === "browse"} revision={revision}
-          requestedResults={requestedResults} onScan={scanCriteria} onViewSales={viewSales} />}
+          requestedResults={requestedResults} onScan={scanSearch} onViewSales={viewSales} />}
         {available && !available.sales && <p>The saved catalogue is unavailable.</p>}
       </section>
       <section id="hockey-scan" hidden={section !== "scan"} aria-label="Scan">
-        {(available?.sync ?? available?.inventoryRefresh) && available?.sales ? <ComcSync key={sessionId} transport={transport} revision={revision} requestedCriteria={requestedCriteria} onViewResults={viewResults}
+        {(available?.sync ?? available?.inventoryRefresh) && available?.sales ? <ComcSync key={sessionId} transport={transport} revision={revision} requestedSearch={requestedSearch} onViewResults={viewResults}
           onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />
           : available && <p>COMC sync is unavailable.</p>}
         <div className="hockey-hourly">

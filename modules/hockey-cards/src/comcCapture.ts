@@ -163,13 +163,13 @@ export async function readSalesCapture(
     if (number > salesPageLimit || (requested && Number(requested[1]) !== number))
       throw new Error("COMC returned an unexpected Recent Sales page in the HAR.");
 
-    const catalogId = url.pathname.split("/")[6];
-    const card = cards.get(catalogId) ?? { sourceUrl: origin + url.pathname, pages: new Map() };
+    const sourceUrl = origin + url.pathname;
+    const card = cards.get(sourceUrl) ?? { sourceUrl, pages: new Map() };
     const previous = card.pages.get(number);
     if (previous && JSON.stringify(previous) !== JSON.stringify(page.sales))
       throw new Error("A Recent Sales page changed during capture. Capture the pages again.");
     card.pages.set(number, page.sales);
-    cards.set(catalogId, card);
+    cards.set(sourceUrl, card);
   }
   if (!cards.size)
     throw new Error("This HAR has no completed Recent Sales rows from a COMC Hockey card.");

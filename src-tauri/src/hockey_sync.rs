@@ -40,7 +40,9 @@ impl StepFailure {
             ComcPageError::NeedsSignIn => {
                 Self::Fatal(with_context("Connect COMC, then resume the sync.".into()))
             }
-            ComcPageError::ActionRequired(message) => Self::Fatal(with_context(message)),
+            ComcPageError::ActionRequired(message) | ComcPageError::NeedsBrowserVerification(message) => {
+                Self::Fatal(with_context(message))
+            }
             ComcPageError::Unavailable(message) => Self::Provider(with_context(message)),
             ComcPageError::Transient {
                 message,
@@ -97,7 +99,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-fn record_backoff(
+pub(crate) fn record_backoff(
     sync: &ComcSync<'_>,
     previous: Option<hockey_comc_inventory::sync::RateLimitBackoff>,
     retry_after_ms: u64,
@@ -126,7 +128,8 @@ pub(crate) fn run_step(
     start: bool,
 ) -> Result<StepOutcome, StepFailure> {
     use crate::{
-        hockey_inventory::InventoryRefresh, profiles::ProfileService, windows::ScanStepTrace,
+        comc_pacing::Pacing, hockey_inventory::InventoryRefresh, profiles::ProfileService,
+        windows::ScanStepTrace,
     };
     use hockey_comc_inventory::{
         activity::ActivityReason,
@@ -159,6 +162,11 @@ pub(crate) fn run_step(
     if previous_backoff.is_some_and(|backoff| backoff.retry_at_ms > now_ms()) {
         return Ok(StepOutcome::Waiting);
     }
+    let pacing = if matches!(&work, SyncStep::Sales { .. }) {
+        Pacing::SalesCheck
+    } else {
+        Pacing::Standard
+    };
     let finished = matches!(&work, SyncStep::Finished);
     let phase = match &work {
         SyncStep::Inventory => "inventory",
@@ -271,7 +279,7 @@ pub(crate) fn run_step(
                         checkpoint.overlap_row_count()
                     ));
                     let data = browser
-                        .refresh_recent_sales(&url, Some(checkpoint))
+                        .refresh_recent_sales(&url, checkpoint)
                         .map_err(|error| {
                             StepFailure::page(error, Some(format!("COMC catalogue ID {id}")))
                         })?;
@@ -334,7 +342,7 @@ pub(crate) fn run_step(
                 SyncStep::Finished | SyncStep::DeferredSales { .. } => {}
             }
             trace.log(format_args!("storage_committed"));
-            let pace = crate::comc_pacing::after_step(step_started.elapsed());
+            let pace = pacing.after_step(step_started.elapsed());
             trace.log(format_args!("pacing_started wait_ms={}", pace.as_millis()));
             thread::sleep(pace);
         }
