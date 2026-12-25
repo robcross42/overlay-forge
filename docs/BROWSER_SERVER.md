@@ -231,9 +231,29 @@ On December 25, 2026, Young Guns run 48 finished 2,372 of 2,372 sales checks in 
 | Save the result | 11 ms | 13 ms |
 | Pacing through step completion | 54 ms | 55 ms |
 
-The TCP-header capture covered all sales checks and saw 17 new connections, with a median 16.1 ms from SYN to SYN-ACK. Most sales checks reused an existing connection. The fetch-to-headers measurement includes network transit and provider response time. COMC processing time and complete TLS negotiation time remain unmeasured. The capture used one 9.45 MB file without rotation.
+The TCP-header capture covered all sales checks and saw 17 new connections, with a median 16.1 ms from SYN to SYN-ACK. Most sales checks reused an existing connection. The capture used one 9.45 MB file without rotation.
 
-In the preceding run, the 297-check segment at 100 ms pacing had a median check interval of 516 ms. Its final 1,392 checks at 50 ms had the same 454 ms median as run 48. The 50 ms setting remains the default for background sales checks.
+#### Windows tunnel follow-up
+
+The owner started Young Guns run 49 from the Windows browser over the existing SSH tunnel and confirmed it finished. The Ubuntu worker completed 2,372 of 2,372 sales checks in 23 minutes 33 seconds, with 80 discovery pages, zero discovery gaps, and four new sale rows. Discovery and queue preparation took about 96 seconds. The trace recorded three non-COMC HTTP 400 responses and no COMC 4xx or 5xx responses or rate-limit cooldowns.
+
+| Run 49 sample | Median between check starts | Median fetch to response headers | Median HTML body download |
+| --- | ---: | ---: | ---: |
+| Overall | 468 ms | 338 ms | 2 ms |
+| First 31 paired checks | 1,434 ms | 1,285 ms | 60 ms |
+| Last 30 paired checks | 396 ms | 307 ms | 1 ms |
+
+The run recorded 2,372 fetch timings. The overall medians use the 2,371 checks that have both a fetch timing and a following check start. The slow stretch appeared in the Ubuntu worker's own timings and subsided during the run. The tunnel carried browser controls and status updates. COMC requests originated on Ubuntu throughout.
+
+The fetch-to-headers timer starts with the authenticated HTTP GET for the card page and stops when the browser receives the response status and headers. It includes network transit and the time Cloudflare and COMC take to start responding. Ubuntu observed a TCP round-trip estimate of about 14 ms on an established COMC connection during run 49. The much longer and more variable header wait accounted for most of the change in scan speed. These measurements cannot separate Cloudflare processing, COMC backend processing, and TLS setup on new connections.
+
+#### Changes that reduced scan overhead
+
+- Switched background sales checks from full-page navigation to an authenticated HTML fetch in the existing COMC session. The scanner parses the Recent Sales table from the returned HTML without loading image assets. The first table is embedded in the card page, and additional sales pages use a POST back to the same card URL. No rows-only endpoint was verified in this investigation.
+- Reduced the sales-check base wait from 100 ms to 50 ms while retaining a 375 ms minimum between starts. In the preceding pacing trial, the median interval was 516 ms across 297 checks at 100 ms and 454 ms across the final 1,392 checks at 50 ms. Other sync steps retain the 100 ms base wait.
+- Kept COMC error handling and checkpoint recovery in place. HTTP 429 triggers the saved cooldown and honors provider Retry-After. Other HTTP errors follow the existing status-specific handling. The scanner can resume from its saved checkpoint.
+
+The 50 ms default remains in use. In the steady part of the Windows-triggered run, transferring the HTML took about 1 ms. Reducing the HTML payload would target that transfer time. A faster response from COMC would address the larger delay before the transfer begins.
 
 ### COMC card index
 
