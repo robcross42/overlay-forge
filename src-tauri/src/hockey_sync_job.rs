@@ -18,7 +18,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-const RETRY_DELAYS_MS: [u64; 3] = [0, 2_500, 15_000];
+const RETRY_DELAYS_MS: [u64; 3] = [0, 1_250, 7_500];
 
 #[derive(Default)]
 struct Runtime {

@@ -170,7 +170,7 @@ export function ComcSync({ transport, revision, requestedSearch, onProgress, onV
           }
         }
       }
-      if (active) timer = window.setTimeout(refresh, 500);
+      if (active) timer = window.setTimeout(refresh, 250);
     }
     void refresh();
     return () => {
@@ -218,7 +218,7 @@ export function ComcSync({ transport, revision, requestedSearch, onProgress, onV
       const current = Date.now();
       setNow(current);
       if (current >= deadline) window.clearInterval(timer);
-    }, 125);
+    }, 63);
     return () => window.clearInterval(timer);
   }, [deadline]);
 

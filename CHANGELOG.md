@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.4 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 00:27:28 EST - Halve built-in COMC sync waits again for the Young Guns pacing trial while honoring provider Retry-After minimums (#122).
+
 ## 1.21.2 - 2026-12-24
 
 ### 2026-12-24
