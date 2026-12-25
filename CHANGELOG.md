@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.21.11 - 2026-12-25
+
+### 2026-12-25
+
+#### Added
+
+- 03:30:36 EST - Add a Run scan button to each saved COMC search so it can run independently (#120).
+
 ## 1.21.10 - 2026-12-25
 
 ### 2026-12-25
