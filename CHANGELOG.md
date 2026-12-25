@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.5 - 2026-12-25
+
+### 2026-12-25
+
+#### Added
+
+- 00:36:25 EST - Add a local development probe to compare COMC Recent Sales navigation with a signed-in HTML fetch using the same parser. Handle all HTTP 4xx and 5xx responses with status-specific pause, retry, cooldown or resource logging (#122).
+
 ## 1.21.4 - 2026-12-25
 
 ### 2026-12-25

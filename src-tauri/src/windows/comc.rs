@@ -111,10 +111,14 @@ impl ComcResponse {
             ComcPageError::ActionRequired(format!(
                 "{message} Open Connect COMC before retrying. {RECOVERY_ACTION}"
             ))
-        } else if matches!(self.status, 408 | 500 | 502 | 503 | 504) {
-            ComcPageError::transient(message, self.retry_after_ms)
         } else {
-            ComcPageError::Unavailable(message)
+            match self.status {
+                408 | 429 | 500..=599 => ComcPageError::transient(message, self.retry_after_ms),
+                404 | 410 => ComcPageError::Unavailable(format!(
+                    "{message} The requested COMC page is unavailable."
+                )),
+                _ => ComcPageError::Unavailable(message),
+            }
         }
     }
 }
@@ -199,6 +203,8 @@ enum PageResult {
         capture: Capture,
         #[serde(default, rename = "documentTiming")]
         document_timing: Option<[f64; 5]>,
+        #[serde(default, rename = "fetchTiming")]
+        fetch_timing: Option<[f64; 2]>,
     },
     HttpError {
         access: ComcResponse,
@@ -1059,7 +1065,18 @@ fn comc_script(expression: &str) -> Option<String> {
     Some(format!("(() => {{ {parser}\nreturn {expression}; }})()"))
 }
 
-fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -> String {
+#[derive(Clone, Copy)]
+enum RecentSalesSource {
+    Navigation,
+    #[cfg(debug_assertions)]
+    Fetch,
+}
+
+fn recent_sales_script(
+    source: &str,
+    checkpoint: Option<&SalesReadCheckpoint>,
+    page_source: RecentSalesSource,
+) -> String {
     let (inventory, _) = INVENTORY_PARSER
         .rsplit_once("\nexport ")
         .unwrap_or_default();
@@ -1072,7 +1089,41 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
         "salesPageLimit".to_owned()
     };
     let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
-    let signed_in = comc_script("isComcSignedIn(document, location)").unwrap_or_default();
+    let signed_in = comc_script("isComcSignedIn(salesPage, salesUrl)").unwrap_or_default();
+    let load_page = match page_source {
+        RecentSalesSource::Navigation => r#"
+            const salesPage = document;
+            const salesUrl = new URL(location.href);
+            if (document.readyState === 'loading') {
+                await new Promise(resolve => document.addEventListener(
+                    'DOMContentLoaded', resolve, { once: true }));
+            }
+        "#,
+        #[cfg(debug_assertions)]
+        RecentSalesSource::Fetch => r#"
+            const salesUrl = new URL(sourceUrl);
+            if (salesUrl.origin !== location.origin) {
+                return {error: 'Open the signed-in COMC browser before fetching Recent Sales.'};
+            }
+            const started = performance.now();
+            const response = await fetch(salesUrl.href, {
+                credentials: 'same-origin',
+                redirect: 'error',
+                cache: 'no-store',
+                signal: AbortSignal.timeout(5000),
+            });
+            const headers = performance.now();
+            if (!response.ok || response.headers.get('cf-mitigated')?.toLowerCase() === 'challenge') {
+                throw new ComcHttpError(response, 'COMC card HTML GET');
+            }
+            const html = await response.text();
+            fetchTiming = [headers - started, performance.now() - headers];
+            const salesPage = parseComcHtml(html);
+            if (!salesPage.querySelector('meta[itemprop="priceCurrency"]')) {
+                return {error: 'COMC did not return a readable card page.'};
+            }
+        "#,
+    };
     let pace_ms = crate::comc_pacing::delay_ms();
     format!(
         "const {{ComcHttpError, defaultComcPagePaceMs, parseComcHtml, visibleText}} = (() => {{
@@ -1080,15 +1131,15 @@ fn recent_sales_script(source: &str, checkpoint: Option<&SalesReadCheckpoint>) -
             return {{ComcHttpError, defaultComcPagePaceMs, parseComcHtml, visibleText}};
         }})();
         {reader}
-        if (document.readyState === 'loading') {{
-            await new Promise(resolve => document.addEventListener(
-                'DOMContentLoaded', resolve, {{ once: true }}));
-        }}
-        if (!({signed_in})) {{
-            return {{needsSignIn: true}};
-        }}
+        const sourceUrl = {source};
+        let fetchTiming = null;
         try {{
-            return {{capture: await readAllRecentSales(document, {source}, {checkpoint}, {max_pages}, {pace_ms})}};
+            {load_page}
+            if (!({signed_in})) return {{needsSignIn: true}};
+            return {{
+                capture: await readAllRecentSales(salesPage, sourceUrl, {checkpoint}, {max_pages}, {pace_ms}),
+                fetchTiming
+            }};
         }} catch (error) {{
             if (error instanceof ComcHttpError) {{
                 return {{access: error.access, step: error.step}};
@@ -1230,11 +1281,34 @@ impl ComcWatchBrowser {
             CaptureKind::RecentSales,
             Duration::from_secs(1230),
             checkpoint,
+            RecentSalesSource::Navigation,
         )? {
             Capture::RecentSales(sales) => Ok(sales),
             _ => Err(ComcPageError::unavailable(
                 "Invalid COMC Recent Sales response.",
             )),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_recent_sales(
+        &self,
+        source: &str,
+        checkpoint: SalesReadCheckpoint,
+        fetch: bool,
+    ) -> Result<RecentSalesCapture, ComcPageError> {
+        if !fetch {
+            return self.refresh_recent_sales(source, Some(checkpoint));
+        }
+        match self.read_with_checkpoint(
+            source,
+            CaptureKind::RecentSales,
+            Duration::from_secs(7),
+            Some(checkpoint),
+            RecentSalesSource::Fetch,
+        )? {
+            Capture::RecentSales(sales) => Ok(sales),
+            _ => Err(ComcPageError::unavailable("Invalid fetched Recent Sales response.")),
         }
     }
 
@@ -1307,7 +1381,7 @@ impl ComcWatchBrowser {
     }
 
     fn read(&self, destination: &str, kind: CaptureKind, timeout: Duration) -> PageReply {
-        self.read_with_checkpoint(destination, kind, timeout, None)
+        self.read_with_checkpoint(destination, kind, timeout, None, RecentSalesSource::Navigation)
     }
 
     fn read_with_checkpoint(
@@ -1316,12 +1390,21 @@ impl ComcWatchBrowser {
         kind: CaptureKind,
         timeout: Duration,
         sales_checkpoint: Option<SalesReadCheckpoint>,
+        page_source: RecentSalesSource,
     ) -> PageReply {
         let url = Url::parse(destination)
             .map_err(|_| ComcPageError::unavailable("Invalid COMC page."))?;
         let app = self.window.app_handle();
         let state = app.state::<crate::AppState>();
         let (send, receive) = mpsc::sync_channel(2);
+        #[cfg(debug_assertions)]
+        let fetch_reader = match page_source {
+            RecentSalesSource::Navigation => None,
+            RecentSalesSource::Fetch => Some((
+                recent_sales_script(url.as_str(), sales_checkpoint.as_ref(), page_source),
+                send.clone(),
+            )),
+        };
         {
             let session = state.windows.comc_session.try_lock()
                 .map_err(|_| ComcPageError::unavailable("The COMC browser is busy."))?;
@@ -1341,7 +1424,7 @@ impl ComcWatchBrowser {
                 url: url.clone(),
                 kind,
                 sales_checkpoint,
-                evaluating: false,
+                evaluating: !matches!(page_source, RecentSalesSource::Navigation),
                 challenge: None,
                 started: Instant::now(),
                 identity: Arc::new(()),
@@ -1349,11 +1432,36 @@ impl ComcWatchBrowser {
                 send,
             });
         }
-        self.scan_trace.log(format_args!("navigation_requested"));
+        let load = match page_source {
+            RecentSalesSource::Navigation => {
+                self.scan_trace.log(format_args!("navigation_requested"));
+                navigate_comc_view(&self.window, url.as_str(), false)
+                    .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
+            }
+            #[cfg(debug_assertions)]
+            RecentSalesSource::Fetch => {
+                let trace = self.scan_trace.clone();
+                let started = Instant::now();
+                let (reader, send) = fetch_reader.expect("fetch reader prepared for a fetch");
+                self.window.with_webview(move |view| {
+                    let page = view.inner();
+                    trace.log(format_args!("parser_started"));
+                    page.call_async_javascript_function(
+                        &trace.reader_script(reader),
+                        None,
+                        Some(COMC_SCRIPT_WORLD),
+                        None,
+                        None::<&webkit2gtk::gio::Cancellable>,
+                        move |result| {
+                            let reply = decode_page_result(result, 1024 * 1024, kind, started, &trace);
+                            let _ = send.try_send(PageEvent::Complete(reply));
+                        },
+                    );
+                }).map_err(|_| ComcPageError::unavailable("Could not open the COMC card reader."))
+            }
+        };
         let mut outcome = "verification-interrupted";
-        let result = navigate_comc_view(&self.window, url.as_str(), false)
-            .map_err(|_| ComcPageError::unavailable("Could not navigate to the COMC page."))
-            .and_then(|()| {
+        let result = load.and_then(|()| {
                 let load_timeout = timeout.min(PAGE_TIMEOUT);
                 let verification_timeout = if matches!(kind, CaptureKind::RecentSales) {
                     RECENT_SALES_VERIFICATION_TIMEOUT
@@ -1415,11 +1523,81 @@ impl ComcWatchBrowser {
             Ok(Capture::Inventory(_) | Capture::RecentSales(_) | Capture::Catalog(_)) => {
                 crate::hockey_watch::confirmed_sign_in(app);
             }
-            Err(ComcPageError::NeedsSignIn) => crate::hockey_watch::reset_connection(app),
+            Err(ComcPageError::NeedsSignIn) if matches!(page_source, RecentSalesSource::Navigation) => {
+                crate::hockey_watch::reset_connection(app);
+            }
             _ => {}
         }
         result
     }
+}
+
+fn decode_page_result(
+    result: Result<javascriptcore::Value, glib::Error>,
+    maximum: usize,
+    kind: CaptureKind,
+    started: Instant,
+    trace: &ScanStepTrace,
+) -> PageReply {
+    let response = result
+        .ok()
+        .and_then(|value| value.to_json(0))
+        .filter(|json| json.len() <= maximum)
+        .and_then(|json| serde_json::from_str::<ReaderResult>(&json).ok());
+    let response = response.map(|value| match value {
+        ReaderResult::Traced { result, rate_limit_retry_after_ms } => {
+            if let Some(delay) = rate_limit_retry_after_ms {
+                trace.observe_rate_limit(delay, "reader");
+            }
+            result
+        }
+        ReaderResult::Original(result) => result,
+    });
+    let reply = match response {
+        Some(PageResult::Capture { capture, document_timing, fetch_timing }) => {
+            if let Some([headers, body]) = fetch_timing {
+                trace.log(format_args!("fetch_timing_ms headers={headers:.1} body={body:.1}"));
+            }
+            if let Some([response_start, response_end, interactive, dom_ready, load]) = document_timing {
+                trace.log(format_args!(
+                    "document_timing_ms response_start={response_start:.1} response_end={response_end:.1} dom_interactive={interactive:.1} dom_ready={dom_ready:.1} load={load:.1}"
+                ));
+            }
+            Ok(capture)
+        },
+        Some(PageResult::NeedsSignIn {
+            needs_sign_in: true,
+        }) => Err(ComcPageError::NeedsSignIn),
+        Some(PageResult::HttpError { access, step }) => {
+            let phase = match kind {
+                CaptureKind::RecentSales if step == "COMC card HTML GET" => "recent-sales-card-fetch",
+                CaptureKind::RecentSales => "recent-sales-pagination",
+                CaptureKind::Inventory { .. } => "inventory-pagination",
+                _ => kind.phase(),
+            };
+            access.log(phase, "http-error", started.elapsed());
+            Err(access.blocked(&step))
+        }
+        Some(PageResult::ReaderTimeout { reader_timeout: true }) => {
+            Err(kind.timeout(true))
+        }
+        Some(PageResult::Failed { error }) => {
+            Err(ComcPageError::Unavailable(error))
+        }
+        Some(PageResult::InventoryError { messages }) => {
+            Err(ComcPageError::Unavailable(
+                messages
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "COMC inventory refresh failed.".into()),
+            ))
+        }
+        _ => Err(ComcPageError::unavailable(
+            "Could not read the completed COMC page.",
+        )),
+    };
+    trace.log(format_args!("parser_finished success={}", reply.is_ok()));
+    reply
 }
 
 impl PendingPage {
@@ -1643,60 +1821,7 @@ impl PendingPage {
                 scan_trace.log(format_args!("parser_started"));
                 let result_trace = scan_trace.clone();
                 let handle_result = move |result: Result<javascriptcore::Value, glib::Error>| {
-                    let response = result
-                        .ok()
-                        .and_then(|value| value.to_json(0))
-                        .filter(|json| json.len() <= maximum)
-                        .and_then(|json| serde_json::from_str::<ReaderResult>(&json).ok());
-                    let response = response.map(|value| match value {
-                        ReaderResult::Traced { result, rate_limit_retry_after_ms } => {
-                            if let Some(delay) = rate_limit_retry_after_ms {
-                                result_trace.observe_rate_limit(delay, "reader");
-                            }
-                            result
-                        }
-                        ReaderResult::Original(result) => result,
-                    });
-                    let reply = match response {
-                        Some(PageResult::Capture { capture, document_timing }) => {
-                            if let Some([response_start, response_end, interactive, dom_ready, load]) = document_timing {
-                                result_trace.log(format_args!(
-                                    "document_timing_ms response_start={response_start:.1} response_end={response_end:.1} dom_interactive={interactive:.1} dom_ready={dom_ready:.1} load={load:.1}"
-                                ));
-                            }
-                            Ok(capture)
-                        },
-                        Some(PageResult::NeedsSignIn {
-                            needs_sign_in: true,
-                        }) => Err(ComcPageError::NeedsSignIn),
-                        Some(PageResult::HttpError { access, step }) => {
-                            let phase = match kind {
-                                CaptureKind::RecentSales => "recent-sales-pagination",
-                                CaptureKind::Inventory { .. } => "inventory-pagination",
-                                _ => kind.phase(),
-                            };
-                            access.log(phase, "http-error", started.elapsed());
-                            Err(access.blocked(&step))
-                        }
-                        Some(PageResult::ReaderTimeout { reader_timeout: true }) => {
-                            Err(kind.timeout(true))
-                        }
-                        Some(PageResult::Failed { error }) => {
-                            Err(ComcPageError::Unavailable(error))
-                        }
-                        Some(PageResult::InventoryError { messages }) => {
-                            Err(ComcPageError::Unavailable(
-                                messages
-                                    .last()
-                                    .cloned()
-                                    .unwrap_or_else(|| "COMC inventory refresh failed.".into()),
-                            ))
-                        }
-                        _ => Err(ComcPageError::unavailable(
-                            "Could not read the completed COMC page.",
-                        )),
-                    };
-                    result_trace.log(format_args!("parser_finished success={}", reply.is_ok()));
+                    let reply = decode_page_result(result, maximum, kind, started, &result_trace);
                     let _ = send.try_send(PageEvent::Complete(reply));
                 };
                 match kind {
@@ -1737,7 +1862,7 @@ impl PendingPage {
                     CaptureKind::RecentSales => {
                         webview.call_async_javascript_function(
                             &scan_trace.reader_script(recent_sales_script(
-                                expected_url.as_str(), sales_checkpoint.as_ref()
+                                expected_url.as_str(), sales_checkpoint.as_ref(), RecentSalesSource::Navigation,
                             )),
                             None,
                             Some(COMC_SCRIPT_WORLD),

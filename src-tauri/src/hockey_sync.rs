@@ -97,7 +97,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-fn record_backoff(
+pub(crate) fn record_backoff(
     sync: &ComcSync<'_>,
     previous: Option<hockey_comc_inventory::sync::RateLimitBackoff>,
     retry_after_ms: u64,
