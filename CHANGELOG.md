@@ -18,6 +18,14 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## 1.21.8 - 2026-12-25
+
+### 2026-12-25
+
+#### Changed
+
+- 01:51:52 EST - Default background COMC sales checks to a 50 ms base wait and record the completed Young Guns run as the pacing baseline (#122).
+
 ## 1.21.7 - 2026-12-25
 
 ### 2026-12-25

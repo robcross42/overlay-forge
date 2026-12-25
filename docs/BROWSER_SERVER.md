@@ -209,11 +209,22 @@ When COMC sends a confirmed Cloudflare challenge during an interactive scan, Ove
 
 On Ubuntu, sign-in and scan access failures and challenge outcomes are logged to the desktop application's journal as `comc-access` events. Entries include the phase, HTTP status when available, confirmed challenge flag, outcome, and elapsed time. The journal timestamps each event. These entries are available with detailed tracing disabled and omit URLs, cookies, and credentials.
 
-The app waits at least 100 ms after each successful manual COMC sync step and between subsequent inventory or Recent Sales pages. It also enforces a minimum 375 ms interval between successful sync step starts, limiting batches of quickly completed card reads to about 160 new steps per minute. Local Ubuntu preview runs can override the base delay with `OVERLAY_FORGE_COMC_SYNC_PACE_MS` (50–5,000 ms); unset or invalid values use the default. The minimum step interval applies to every trial.
+Background COMC sales checks wait at least 50 ms after each successful step. Other sync steps, inventory pagination, and explicit Recent Sales pagination use a 100 ms base wait. Successful sync steps start at least 375 ms apart. Local Ubuntu preview runs can override the base waits with `OVERLAY_FORGE_COMC_SYNC_PACE_MS` (50–5,000 ms). An unset or invalid override uses the defaults. A longer provider Retry-After takes precedence.
 
 HTTP 429 responses from COMC trigger a saved cooldown after the current sync step, including resource-level responses during a successful card read. The first cooldown is 1.25 seconds and doubles after consecutive rate-limited steps, up to 75 seconds, unless a longer provider Retry-After value applies. Scan displays the remaining time and automatically resumes when it expires. A successful step with no 429 resets the backoff. Stop keeps the queue and any active cooldown for a later resume. Verified data from a successful step is preserved; a provider read that fails during rate limiting remains pending. Other HTTP 4xx and 5xx resource responses are recorded with their status and scan step. A background resource error leaves a successful card capture usable.
 
 For a paired Recent Sales read comparison, start the Ubuntu debug desktop with `OVERLAY_FORGE_COMC_SALES_TRIAL=1` and `OVERLAY_FORGE_COMC_SCAN_TRACE=1` while the sync is paused. The existing owner-authenticated private Unix socket accepts the development-only `probe_recent_sales` action with `sourceUrl` and `fetch`. For each valid card URL, compare a normal navigation with a same-origin HTML fetch in the already signed-in COMC view. Warm the view with a navigation first and alternate the method order across cards. Both probes use the same one-page parser and configured pacing. They return read duration, page count, and rows without writing sales or advancing the sync. Any observed HTTP 429 uses the existing saved cooldown.
+
+### Young Guns pacing baseline
+
+The December 25, 2026 Young Guns collection run finished all 2,414 sales checks, read 80 listing pages with zero discovery gaps, and saved 333 new sales rows. The full run took 46 minutes 24 seconds of wall time, including verification, pauses, restarts, and a three-minute provider cooldown.
+
+| Recent Sales segment | Checks completed | Elapsed | Median between check starts | Logged COMC requests |
+| --- | ---: | ---: | ---: | ---: |
+| 100 ms pacing after verification recovery | 297 | 2 min 54 s | 516 ms | 325 |
+| 50 ms pacing through completion | 1,392 | 10 min 54 s | 454 ms | 1,420 |
+
+Both comparison segments used authenticated HTML fetch after establishing the COMC origin and a 375 ms minimum between step starts. The 50 ms segment completed about 128 checks per minute. It recorded two HTTP 400 responses from background resources on non-COMC hosts and zero COMC 4xx or 5xx responses. WebKit's logged request counts include document and resource sends. This run provides a measured comparison at these settings. It does not establish COMC's rate limit or guarantee the same throughput on another run.
 
 ### COMC card index
 

@@ -128,7 +128,8 @@ pub(crate) fn run_step(
     start: bool,
 ) -> Result<StepOutcome, StepFailure> {
     use crate::{
-        hockey_inventory::InventoryRefresh, profiles::ProfileService, windows::ScanStepTrace,
+        comc_pacing::Pacing, hockey_inventory::InventoryRefresh, profiles::ProfileService,
+        windows::ScanStepTrace,
     };
     use hockey_comc_inventory::{
         activity::ActivityReason,
@@ -161,6 +162,11 @@ pub(crate) fn run_step(
     if previous_backoff.is_some_and(|backoff| backoff.retry_at_ms > now_ms()) {
         return Ok(StepOutcome::Waiting);
     }
+    let pacing = if matches!(&work, SyncStep::Sales { .. }) {
+        Pacing::SalesCheck
+    } else {
+        Pacing::Standard
+    };
     let finished = matches!(&work, SyncStep::Finished);
     let phase = match &work {
         SyncStep::Inventory => "inventory",
@@ -336,7 +342,7 @@ pub(crate) fn run_step(
                 SyncStep::Finished | SyncStep::DeferredSales { .. } => {}
             }
             trace.log(format_args!("storage_committed"));
-            let pace = crate::comc_pacing::after_step(step_started.elapsed());
+            let pace = pacing.after_step(step_started.elapsed());
             trace.log(format_args!("pacing_started wait_ms={}", pace.as_millis()));
             thread::sleep(pace);
         }

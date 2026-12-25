@@ -1,5 +1,6 @@
 //! Opt-in local comparison of one Recent Sales read against the existing navigator.
 use crate::{
+    comc_pacing::Pacing,
     hockey_sync::{now_ms, record_backoff},
     hockey_sync_job,
     profiles::ProfileService,
@@ -60,7 +61,7 @@ pub(crate) fn probe(
     let started = Instant::now();
     let response = browser.probe_recent_sales(source, checkpoint, fetch);
     let elapsed_ms = started.elapsed().as_millis();
-    thread::sleep(crate::comc_pacing::after_step(started.elapsed()));
+    thread::sleep(Pacing::SalesCheck.after_step(started.elapsed()));
     trace.log(format_args!("trial_finished read_ms={elapsed_ms}"));
     if let Some(delay) = ScanStepTrace::take_rate_limit_ms() {
         record_backoff(&sync, cooldown, delay, None).map_err(|error| error.message().to_owned())?;

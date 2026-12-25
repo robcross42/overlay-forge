@@ -3,7 +3,7 @@ use super::{
     comc_trace::{self, ScanStepTrace},
     WindowKind, WindowManager,
 };
-use crate::{comc_credentials::ComcCredentials, profiles::ProfileService};
+use crate::{comc_credentials::ComcCredentials, comc_pacing::Pacing, profiles::ProfileService};
 use hockey_comc_inventory::{
     activity::{ActivityReason, SalesActivity},
     catalog_index::CatalogPage, import::InventoryCapture, market::{AuctionListing, MarketView, valid_auction_url},
@@ -1085,10 +1085,10 @@ fn recent_sales_script(
     let (_, reader) = RECENT_SALES_READER.split_once('\n').unwrap_or_default();
     let (reader, _) = reader.rsplit_once("\nexport ").unwrap_or_default();
     let source = serde_json::to_string(source).expect("serializing a string cannot fail");
-    let max_pages = if checkpoint.is_some() {
-        SYNC_RECENT_SALES_PAGES.to_string()
+    let (max_pages, pacing) = if checkpoint.is_some() {
+        (SYNC_RECENT_SALES_PAGES.to_string(), Pacing::SalesCheck)
     } else {
-        "salesPageLimit".to_owned()
+        ("salesPageLimit".to_owned(), Pacing::Standard)
     };
     let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
     let signed_in = comc_script("isComcSignedIn(salesPage, salesUrl)").unwrap_or_default();
@@ -1125,7 +1125,7 @@ fn recent_sales_script(
             }
         "#,
     };
-    let pace_ms = crate::comc_pacing::delay_ms();
+    let pace_ms = pacing.delay_ms();
     format!(
         "const {{ComcHttpError, defaultComcPagePaceMs, parseComcHtml, visibleText}} = (() => {{
             {inventory}
@@ -1294,7 +1294,7 @@ impl ComcWatchBrowser {
             {
                 // Give COMC the normal visible browser verification flow, at the
                 // same pacing used between steps. The capture remains pending.
-                std::thread::sleep(crate::comc_pacing::after_step(started.elapsed()));
+                std::thread::sleep(Pacing::SalesCheck.after_step(started.elapsed()));
                 if ScanStepTrace::has_pending_rate_limit() {
                     return Err(ComcPageError::NeedsBrowserVerification(
                         "Wait for COMC's rate-limit cooldown before verifying.".into(),
@@ -1873,7 +1873,7 @@ impl PendingPage {
                         let (parser, _) = INVENTORY_PARSER
                             .rsplit_once("\nexport ")
                             .unwrap_or_default();
-                        let pace_ms = crate::comc_pacing::delay_ms();
+                        let pace_ms = Pacing::Standard.delay_ms();
                         let script = format!(
                             "{parser}\n\
                              if (document.readyState === 'loading') {{\n\
