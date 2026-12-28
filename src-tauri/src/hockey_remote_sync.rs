@@ -59,6 +59,12 @@ fn dispatch(app: &AppHandle, request: RemoteSyncRequest) -> Result<serde_json::V
         RemoteSyncAction::Connect { reset_session } => {
             serde_json::to_value(hockey_watch::connect_remote(app, session, reset_session.unwrap_or(false))?)
         }
+        RemoteSyncAction::PhysicalPricesStart => {
+            serde_json::to_value(crate::hockey_physical::start(app, session)?)
+        }
+        RemoteSyncAction::PhysicalPricesStatus => {
+            serde_json::to_value(crate::hockey_physical::status(app)?)
+        }
         RemoteSyncAction::Status => serde_json::to_value(hockey_sync_job::run_command(
             app,
             session,
