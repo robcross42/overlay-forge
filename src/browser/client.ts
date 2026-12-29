@@ -128,7 +128,8 @@ export class BrowserClient {
     return {
       command: <T>(command: HockeyCommand, args = {}) => {
         if (!allowed.has(command)) return Promise.reject(new Error("This command requires the Ubuntu desktop."));
-        return this.post<T>("/api/hockey/desktop", csrf, { command, args });
+        const path = command === "hockey_physical" ? "/api/hockey/physical" : "/api/hockey/desktop";
+        return this.post<T>(path, csrf, { command, args });
       },
     };
   }

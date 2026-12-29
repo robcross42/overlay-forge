@@ -18,6 +18,16 @@ Before committing, split unrelated releasable work or automatically promote cohe
 
 Use local Toronto time for timestamped entries unless otherwise requested.
 
+## Unreleased
+
+## 1.22.0 - 2026-12-28
+
+### 2026-12-28
+
+#### Added
+
+- 18:37:23 EST - Add owner-only Physical Inventory with local screenshot recognition, confirmed catalogue matches, and button-triggered COMC pricing for physical copies (#59).
+
 ## 1.21.9 - 2026-12-25
 
 ### 2026-12-25

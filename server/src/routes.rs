@@ -40,6 +40,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/hockey/inventory", post(hockey_inventory_query))
         .route("/api/hockey/desktop", post(crate::hockey_desktop::command))
         .route(
+            "/api/hockey/physical",
+            post(crate::hockey_desktop::physical_command).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
             "/api/hockey/inventory/import",
             post(crate::hockey_inventory::import_inventory)
                 .layer(axum::extract::DefaultBodyLimit::max(24 * 1024 * 1024)),
