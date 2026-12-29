@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.22.1 - 2026-12-28
+
+### 2026-12-28
+
+#### Fixed
+
+- 22:52:26 EST - Enforce approved family permissions in the browser preview, show Account for approved users, and document direct HTTPS hosting (#39).
+
 ## 1.22.0 - 2026-12-28
 
 ### 2026-12-28

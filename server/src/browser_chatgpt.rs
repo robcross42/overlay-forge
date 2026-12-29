@@ -430,7 +430,7 @@ pub async fn callback(
                     .session(&session, oauth::seconds())
                     .ok()
                     .flatten()
-                    .is_some_and(|browser| state.config.is_browser_admin(&browser.email))
+                    .is_some_and(|browser| routes::session_is_admin(&state, &browser))
             }) {
                 chatgpt.event("failed", detail);
             }
