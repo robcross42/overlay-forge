@@ -24,6 +24,8 @@ export type WatchRow = {
   matches: { player: string; tier: keyof typeof tiers }[];
   card: { title: string; sourceUrl: string; copiesForSale: number | null; askingCents: number };
   observedAt: string;
+  listingsAt: string | null;
+  priceLevels: { cents: number; copies: number }[];
   score: {
     buyerCostCents: number | null; priceChangeCents: number | null;
     comps: number; medianCents: number | null; latestCents: number | null; latestMaxCents: number | null;
@@ -35,7 +37,7 @@ export type WatchRow = {
 export type WatchResults = {
   rows: WatchRow[];
   summary: {
-    startedAt: string | null; queried: number; eligible: number; rejected: Record<string, number>;
+    startedAt: string | null; queried: number; eligible: number; verifiedAsks: number; rejected: Record<string, number>;
     reused: number; skipped: number; checked: number;
   };
 };

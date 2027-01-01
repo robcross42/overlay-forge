@@ -1,4 +1,4 @@
-use super::{Match, WatchConfig};
+use super::{Match, PriceLevel, WatchConfig};
 use crate::{
     activity::calendar_day,
     market::MarketCard,
@@ -12,6 +12,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct WatchRow {
     pub observed_at: String,
+    pub price_levels: Vec<PriceLevel>,
+    pub listings_at: Option<String>,
     pub matches: Vec<Match>,
     pub card: MarketCard,
     pub score: Score,
@@ -86,6 +88,8 @@ impl WatchConfig {
         let score = self.score(ask, &prices, day, fresh, previous_ask);
         Ok(WatchRow {
             observed_at: String::new(),
+            price_levels: Vec::new(),
+            listings_at: None,
             matches,
             card,
             score,

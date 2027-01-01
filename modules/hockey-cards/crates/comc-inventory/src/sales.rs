@@ -237,6 +237,8 @@ impl PriceDeferralEvidence {
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalesReadCheckpoint {
+    #[serde(skip)]
+    pub watch_listings: bool,
     previous_head: Option<String>,
     saved_rows: Vec<SaleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -490,6 +492,7 @@ impl SalesHistory {
     ) -> Result<SalesReadCheckpoint, InventoryError> {
         let card = CardReference::from_market_url(source)?;
         let mut checkpoint = SalesReadCheckpoint {
+            watch_listings: false,
             previous_head,
             saved_rows: Vec::new(),
             stop_below_cents: None,

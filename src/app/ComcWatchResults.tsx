@@ -37,6 +37,7 @@ function Results({ results, onViewSales }: {
   const valid = Number.isInteger(Number(top)) && Number(top) >= 1 && Number(top) <= 100;
   const report = shown.slice(0, valid ? Number(top) : 0).map(row => [
     players(row), row.card.title, "USD ask " + dollars(row.card.askingCents),
+    row.listingsAt ? row.priceLevels.map(level => level.copies + " × " + dollars(level.cents)).join(", ") : "Listings unverified",
     row.score.comps + " comps", "median " + dollars(row.score.medianCents),
     "credit profit " + dollars(row.score.profitCents), "ROI " + roi(row.score.roiBps),
     scoreLabels[row.score.status], row.card.sourceUrl,
@@ -44,7 +45,7 @@ function Results({ results, onViewSales }: {
   const excluded = Object.entries(summary.rejected);
   return <>
     {summary.startedAt && <div className="hockey-run-report">
-      <strong>{rows.filter(r => r.score.status === "candidate").length} strong candidates · {summary.eligible} eligible
+      <strong>{rows.filter(r => r.score.status === "candidate").length} strong candidates · {summary.eligible} eligible · {summary.verifiedAsks} with verified listings
         {" · "}{excluded.reduce((total, [, count]) => total + count, 0)} rejected</strong>
       <small>Started {observedTime(summary.startedAt).toLocaleString()} · {summary.queried} cards queried
         {" · "}{summary.checked} sales checks · {summary.reused} reused · {summary.skipped} skipped</small>
@@ -99,7 +100,7 @@ function Results({ results, onViewSales }: {
           </tr></thead>
           <tbody>
             {shown.slice(offset, offset + pageSize).map(row => {
-              const { card, score } = row;
+              const { card, score, priceLevels, listingsAt } = row;
               const seen = observedTime(row.observedAt);
               const indexed = summary.startedAt && seen < observedTime(summary.startedAt);
               return <tr key={card.sourceUrl}>
@@ -111,7 +112,15 @@ function Results({ results, onViewSales }: {
                 <td data-label="Ask / Cost">
                   {dollars(card.askingCents)} / {dollars(score.buyerCostCents)}
                   <small>Change {dollars(score.priceChangeCents)}</small>
-                  <small>{card.copiesForSale ?? "Unknown"} copies listed</small>
+                  {listingsAt ? <>
+                    <small>{priceLevels[0].copies} at lowest ask</small>
+                    <small>{priceLevels[1] ? `Next ${dollars(priceLevels[1].cents)} × ${priceLevels[1].copies}` : "No higher ask shown"}</small>
+                    <details>
+                      <summary>{card.copiesForSale} visible · all prices</summary>
+                      <small>Checked {observedTime(listingsAt).toLocaleString()}</small>
+                      {priceLevels.map(level => <small key={level.cents}>{dollars(level.cents)} × {level.copies}</small>)}
+                    </details>
+                  </> : <small>Live listings unverified</small>}
                 </td>
                 <td data-label="Comps / Median">
                   {score.comps} / {dollars(score.medianCents)}
@@ -159,7 +168,7 @@ export function ComcWatchResults({ client, revision, discovery, onDiscovery, onV
       <button type="button" aria-pressed={discovery} onClick={() => onDiscovery(true)}>Discovery suggestions</button>
       <button type="button" onClick={() => setReload(v => v + 1)}>Refresh results</button>
     </div>
-    <small>Saved Buy Now listings. Verify availability and price on COMC. Counts show listed copies across prices.</small>
+    <small>Counts cover visible Buy Now copies on the first card page. Refresh results reloads saved data. Run a scan to check expired prices.</small>
     {error ? <p role="alert">{error}</p> : results ? <Results results={results} onViewSales={onViewSales} /> : <p>Loading listings…</p>}
   </section>;
 }

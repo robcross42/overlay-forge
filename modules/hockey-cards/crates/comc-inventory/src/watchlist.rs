@@ -3,8 +3,10 @@ use crate::InventoryError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod listings;
 mod matching;
 mod scoring;
+pub use listings::{Listings, PriceLevel};
 pub use scoring::{Confidence, Score, Status, WatchRow};
 #[cfg(test)]
 mod tests;

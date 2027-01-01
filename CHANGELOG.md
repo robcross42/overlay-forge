@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.23.1 - 2027-01-01
+
+### 2027-01-01
+
+#### Changed
+
+- 04:20:09 EST - Refresh watchlist asks and show visible competing Buy Now price levels alongside exact-condition sales. Recheck eligibility when the ask changes (#162).
+
 ## 1.23.0 - 2027-01-01
 
 ### 2027-01-01

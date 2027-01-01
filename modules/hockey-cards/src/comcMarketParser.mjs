@@ -18,6 +18,47 @@ function marketText(node) {
   return (node?.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
+function isAuction(row, price) {
+  return row.matches(".auctionItem, .auction") ||
+    Boolean(row.querySelector(".auctionItem, .auctionprice, .currentBid")) ||
+    /\b(?:current bid|starting bid|place bid|bid now)\b/i.test(marketText(price));
+}
+
+// Inspect only the signed-in card's visible fixed-price rows. The schema
+// product price can differ from the discounted price on the listing.
+function cardOffers(page, sourceUrl) {
+  const root = page.querySelector("#itemDetailsContainer, #ctl00_ContentPlaceHolder1_itemDetailsContainer, .itemDetailsContainer");
+  const link = root?.querySelector('[itemprop="offers"] [itemprop="url"]')?.getAttribute("href");
+  const unknown = { state: "unverified" };
+  if (!link || !root.querySelector('meta[itemprop="priceCurrency"][content="USD"]')) return unknown;
+  let canonical;
+  try {
+    canonical = new URL(link, origin);
+  } catch {
+    return unknown;
+  }
+  if (canonical.hostname === "comc.com") canonical.hostname = "www.comc.com";
+  const expected = comcSalesUrl(new URL(sourceUrl));
+  if (!expected || comcSalesUrl(canonical) !== expected) return unknown;
+  const availability = root.querySelector('[itemprop="availability"]')?.getAttribute("content");
+  const rows = root.querySelectorAll(".cardinfo.detailsview");
+  if (rows.length > 500) return unknown;
+  const offers = new Map();
+  for (const row of rows) {
+    const price = row.querySelector(".cart .carddata .listprice");
+    if (isAuction(row, price) || !row.querySelector(".actionarea .buyitnow")) continue;
+    const anchor = price?.querySelector('a[title="View Sales Data"]');
+    const id = /^hp(\d{1,20})$/.exec(anchor?.id ?? "")?.[1];
+    const cents = usdAmount(price);
+    if (!id || cents == null || cents <= 0 || cents > 1_000_000_000 ||
+        (offers.has(id) && offers.get(id) !== cents)) return unknown;
+    offers.set(id, cents);
+  }
+  if (availability === "https://schema.org/OutOfStock" && !offers.size) return { state: "soldOut" };
+  if (!offers.size || availability !== "https://schema.org/InStock") return unknown;
+  return { state: "verified", offers: [...offers].map(([id, cents]) => ({ id, cents })) };
+}
+
 function detailsMarketRow(row) {
   const link = row.querySelector(".carddata .title a[href]");
   const price = row.querySelector(".carddata .listprice");
@@ -26,10 +67,7 @@ function detailsMarketRow(row) {
   const copies = /^(\d{1,3}(?:,\d{3})+|\d+)\s+from\b/i.exec(
     marketText(price?.querySelector(".qty")),
   );
-  const auction =
-    row.matches(".auctionItem, .auction") ||
-    Boolean(row.querySelector(".auctionItem, .auctionprice, .currentBid")) ||
-    /\b(?:current bid|starting bid|place bid|bid now)\b/i.test(marketText(price));
+  const auction = isAuction(row, price);
   return {
     link,
     title: title && description ? title + " · " + description : title,

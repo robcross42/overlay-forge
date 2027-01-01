@@ -255,6 +255,7 @@ enum Capture {
 
 #[derive(Deserialize)]
 pub struct RecentSalesCapture {
+    pub listings: Option<hockey_comc_inventory::watchlist::Listings>,
     pub sales: Vec<SaleRow>,
     pub pages: usize,
     #[serde(default)]
@@ -1092,8 +1093,9 @@ fn recent_sales_script(
     } else {
         ("salesPageLimit".to_owned(), Pacing::Standard)
     };
+    let watch_listings = checkpoint.is_some_and(|value| value.watch_listings);
     let checkpoint = serde_json::to_string(&checkpoint).expect("serializing a sales checkpoint cannot fail");
-    let signed_in = comc_script("isComcSignedIn(salesPage, salesUrl)").unwrap_or_default();
+    let market = comc_script("({isComcSignedIn, cardOffers})").unwrap_or_default();
     let load_page = match page_source {
         RecentSalesSource::Navigation => r#"
             const salesPage = document;
@@ -1138,11 +1140,11 @@ fn recent_sales_script(
         let fetchTiming = null;
         try {{
             {load_page}
-            if (!({signed_in})) return {{needsSignIn: true}};
-            return {{
-                capture: await readAllRecentSales(salesPage, sourceUrl, {checkpoint}, {max_pages}, {pace_ms}),
-                fetchTiming
-            }};
+            const market = {market};
+            if (!market.isComcSignedIn(salesPage, salesUrl)) return {{needsSignIn: true}};
+            const capture = await readAllRecentSales(salesPage, sourceUrl, {checkpoint}, {max_pages}, {pace_ms});
+            if ({watch_listings}) capture.listings = market.cardOffers(salesPage, sourceUrl);
+            return {{capture, fetchTiming}};
         }} catch (error) {{
             if (error instanceof ComcHttpError) {{
                 return {{access: error.access, step: error.step}};
