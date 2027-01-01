@@ -1,6 +1,6 @@
 //! One bounded COMC sync step. The background job owns scheduling and retries.
 use hockey_comc_inventory::{
-    sync::{ComcSync, SyncStep},
+    sync::{ComcSync, SalesSkipReason, SyncStep},
     InventoryError,
 };
 
@@ -8,6 +8,7 @@ pub(crate) enum StepFailure {
     Transient {
         message: String,
         retry_after_ms: u64,
+        sales_skip: Option<SalesSkipReason>,
     },
     Provider(String),
     Fatal(String),
@@ -29,6 +30,13 @@ impl StepFailure {
         }
     }
 
+    pub(crate) fn sales_skip(&self) -> Option<SalesSkipReason> {
+        match self {
+            Self::Transient { sales_skip, .. } => *sales_skip,
+            _ => None,
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn page(error: crate::windows::ComcPageError, context: Option<String>) -> Self {
         use crate::windows::ComcPageError;
@@ -44,13 +52,15 @@ impl StepFailure {
                 Self::Fatal(with_context(message))
             }
             ComcPageError::Unavailable(message) => Self::Provider(with_context(message)),
-            ComcPageError::Transient {
-                message,
+            ComcPageError::MissingCard { status, retry_after_ms } => Self::Transient {
+                message: with_context(format!("COMC card page returned HTTP {status}.")),
                 retry_after_ms,
-                ..
-            } => Self::Transient {
+                sales_skip: Some(if status == 410 { SalesSkipReason::Gone } else { SalesSkipReason::NotFound }),
+            },
+            ComcPageError::Transient { message, retry_after_ms, timeout } => Self::Transient {
                 message: with_context(message),
                 retry_after_ms,
+                sales_skip: timeout.map(|_| SalesSkipReason::FetchTimedOut),
             },
         }
     }
@@ -62,6 +72,7 @@ impl From<InventoryError> for StepFailure {
             InventoryError::Busy => Self::Transient {
                 message: "Saved COMC sync data is temporarily busy.".into(),
                 retry_after_ms: 0,
+                sales_skip: None,
             },
             InventoryError::Unavailable => {
                 Self::Fatal("Saved COMC sync data could not be read or updated.".into())

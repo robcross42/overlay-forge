@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.22.2 - 2027-01-01
+
+### 2027-01-01
+
+#### Fixed
+
+- 03:39:58 EST - Give timed-out COMC discoveries one bounded follow-up on a later broad scan and retain fixed-price copies alongside auctions in saved results (#157).
+
 ## 1.22.1 - 2026-12-28
 
 ### 2026-12-28
@@ -35,6 +43,30 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 #### Added
 
 - 18:37:23 EST - Add owner-only Physical Inventory with local screenshot recognition, confirmed catalogue matches, and button-triggered COMC pricing for physical copies (#59).
+
+## 1.21.13 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 03:48:23 EST - Retry aborted COMC sales fetches and record unavailable catalogue cards when retries are exhausted (#122).
+
+## 1.21.12 - 2026-12-25
+
+### 2026-12-25
+
+#### Fixed
+
+- 03:40:52 EST - Include matching saved cards in targeted COMC results when a scan skips sales checks or finds only part of the existing catalogue (#120).
+
+## 1.21.11 - 2026-12-25
+
+### 2026-12-25
+
+#### Added
+
+- 03:30:36 EST - Add a Run scan button to each saved COMC search so it can run independently (#120).
 
 ## 1.21.10 - 2026-12-25
 

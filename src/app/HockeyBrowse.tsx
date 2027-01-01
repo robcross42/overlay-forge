@@ -88,11 +88,13 @@ function CardResults({ transport, query, revision, onViewSales }: {
     {error && <p role="alert">{error} <button type="button" onClick={() => setReload(value => value + 1)}>Retry</button></p>}
     {!page && !error && <p role="status">Loading indexed cards…</p>}
     {page && <>
-      {scanResults && <p className="muted">Showing unmarked raw listings with a verified unmarked raw USD sale in the past 7 days.</p>}
+      {scanResults && <p className="muted">{page.includesSavedCards
+        ? "Includes matching saved cards and scan listings. Saved prices show the date observed."
+        : "Showing unmarked raw listings with a verified unmarked raw USD sale in the past 7 days."}</p>}
       <div className="comc-inventory-summary">
         <p role="status">{page.total > 0
-          ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${scanResults ? "listing results" : "indexed cards"}.`
-          : scanResults ? "No matching raw listings with a verified raw sale in the past 7 days." : "No cards indexed for this search yet."}</p>
+          ? `Showing ${(page.offset + 1).toLocaleString()}–${(page.offset + page.rows.length).toLocaleString()} of ${page.total.toLocaleString()} ${page.includesSavedCards ? "matching cards and listings" : scanResults ? "listing results" : "indexed cards"}.`
+          : scanResults && !page.includesSavedCards ? "No matching raw listings with a verified raw sale in the past 7 days." : "No matching cards saved for this search yet."}</p>
         <div className="hockey-inline-actions">
           <button type="button" disabled={page.offset === 0} onClick={() => setOffset(Math.max(0, page.offset - page.pageSize))}>Previous</button>
           <button type="button" disabled={page.offset + page.rows.length >= page.total} onClick={() => setOffset(page.offset + page.pageSize)}>Next</button>

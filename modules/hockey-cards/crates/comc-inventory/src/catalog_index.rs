@@ -90,13 +90,7 @@ impl CatalogScope {
             return false;
         }
         match self.family.as_str() {
-            "young-guns" => {
-                (set.starts_with("Upper_Deck_Series_1_-")
-                    || set.starts_with("Upper_Deck_Series_2_-")
-                    || set.starts_with("Upper_Deck_Extended_Series_-")
-                    || set.starts_with("Upper_Deck_-"))
-                    && subject.contains("Young_Guns")
-            }
+            "young-guns" => is_young_guns(set, subject),
             "topps-chrome" => set.contains("Topps_Chrome"),
             "panini-prizm" => set.contains("Panini_Prizm") || set.starts_with("Prizm_-"),
             "bowman-chrome" => set.contains("Bowman_Chrome") || set.contains("Bowman_-_Chrome"),
@@ -104,6 +98,14 @@ impl CatalogScope {
             _ => false,
         }
     }
+}
+
+pub(crate) fn is_young_guns(set: &str, subject: &str) -> bool {
+    (set.starts_with("Upper_Deck_Series_1_-")
+        || set.starts_with("Upper_Deck_Series_2_-")
+        || set.starts_with("Upper_Deck_Extended_Series_-")
+        || set.starts_with("Upper_Deck_-"))
+        && subject.contains("Young_Guns")
 }
 
 fn is_id(value: &str) -> bool {

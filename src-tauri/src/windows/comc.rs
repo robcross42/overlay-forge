@@ -160,6 +160,7 @@ pub enum ComcPageError {
     NeedsBrowserVerification(String),
     ActionRequired(String),
     Unavailable(String),
+    MissingCard { status: u32, retry_after_ms: u64 },
     Transient {
         message: String,
         retry_after_ms: u64,
@@ -191,6 +192,7 @@ impl ComcPageError {
     pub fn into_message(self, sign_in_message: &str) -> String {
         match self {
             Self::NeedsSignIn => sign_in_message.into(),
+            Self::MissingCard { status, .. } => format!("COMC card page returned HTTP {status}."),
             Self::NeedsBrowserVerification(message)
             | Self::ActionRequired(message)
             | Self::Unavailable(message)
@@ -1145,7 +1147,8 @@ fn recent_sales_script(
             if (error instanceof ComcHttpError) {{
                 return {{access: error.access, step: error.step}};
             }}
-            if (error?.name === 'TimeoutError') return {{readerTimeout: true}};
+            if (error?.name === 'TimeoutError' || error?.name === 'AbortError'
+                || error?.message?.toLowerCase().startsWith('fetch is aborted')) return {{readerTimeout: true}};
             return {{error: error instanceof TypeError
                 ? 'The Recent Sales request failed or redirected. Check COMC sign-in.'
                 : error.message}};
@@ -1598,7 +1601,9 @@ fn decode_page_result(
                 _ => kind.phase(),
             };
             access.log(phase, "http-error", started.elapsed());
-            let failure = if is_card_fetch && access.status == 403 && access.challenge {
+            let failure = if is_card_fetch && !access.challenge && matches!(access.status, 404 | 410) {
+                ComcPageError::MissingCard { status: access.status, retry_after_ms: access.retry_after_ms }
+            } else if is_card_fetch && access.status == 403 && access.challenge {
                 let message = "COMC card HTML GET returned HTTP 403 with Cloudflare verification.".into();
                 if access.retry_after_ms > 0 {
                     ComcPageError::transient(message, access.retry_after_ms)
@@ -1834,7 +1839,12 @@ impl PendingPage {
                             return;
                         }
                         response.log(kind.phase(), "http-error", started.elapsed());
-                        let _ = send.try_send(PageEvent::Complete(Err(response.blocked(kind.operation()))));
+                        let error = if matches!(kind, CaptureKind::RecentSales) && matches!(response.status, 404 | 410) {
+                            ComcPageError::MissingCard { status: response.status, retry_after_ms: response.retry_after_ms }
+                        } else {
+                            response.blocked(kind.operation())
+                        };
+                        let _ = send.try_send(PageEvent::Complete(Err(error)));
                         return;
                     }
                 }

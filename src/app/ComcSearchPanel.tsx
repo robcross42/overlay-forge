@@ -205,11 +205,14 @@ export function ComcSearchPanel({ transport, revision, requestedSearch, startUna
   }
 
   const pendingUrl = url.trim().length > 0;
-  const runUnavailableReason = [
+  const savedRunUnavailableReason = [
     startUnavailableReason,
     pageLimit === null ? "Choose a page limit from 1 to 100 above." : undefined,
     !activityValid ? "Correct the activity settings above." : undefined,
     busy ? "Waiting for the search changes to save…" : undefined,
+  ].find(Boolean);
+  const runUnavailableReason = [
+    savedRunUnavailableReason,
     pendingUrl ? "Apply or clear the COMC search URL before running." : undefined,
     collectionDraft ? "Save or cancel the collection edit before running." : undefined,
     !includeCurrent && selected.length === 0 && selectedCollections.length === 0 ? "Select a saved search or collection." : undefined,
@@ -286,6 +289,8 @@ export function ComcSearchPanel({ transport, revision, requestedSearch, startUna
           <span><strong>{profile.name}</strong><small>{describeCriteria(profile.criteria)}</small></span>
         </label>
         <div className="hockey-inline-actions">
+          <button type="button" disabled={!!savedRunUnavailableReason} title={savedRunUnavailableReason}
+            onClick={() => onStart({ profileIds: [profile.id], includeBroad: false })}>Run scan</button>
           <button type="button" onClick={() => onViewResults({ criteria: profile.criteria })}>View results</button>
           <button type="button" disabled={busy} onClick={() => edit(profile)}>Edit</button>
           <button type="button" disabled={busy} onClick={() => void remove(profile)}>Delete</button>
