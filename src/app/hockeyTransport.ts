@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 /** Commands shared by the native Hockey Cards workspace and the browser administrator. */
 export const browserHockeyCommands = [
   "hockey_saved_availability",
+  "hockey_physical",
+  "hockey_physical_prices_status",
+  "hockey_physical_prices_start",
   "hockey_inventory_query",
   "hockey_saved_market",
   "hockey_saved_sales",

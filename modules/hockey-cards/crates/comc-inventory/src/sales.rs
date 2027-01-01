@@ -144,6 +144,18 @@ pub struct LatestSale {
 }
 
 impl LatestSale {
+    /// Price range among verified standard raw rows from the newest observed sale date.
+    pub fn newest_observed_raw(rows: &[SaleRow]) -> Option<Self> {
+        let rows = || rows.iter().filter(|row| row.valid() && row.standard_raw());
+        let newest = rows().map(|row| row.sold_on.as_str()).max()?;
+        let mut prices = rows().filter(|row| row.sold_on == newest).map(|row| row.price_cents);
+        let first = prices.next()?;
+        let (min_price_cents, max_price_cents) = prices.fold((first, first), |(min, max), price| {
+            (min.min(price), max.max(price))
+        });
+        Some(Self { sold_on: newest.to_owned(), min_price_cents, max_price_cents })
+    }
+
     pub fn valid(&self) -> bool {
         valid_sale_date(&self.sold_on)
             && valid_sale_price(self.min_price_cents)
@@ -222,7 +234,7 @@ impl PriceDeferralEvidence {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalesReadCheckpoint {
     previous_head: Option<String>,

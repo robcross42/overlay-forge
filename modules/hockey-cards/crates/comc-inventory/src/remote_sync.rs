@@ -87,6 +87,8 @@ pub enum RemoteSyncAction {
     End,
     #[cfg(debug_assertions)]
     ProbeRecentSales { source_url: String, fetch: bool },
+    PhysicalPricesStart,
+    PhysicalPricesStatus,
     ConnectionStatus,
     Connect { reset_session: Option<bool> },
 }

@@ -27,6 +27,9 @@ use serde_json::{json, Value};
 )]
 enum DesktopCommand {
     HockeySavedAvailability {},
+    HockeyPhysical { request: hockey_comc_inventory::physical::Request },
+    HockeyPhysicalPricesStart {},
+    HockeyPhysicalPricesStatus {},
     HockeyInventoryQuery {
         query: InventoryQuery,
     },
@@ -111,6 +114,17 @@ pub async fn command(
     State(state): State<Shared>,
     request: Request,
 ) -> Result<Json<Value>, DesktopError> {
+    dispatch(state, request, false).await
+}
+
+pub async fn physical_command(
+    State(state): State<Shared>,
+    request: Request,
+) -> Result<Json<Value>, DesktopError> {
+    dispatch(state, request, true).await
+}
+
+async fn dispatch(state: Shared, request: Request, physical: bool) -> Result<Json<Value>, DesktopError> {
     let (session_hash, session) = routes::authorize_write(&state, request.headers())?;
     if !routes::hockey_inventory_allowed(&state, &session) {
         return Err(ApiError::forbidden().into());
@@ -118,6 +132,9 @@ pub async fn command(
     let Json(input) = Json::<DesktopCommand>::from_request(request, &state)
         .await
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid Hockey Cards command."))?;
+    if physical != matches!(&input, DesktopCommand::HockeyPhysical { .. }) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid Hockey Cards command for this route.").into());
+    }
     let permit = state
         .workers
         .clone()
@@ -150,9 +167,16 @@ fn execute(
             "market": state.hockey_market.snapshot.is_some(),
             "sales": state.hockey_market.sales.is_some(),
             "inventoryRefresh": false,
+            "physicalPricing": cfg!(target_os = "linux"),
             "recentSales": false,
             "sync": cfg!(target_os = "linux") && state.hockey_market.catalog.is_some(),
         })),
+        DesktopCommand::HockeyPhysical { request } => {
+            let catalog = state.hockey_market.catalog.as_ref().ok_or_else(ApiError::forbidden)?;
+            value(hockey_comc_inventory::physical::PhysicalInventory(catalog).execute(request))
+        }
+        DesktopCommand::HockeyPhysicalPricesStart {} => remote(state, owner_email, RemoteSyncAction::PhysicalPricesStart),
+        DesktopCommand::HockeyPhysicalPricesStatus {} => remote(state, owner_email, RemoteSyncAction::PhysicalPricesStatus),
         DesktopCommand::HockeyInventoryQuery { query } => value(
             state
                 .hockey_inventory

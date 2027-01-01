@@ -24,7 +24,7 @@ const RETRY_DELAYS_MS: [u64; 3] = [0, 1_250, 7_500];
 struct Runtime {
     running: bool,
     stopping: bool,
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(target_os = "linux")]
     probing_sales: bool,
     error: Option<String>,
 }
@@ -36,10 +36,10 @@ pub(crate) struct HockeySyncJob {
     initialized: Mutex<bool>,
 }
 
-#[cfg(all(target_os = "linux", debug_assertions))]
+#[cfg(target_os = "linux")]
 pub(crate) struct SalesProbeGuard<'a>(&'a HockeySyncJob);
 
-#[cfg(all(target_os = "linux", debug_assertions))]
+#[cfg(target_os = "linux")]
 impl Drop for SalesProbeGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut runtime) = self.0.runtime.lock() {
@@ -153,11 +153,11 @@ fn message(error: StepFailure) -> String {
 }
 
 impl HockeySyncJob {
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn reserve_sales_probe(&self) -> Result<SalesProbeGuard<'_>, String> {
         let mut runtime = self.runtime.lock().map_err(|_| "COMC sync is unavailable.")?;
         if runtime.running || runtime.stopping || runtime.probing_sales {
-            return Err("Wait for the current COMC activity before comparing Recent Sales.".into());
+            return Err("Wait for the current COMC activity to finish.".into());
         }
         runtime.probing_sales = true;
         Ok(SalesProbeGuard(self))
@@ -210,9 +210,9 @@ impl HockeySyncJob {
             .runtime
             .lock()
             .map_err(|_| "COMC sync is unavailable.")?;
-        #[cfg(all(target_os = "linux", debug_assertions))]
+        #[cfg(target_os = "linux")]
         if runtime.probing_sales {
-            return Err("Wait for the Recent Sales comparison to finish.".into());
+            return Err("Wait for the current Recent Sales lookup to finish.".into());
         }
         if runtime.running {
             return Ok(());

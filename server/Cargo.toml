@@ -1,6 +1,6 @@
 [package]
 name = "overlay-forge-server"
-version = "1.21.13"
+version = "1.22.1"
 edition = "2021"
 publish = false
 
