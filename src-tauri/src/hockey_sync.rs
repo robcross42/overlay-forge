@@ -1,6 +1,6 @@
 //! One bounded COMC sync step. The background job owns scheduling and retries.
 use hockey_comc_inventory::{
-    sync::{ComcSync, SalesSkipReason, SyncStep},
+    sync::{ComcSync, JobCategory, SalesSkipReason, SyncStep},
     InventoryError,
 };
 
@@ -11,22 +11,35 @@ pub(crate) enum StepFailure {
         sales_skip: Option<SalesSkipReason>,
     },
     Provider(String),
+    Paused(JobCategory, String),
+    VerificationCooldown(String, u64),
     Fatal(String),
 }
 
 impl StepFailure {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Transient { message, .. } | Self::Provider(message) | Self::Fatal(message) => {
+            Self::Transient { message, .. } | Self::Provider(message) | Self::Paused(_, message)
+            | Self::VerificationCooldown(message, _) | Self::Fatal(message) => {
                 message
             }
+        }
+    }
+
+    pub(crate) fn category(&self) -> JobCategory {
+        match self {
+            Self::Transient { .. } => JobCategory::Transient,
+            Self::Provider(_) => JobCategory::MissingData,
+            Self::Paused(category, _) => *category,
+            Self::VerificationCooldown(..) => JobCategory::Verification,
+            Self::Fatal(_) => JobCategory::Fatal,
         }
     }
 
     pub(crate) fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::Transient { retry_after_ms, .. } => Some(*retry_after_ms),
-            Self::Provider(_) | Self::Fatal(_) => None,
+            _ => None,
         }
     }
 
@@ -38,7 +51,7 @@ impl StepFailure {
     }
 
     #[cfg(target_os = "linux")]
-    fn page(error: crate::windows::ComcPageError, context: Option<String>) -> Self {
+    pub(crate) fn page(error: crate::windows::ComcPageError, context: Option<String>) -> Self {
         use crate::windows::ComcPageError;
         let with_context = |message: String| match &context {
             Some(context) => format!("{context}: {message}"),
@@ -46,19 +59,30 @@ impl StepFailure {
         };
         match error {
             ComcPageError::NeedsSignIn => {
-                Self::Fatal(with_context("Connect COMC, then resume the sync.".into()))
+                Self::Paused(JobCategory::Authentication, with_context("Connect COMC, then resume the sync.".into()))
             }
-            ComcPageError::ActionRequired(message) | ComcPageError::NeedsBrowserVerification(message) => {
-                Self::Fatal(with_context(message))
+            ComcPageError::ActionRequired(_) | ComcPageError::NeedsBrowserVerification(_) => {
+                Self::Paused(JobCategory::Verification, with_context(
+                    "Open Connect COMC, complete any verification and resume manually.".into()
+                ))
             }
-            ComcPageError::Unavailable(message) => Self::Provider(with_context(message)),
+            ComcPageError::Unavailable(_) => Self::Provider(with_context(
+                "COMC data was unavailable. Check the page before resuming or cancel this scan.".into(),
+            )),
             ComcPageError::MissingCard { status, retry_after_ms } => Self::Transient {
                 message: with_context(format!("COMC card page returned HTTP {status}.")),
                 retry_after_ms,
                 sales_skip: Some(if status == 410 { SalesSkipReason::Gone } else { SalesSkipReason::NotFound }),
             },
-            ComcPageError::Transient { message, retry_after_ms, timeout } => Self::Transient {
-                message: with_context(message),
+            ComcPageError::Transient { message, retry_after_ms, .. }
+                if message.contains("Cloudflare verification") =>
+            {
+                Self::VerificationCooldown(with_context(
+                    "Wait for the cooldown, open Connect COMC, complete verification and resume manually.".into()
+                ), retry_after_ms)
+            }
+            ComcPageError::Transient { retry_after_ms, timeout, .. } => Self::Transient {
+                message: with_context("COMC temporarily unavailable. Wait before resuming.".into()),
                 retry_after_ms,
                 sales_skip: timeout.map(|_| SalesSkipReason::FetchTimedOut),
             },
@@ -179,6 +203,8 @@ pub(crate) fn run_step(
         Pacing::Standard
     };
     let finished = matches!(&work, SyncStep::Finished);
+    let market_step = matches!(&work, SyncStep::Market { .. } | SyncStep::Search { .. });
+    let sales_step = matches!(&work, SyncStep::Sales { .. });
     let phase = match &work {
         SyncStep::Inventory => "inventory",
         SyncStep::Market { .. } | SyncStep::Search { .. } => "recently_added",
@@ -234,7 +260,13 @@ pub(crate) fn run_step(
                         page.market.as_ref().map_or(0, |market| market.card_count()),
                         page.next
                     ));
-                    if number == 1 {
+                    if sync.progress()?.sales_scope.is_watch() {
+                        if page.market.is_none() {
+                            return Err(StepFailure::Provider(
+                                "COMC returned no listing data. Check the market page before resuming.".into(),
+                            ));
+                        }
+                    } else if number == 1 {
                         if let (Some(market), Some(capture)) =
                             (app.try_state::<MarketStore>(), page.market.as_ref())
                         {
@@ -247,7 +279,7 @@ pub(crate) fn run_step(
                     trace.log(format_args!("listing_page branch={branch_id} page={number}"));
                     let page = browser
                         .read_scoped_market(&path, number)
-                        .map_err(|error| StepFailure::page(error, Some(format!("COMC search {path}, page {number}"))))?;
+                        .map_err(|error| StepFailure::page(error, Some(format!("COMC search {branch_id}, page {number}"))))?;
                     let _profile = authorize()?;
                     trace.log(format_args!(
                         "storage_started page={number} rows={} auctions={} next={}",
@@ -330,12 +362,13 @@ pub(crate) fn run_step(
                         None
                     } else {
                         Some(SalesObservation {
-                            source_url: url,
+                            source_url: url.clone(),
                             sales: data.sales,
                         })
                     };
                     sync.save_sales(
                         &id,
+                        &url,
                         SalesCheck {
                             head: data.head,
                             unchanged: data.unchanged,
@@ -383,7 +416,7 @@ pub(crate) fn run_step(
                 Err(StepFailure::Provider(_) | StepFailure::Transient { .. }) => {
                     Ok(StepOutcome::Waiting)
                 }
-                Err(failure @ StepFailure::Fatal(_)) => Err(failure),
+                Err(failure) => Err(failure),
             }
         }
         (None, Ok(())) => {
@@ -398,6 +431,13 @@ pub(crate) fn run_step(
     match &result {
         Ok(_) => {
             if let Ok(status) = sync.progress() {
+                // Never replay provider work because a diagnostic write failed.
+                if matches!(result, Ok(StepOutcome::Committed))
+                    && (market_step || sales_step && status.sales_checked % 25 == 0)
+                    && sync.record_checkpoint().is_err()
+                {
+                    trace.log(format_args!("checkpoint_log_unavailable"));
+                }
                 trace.log(format_args!(
                     "step_finished next_phase={:?} listing_pages={} listing_baseline={} listing_gap={} sales_checked={} sales_pending={} sales_added={}",
                     status.phase, status.market_pages, status.market_baseline, status.market_gap,

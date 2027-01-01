@@ -9,6 +9,7 @@ export const browserHockeyCommands = [
   "hockey_inventory_query",
   "hockey_saved_market",
   "hockey_saved_sales",
+  "hockey_watchlist",
   "hockey_sync_status",
   "hockey_sync_start",
   "hockey_sync_stop",

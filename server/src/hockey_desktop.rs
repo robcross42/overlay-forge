@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 )]
 enum DesktopCommand {
     HockeySavedAvailability {},
+    HockeyWatchlist { request: hockey_comc_inventory::watch_store::Request },
     HockeyPhysical { request: hockey_comc_inventory::physical::Request },
     HockeyPhysicalPricesStart {},
     HockeyPhysicalPricesStatus {},
@@ -203,6 +204,9 @@ fn execute(
         DesktopCommand::HockeySearchProfiles {} => search(state, |store| store.profiles()),
         DesktopCommand::HockeySearchSave { id, name, criteria } => {
             search(state, |store| store.save(id, &name, criteria))
+        }
+        DesktopCommand::HockeyWatchlist { request } => {
+            search(state, |store| hockey_comc_inventory::watch_store::WatchStore(store.0).execute(request))
         }
         DesktopCommand::HockeySearchDelete { id } => search(state, |store| store.delete(id)),
         DesktopCommand::HockeySearchCollections {} => search(state, |store| store.collections()),

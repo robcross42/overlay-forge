@@ -19,6 +19,7 @@ const sections = [
   { id: "history", label: "My COMC History" },
   { id: "sales", label: "Sales Index" },
   { id: "browse", label: "Browse" },
+  { id: "watchlist", label: "Watchlist" },
   { id: "scan", label: "Scan" },
   { id: "settings", label: "Settings" },
 ] as const;
@@ -38,6 +39,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
   const [requestedSearch, setRequestedSearch] = useState<SearchResultTarget>();
   const [requestedResults, setRequestedResults] = useState<SearchResultTarget>();
   const pane = useRef<HTMLDivElement>(null);
+  const [scanNotice, setScanNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [available, setAvailable] = useState<HockeyAvailability>();
   const [availabilityError, setAvailabilityError] = useState("");
@@ -111,7 +113,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
 
   return <div className="hockey-workspace" onClickCapture={event => {
     // Explicit session controls own their actions, including reset and forget.
-    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings, [data-hockey-physical]")) {
+    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings, [data-hockey-physical], [data-hockey-local]")) {
       panels.ensureConnected();
     }
   }}>
@@ -124,10 +126,12 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
         aria-current={section === id ? "page" : undefined}
         aria-controls={`hockey-${id}`}
         data-hockey-physical={id === "physical" ? "" : undefined}
+        data-hockey-local={id === "watchlist" ? "" : undefined}
         onClick={() => setSection(id)}>{label}</button>)}
     </nav>
     <div className="hockey-pane comc-inventory" ref={pane}>
       {availabilityError && <p role="alert">{availabilityError}</p>}
+      {scanNotice && section !== "scan" && section !== "watchlist" && <p role="status">{scanNotice}</p>}
       {panels.verification}
       {section !== "settings" && panels.connectionNotice}
       <div id="hockey-inventory" hidden={section !== "inventory"}>
@@ -161,14 +165,10 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
           requestedResults={requestedResults} onScan={scanSearch} onViewSales={viewSales} />}
         {available && !available.sales && <p>The saved catalogue is unavailable.</p>}
       </section>
-      <section id="hockey-scan" hidden={section !== "scan"} aria-label="Scan">
-        {(available?.sync ?? available?.inventoryRefresh) && available?.sales ? <ComcSync key={sessionId} transport={transport} revision={revision} requestedSearch={requestedSearch} onViewResults={viewResults}
-          onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />
+      <section hidden={section !== "scan" && section !== "watchlist"} aria-label="COMC scanner">
+        {(available?.sync ?? available?.inventoryRefresh) && available?.sales ? <ComcSync key={sessionId} watchlist={section === "watchlist"} onViewSales={viewSales} transport={transport} revision={revision} requestedSearch={requestedSearch} onViewResults={viewResults}
+          onNotice={setScanNotice} onProgress={status => { if (status.phase === "finished") setRevision(value => value + 1); }} />
           : available && <p>COMC sync is unavailable.</p>}
-        <div className="hockey-hourly">
-          <button type="button" disabled>Enable hourly watch</button>
-          <p className="muted">Hourly watch is disabled.</p>
-        </div>
       </section>
       <div id="hockey-settings" hidden={section !== "settings"}>{panels.settings}</div>
     </div>

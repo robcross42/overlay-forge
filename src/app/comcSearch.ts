@@ -160,3 +160,7 @@ export function useIndexedSets(transport: HockeyTransport, year: number | null, 
 
   return state?.transport === transport && state.key === key && enabled ? state : { transport, key };
 }
+
+export function observedTime(value: string) {
+  return new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
+}

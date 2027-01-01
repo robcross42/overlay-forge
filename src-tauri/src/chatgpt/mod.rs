@@ -252,6 +252,7 @@ impl ChatgptService {
         Ok(())
     }
     pub fn start(app: AppHandle, operation: Operation) -> Result<(), String> {
+        crate::hockey_sync_job::allow_model_request()?;
         let state = app.state::<AppState>();
         state.chatgpt.reserve()?;
         match operation {Operation::SignIn=>state.chatgpt.set(&app,ConnectionState::Authorizing,"Waiting for you: complete ChatGPT sign-in and review plan-use consent in your browser. This attempt expires after five minutes."),Operation::Verify(_)=>state.chatgpt.set(&app,ConnectionState::Verifying,"Assistant: checking this registration's model catalog before the fixed verification prompt."),Operation::Disconnect=>state.chatgpt.set(&app,ConnectionState::Stopping,"Ending the selected ChatGPT renewable session and clearing local tokens.")}
@@ -304,6 +305,7 @@ impl ChatgptService {
         expected_draft: &str,
         selected_conversation: Option<&str>,
     ) -> Result<String, String> {
+        crate::hockey_sync_job::allow_model_request()?;
         let state = app.state::<AppState>();
         let service = &state.chatgpt;
         let (registration, pending) = {

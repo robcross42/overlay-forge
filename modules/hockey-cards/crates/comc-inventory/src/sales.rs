@@ -428,6 +428,39 @@ impl SalesHistory {
             .collect())
     }
 
+    /// Exact provider page plus an explicit matching Grade & Notes cell. Unknown,
+    /// marked, ambiguous or historical pooled rows cannot support a watchlist estimate.
+    pub(crate) fn exact_prices(
+        db: &Connection,
+        card: &CardReference,
+    ) -> Result<Vec<SavedSalePrice>, InventoryError> {
+        if !has_sales_history(db)? || !has_column(db, "comc_sales_observations", "grade_notes")? {
+            return Ok(Vec::new());
+        }
+        let source = card.source_url.as_deref().ok_or(InventoryError::Unavailable)?;
+        let condition = card.condition().unwrap_or_default();
+        let notes = condition.strip_prefix("Graded ").unwrap_or(&condition).replace('_', " ");
+        let mut statement = db.prepare_cached(
+            "SELECT o.sold_on, o.price_cents, o.currency, o.item_uid, o.grade_notes
+             FROM comc_sales_observations o JOIN comc_sales_captures c USING(capture_sha256)
+             WHERE o.catalog_id = ?1 AND c.source_file IN (?2, ?3)
+               AND o.grade_notes = ?4 COLLATE NOCASE ORDER BY o.sold_on DESC",
+        )?;
+        let rows = statement.query_map(
+            params![card.catalog_id, web_sale_evidence(source),
+                format!("User-provided COMC Recent Sales transcription from {source}"), notes],
+            read_row,
+        )?;
+        let mut prices = Vec::new();
+        for row in rows {
+            let sale = row?;
+            if sale.valid() {
+                prices.push(SavedSalePrice { sold_on: sale.sold_on, price_cents: sale.price_cents });
+            }
+        }
+        Ok(prices)
+    }
+
     /// Read only the first verified unmarked raw USD sale for each card when ranking results.
     pub(crate) fn latest_saved_prices<'a>(db: &Connection, ids: impl Iterator<Item = &'a str>)
         -> Result<BTreeMap<String, SavedSalePrice>, InventoryError> {

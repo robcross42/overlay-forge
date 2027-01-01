@@ -1,4 +1,9 @@
 //! App-owned worker and durable retry intent for COMC synchronization.
+mod model_guard;
+pub(crate) use model_guard::allow_model_request;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 use crate::{
     hockey_sync::{now_ms, run_step, StepFailure, StepOutcome},
     profiles::ProfileService,
@@ -7,7 +12,9 @@ use hockey_comc_inventory::{
     catalog_index::CatalogIndex,
     remote_sync::ScanSelection,
     search::SearchStore,
-    sync::{ComcSync, Phase, SalesScope, ScanOptions, SyncProgress, SyncStep},
+    sync::{
+        ComcSync, JobCategory, JobSummary, Phase, SalesScope, ScanOptions, SyncProgress, SyncStep,
+    },
     InventoryError,
 };
 use serde::Serialize;
@@ -18,7 +25,8 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-const RETRY_DELAYS_MS: [u64; 3] = [0, 1_250, 7_500];
+const PAUSE_MESSAGE: &str = "Paused. Resume from the checkpoint or cancel the scan.";
+const RETRY_DELAYS_MS: [u64; 3] = [1_250, 3_750, 7_500];
 
 #[derive(Default)]
 struct Runtime {
@@ -51,6 +59,7 @@ impl Drop for SalesProbeGuard<'_> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
+    summary: JobSummary,
     progress: SyncProgress,
     running: bool,
     stopping: bool,
@@ -85,7 +94,11 @@ pub async fn hockey_sync_start(
     command(
         window,
         session_id,
-        JobAction::Start(sales_scope.unwrap_or_default(), selection, options.unwrap_or_default()),
+        JobAction::Start(
+            sales_scope.unwrap_or_default(),
+            selection,
+            options.unwrap_or_default(),
+        ),
     )
     .await
 }
@@ -120,7 +133,10 @@ async fn command(
         .map_err(|_| "COMC sync was interrupted.".to_owned())?
 }
 
-pub(crate) fn ensure_idle_for_connection_reset(app: &AppHandle, session: &str) -> Result<(), String> {
+pub(crate) fn ensure_idle_for_connection_reset(
+    app: &AppHandle,
+    session: &str,
+) -> Result<(), String> {
     let status = run_command(app, session.to_owned(), JobAction::Status)?;
     if status.running || status.stopping {
         return Err("Stop the COMC sync before resetting its session.".into());
@@ -128,7 +144,11 @@ pub(crate) fn ensure_idle_for_connection_reset(app: &AppHandle, session: &str) -
     Ok(())
 }
 
-pub(crate) fn run_command(app: &AppHandle, session: String, action: JobAction) -> Result<SyncStatus, String> {
+pub(crate) fn run_command(
+    app: &AppHandle,
+    session: String,
+    action: JobAction,
+) -> Result<SyncStatus, String> {
     let app_state = app.state::<crate::AppState>();
     let _profile = ProfileService::require_admin(&app_state, &session)?;
     let catalog = app
@@ -140,7 +160,12 @@ pub(crate) fn run_command(app: &AppHandle, session: String, action: JobAction) -
     match action {
         JobAction::Status => {}
         JobAction::Start(scope, selection, options) => job
-            .start(app, &sync, session, Some((scope, selection, options)))
+            .start(
+                app,
+                &sync,
+                session,
+                Start::Manual(scope, selection, options),
+            )
             .map_err(message)?,
         JobAction::Stop => job.stop(&sync).map_err(message)?,
         JobAction::End => job.end(&sync).map_err(message)?,
@@ -152,10 +177,20 @@ fn message(error: StepFailure) -> String {
     error.message().to_owned()
 }
 
+enum Start {
+    Manual(SalesScope, Option<ScanSelection>, ScanOptions),
+    Restore,
+    #[cfg(target_os = "linux")]
+    Scheduled,
+}
+
 impl HockeySyncJob {
     #[cfg(target_os = "linux")]
     pub(crate) fn reserve_sales_probe(&self) -> Result<SalesProbeGuard<'_>, String> {
-        let mut runtime = self.runtime.lock().map_err(|_| "COMC sync is unavailable.")?;
+        let mut runtime = self
+            .runtime
+            .lock()
+            .map_err(|_| "COMC sync is unavailable.")?;
         if runtime.running || runtime.stopping || runtime.probing_sales {
             return Err("Wait for the current COMC activity to finish.".into());
         }
@@ -183,6 +218,7 @@ impl HockeySyncJob {
             .lock()
             .map_err(|_| "COMC sync is unavailable.")?;
         Ok(SyncStatus {
+            summary: sync.job_summary(runtime.running)?,
             progress,
             running: runtime.running,
             stopping: runtime.stopping,
@@ -197,10 +233,10 @@ impl HockeySyncJob {
         app: &AppHandle,
         sync: &ComcSync<'_>,
         session: String,
-        start: Option<(SalesScope, Option<ScanSelection>, ScanOptions)>,
+        start: Start,
     ) -> Result<(), StepFailure> {
         if !cfg!(target_os = "linux") {
-            return if start.is_some() {
+            return if matches!(start, Start::Manual(..)) {
                 Err("Manual COMC sync is available on Ubuntu desktop.".into())
             } else {
                 Ok(())
@@ -217,23 +253,52 @@ impl HockeySyncJob {
         if runtime.running {
             return Ok(());
         }
-        if let Some((scope, selection, options)) = start {
-            let new_run = sync.progress()?.phase == Phase::Finished;
-            if let Some(selection) = selection.filter(|_| new_run) {
-                let store = SearchStore(sync.0);
-                store.initialize()?;
-                let searches = selection.plan(&store)?;
-                sync.start_job_with_searches(scope, searches, options, now_ms())?;
-            } else {
-                sync.start_job(scope, options, now_ms())?;
+        match start {
+            Start::Manual(scope, selection, options) => {
+                if scope.is_watch() && selection.is_some() {
+                    return Err("Watchlist and discovery do not use saved searches.".into());
+                }
+                let progress = sync.progress()?;
+                let new_run = progress.phase == Phase::Finished;
+                if !new_run
+                    && scope != progress.sales_scope
+                    && (scope.is_watch() || progress.sales_scope.is_watch())
+                {
+                    return Err("Resume or cancel the paused scan before changing scope.".into());
+                }
+                if let Some(selection) = selection.filter(|_| new_run) {
+                    let store = SearchStore(sync.0);
+                    store.initialize()?;
+                    let searches = selection.plan(&store)?;
+                    sync.start_job_with_searches(scope, searches, options, now_ms())?;
+                } else {
+                    sync.start_job(scope, options, now_ms())?;
+                }
             }
-        } else {
-            if !sync.job_state()?.active {
-                return Ok(());
+            Start::Restore => {
+                if !sync.job_state()?.active {
+                    return Ok(());
+                }
+                if sync.progress()?.phase == Phase::Finished {
+                    sync.finish_job()?;
+                    return Ok(());
+                }
             }
-            if sync.progress()?.phase == Phase::Finished {
-                sync.finish_job()?;
-                return Ok(());
+            #[cfg(target_os = "linux")]
+            Start::Scheduled => {
+                // Hold the same reservation as a manual start. Never turn a due
+                // schedule into an implicit resume of a stopped or failed run.
+                if sync.job_state()?.active {
+                    return Ok(());
+                }
+                let now = now_ms();
+                let Some(scope) = sync.scheduled_scope(now)? else {
+                    return Ok(());
+                };
+                if !scope.is_watch() || sync.progress()?.phase != Phase::Finished {
+                    return Ok(());
+                }
+                sync.start_job(scope, ScanOptions::default(), now)?;
             }
         }
         runtime.running = true;
@@ -254,12 +319,16 @@ impl HockeySyncJob {
         self.wake.notify_all();
         // In-flight work can finish, but only this explicit action or worker cleanup
         // can clear the saved running intent. Retry writes never re-enable it.
-        sync.stop_job(None)?;
+        sync.pause_job(JobCategory::User, PAUSE_MESSAGE)?;
+        runtime.error = None;
         Ok(())
     }
 
     fn end(&self, sync: &ComcSync<'_>) -> Result<(), StepFailure> {
-        let mut runtime = self.runtime.lock().map_err(|_| "COMC sync is unavailable.")?;
+        let mut runtime = self
+            .runtime
+            .lock()
+            .map_err(|_| "COMC sync is unavailable.")?;
         if runtime.running || runtime.stopping {
             return Err("Stop the current COMC request before ending the sync.".into());
         }
@@ -317,10 +386,44 @@ pub(crate) fn restore_after_sign_in(app: &AppHandle, session: String) {
             let sync = ComcSync(&catalog);
             let job = app.state::<HockeySyncJob>();
             job.initialize(&sync)?;
-            job.start(&app, &sync, session, None)
+            job.start(&app, &sync, session.clone(), Start::Restore)
         })();
         if let Err(error) = result {
             eprintln!("comc-sync-job restore_failed reason={}", error.message());
+        }
+        #[cfg(target_os = "linux")]
+        if thread::Builder::new()
+            .name("comc-schedule".into())
+            .spawn(move || {
+                let _guard = model_guard::LocalOnly::enter();
+                let state = app.state::<crate::AppState>();
+                let Some(catalog) = app.try_state::<CatalogIndex>() else {
+                    return;
+                };
+                let sync = ComcSync(&catalog);
+                let job = app.state::<HockeySyncJob>();
+                loop {
+                    // A sign-out or account switch retires this session's timer.
+                    match ProfileService::require_admin(&state, &session) {
+                        Ok(_profile) => {
+                            if let Err(error) = job.initialize(&sync).and_then(|()| {
+                                job.start(&app, &sync, session.clone(), Start::Scheduled)
+                            }) {
+                                eprintln!(
+                                    "comc-sync-job schedule_skipped category={}",
+                                    error.category().name()
+                                );
+                            }
+                        }
+                        Err(_) if state.profiles.lock().is_ok_and(|profile| profile.is_busy()) => {}
+                        Err(_) => break,
+                    }
+                    thread::sleep(Duration::from_secs(60));
+                }
+            })
+            .is_err()
+        {
+            eprintln!("comc-sync-job schedule_unavailable");
         }
     });
 }
@@ -366,11 +469,42 @@ fn worker(app: &AppHandle, session: &str) {
         return;
     };
     let sync = ComcSync(&catalog);
-    let outcome = run_worker(app, session, &job, &sync);
+    let state = app.state::<crate::AppState>();
+    supervise(
+        &job,
+        &sync,
+        || ProfileService::require_admin(&state, session),
+        |work, first| run_step(app, session, &sync, work, first),
+        now_ms,
+    );
+}
+
+fn supervise<Guard>(
+    job: &HockeySyncJob,
+    sync: &ComcSync<'_>,
+    authorize: impl Fn() -> Result<Guard, String>,
+    execute: impl FnMut(SyncStep, bool) -> Result<StepOutcome, StepFailure>,
+    now: impl Fn() -> u64,
+) -> u32 {
+    let guard = model_guard::LocalOnly::enter();
+    let outcome = run_worker(job, sync, authorize, execute, now);
+    if guard.attempts() > 0 {
+        if storage_retry("model metrics", || {
+            sync.record_model_attempts(guard.attempts())
+        })
+        .is_err()
+        {
+            eprintln!("comc-sync-job blocked_model_attempts={}", guard.attempts());
+        }
+    }
     let cleanup = match &outcome {
         Ok(WorkerEnd::Finished) => storage_retry("finish", || sync.finish_job()),
-        Ok(WorkerEnd::Stopped) => storage_retry("stop", || sync.stop_job(None)),
-        Err(error) => storage_retry("pause", || sync.stop_job(Some(error.message()))),
+        Ok(WorkerEnd::Stopped) => {
+            storage_retry("stop", || sync.pause_job(JobCategory::User, PAUSE_MESSAGE))
+        }
+        Err(error) => storage_retry("pause", || {
+            sync.pause_job(error.category(), error.message())
+        }),
     };
     let error = match (outcome, cleanup) {
         (Err(error), Ok(())) => Some(error.message().to_owned()),
@@ -385,34 +519,45 @@ fn worker(app: &AppHandle, session: &str) {
     if let Some(error) = &error {
         eprintln!("comc-sync-job paused reason={error}");
     }
-    job.worker_ended(error);
+    job.worker_ended(error.filter(|_| !job.stopping()));
+    guard.attempts()
 }
 
-fn run_worker(
-    app: &AppHandle,
-    session: &str,
+fn run_worker<Guard>(
     job: &HockeySyncJob,
     sync: &ComcSync<'_>,
+    authorize: impl Fn() -> Result<Guard, String>,
+    mut execute: impl FnMut(SyncStep, bool) -> Result<StepOutcome, StepFailure>,
+    now: impl Fn() -> u64,
 ) -> Result<WorkerEnd, StepFailure> {
     let mut first = true;
     loop {
         if job.stopping() {
             return Ok(WorkerEnd::Stopped);
         }
-        drop(ProfileService::require_admin(
-            &app.state::<crate::AppState>(),
-            session,
-        )?);
+        drop(authorize().map_err(|_| {
+            StepFailure::Paused(
+                JobCategory::Authentication,
+                "Sign in as the desktop administrator, then resume.".into(),
+            )
+        })?);
         let saved = storage_retry("read job", || sync.job_state())?;
         if !saved.active {
             return Ok(WorkerEnd::Stopped);
+        }
+        if saved.rate_strikes > RETRY_DELAYS_MS.len() as u32 {
+            return Err(StepFailure::Paused(
+                JobCategory::RateLimit,
+                "COMC repeatedly rate limited the scan. Wait for the cooldown and resume manually."
+                    .into(),
+            ));
         }
         let rate_limit = storage_retry("read rate limit", || sync.rate_limit())?;
         let deadline = saved
             .retry_at_ms
             .unwrap_or_default()
             .max(rate_limit.map_or(0, |limit| limit.retry_at_ms));
-        if deadline > now_ms() {
+        if deadline > now() {
             if !job.wait_until(deadline) {
                 return Ok(WorkerEnd::Stopped);
             }
@@ -431,11 +576,13 @@ fn run_worker(
         if job.stopping() {
             return Ok(WorkerEnd::Stopped);
         }
-        let exhausted_sales_id = match &work {
-            SyncStep::Sales { id, .. } if usize::from(attempt) >= RETRY_DELAYS_MS.len() => Some(id.clone()),
+        let exhausted_sales = match &work {
+            SyncStep::Sales { id, url, .. } if usize::from(attempt) >= RETRY_DELAYS_MS.len() => {
+                Some((id.clone(), url.clone()))
+            }
             _ => None,
         };
-        match run_step(app, session, sync, work, first || attempt > 0) {
+        match execute(work, first || attempt > 0) {
             Ok(StepOutcome::Finished) => return Ok(WorkerEnd::Finished),
             Ok(StepOutcome::Committed) => {
                 if attempt > 0 {
@@ -445,6 +592,13 @@ fn run_worker(
             }
             Ok(StepOutcome::Waiting) => {}
             Err(error) => {
+                if let StepFailure::VerificationCooldown(_, wait) = &error {
+                    let deadline = now().saturating_add(*wait).min(253_402_300_799_999);
+                    storage_retry("save verification cooldown", || {
+                        sync.save_job_retry(attempt, deadline, &key, error.message())
+                    })?;
+                    return Err(error);
+                }
                 let Some(retry_after) = error.retry_after_ms() else {
                     eprintln!("comc-sync-job step={key} paused reason={}", error.message());
                     return Err(error);
@@ -452,35 +606,37 @@ fn run_worker(
                 if let Some(delay) = RETRY_DELAYS_MS.get(usize::from(attempt)) {
                     let next = attempt + 1;
                     let wait_ms = (*delay).max(retry_after);
-                    let retry_at_ms = now_ms().saturating_add(wait_ms).min(253_402_300_799_999);
+                    let retry_at_ms = now().saturating_add(wait_ms).min(253_402_300_799_999);
                     storage_retry("save retry", || {
                         sync.save_job_retry(next, retry_at_ms, &key, error.message())
                     })?;
                     eprintln!("comc-sync-job step={key} retry_scheduled attempt={next} wait_ms={wait_ms} retry_at_ms={retry_at_ms} reason={}", error.message());
-                } else if let (Some(id), Some(reason)) = (exhausted_sales_id, error.sales_skip()) {
-                    let host = app.state::<crate::AppState>();
-                    let _profile = ProfileService::require_admin(&host, session)?;
+                } else if let (Some((id, url)), Some(reason)) = (exhausted_sales, error.sales_skip()) {
+                    let _profile = authorize()?;
                     if retry_after > 0 {
-                        let deadline = now_ms().saturating_add(retry_after).min(253_402_300_799_999);
+                        let deadline = now().saturating_add(retry_after).min(253_402_300_799_999);
                         storage_retry("save final retry deadline", || {
                             sync.save_job_retry(attempt, deadline, &key, error.message())
                         })?;
                     }
-                    storage_retry("record unavailable sales", || sync.skip_unavailable_sales(&id, reason))?;
-                    eprintln!("comc-sync-job step={key} skipped reason={} retries={attempt}", reason.as_str());
+                    storage_retry("record unavailable sales", || {
+                        sync.skip_unavailable_sales(&id, &url, reason)
+                    })?;
+                    eprintln!(
+                        "comc-sync-job step={key} skipped reason={} retries={attempt}",
+                        reason.as_str()
+                    );
                 } else {
                     let message =
                         format!("COMC sync stopped after three retries. {}", error.message());
                     if retry_after > 0 {
-                        let retry_at = now_ms()
-                            .saturating_add(retry_after)
-                            .min(253_402_300_799_999);
+                        let retry_at = now().saturating_add(retry_after).min(253_402_300_799_999);
                         storage_retry("save final retry deadline", || {
                             sync.save_job_retry(attempt, retry_at, &key, &message)
                         })?;
                     }
                     eprintln!("comc-sync-job step={key} retries_exhausted reason={message}");
-                    return Err(StepFailure::Fatal(message));
+                    return Err(StepFailure::Paused(JobCategory::Transient, message));
                 }
             }
         }

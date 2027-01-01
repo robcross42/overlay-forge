@@ -74,6 +74,10 @@ pub async fn hockey_catalog_index_step(
 fn run(app: &AppHandle, session_id: &str, skipped: &HashSet<String>) -> Result<IndexStep, String> {
     let state = app.state::<AppState>();
     drop(ProfileService::require_admin(&state, session_id)?);
+    #[cfg(target_os = "linux")]
+    let job = app.state::<crate::hockey_sync_job::HockeySyncJob>();
+    #[cfg(target_os = "linux")]
+    let _guard = job.reserve_sales_probe()?;
     let _running = RUN
         .try_lock()
         .map_err(|_| "A COMC index step is already running.")?;

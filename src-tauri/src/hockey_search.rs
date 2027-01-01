@@ -143,3 +143,15 @@ pub async fn hockey_browse_cards(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn hockey_watchlist(
+    window: WebviewWindow,
+    session_id: String,
+    request: hockey_comc_inventory::watch_store::Request,
+) -> Result<serde_json::Value, String> {
+    command(window, session_id, move |store| {
+        hockey_comc_inventory::watch_store::WatchStore(store.0).execute(request)
+    })
+    .await
+}

@@ -152,6 +152,8 @@ pub async fn hockey_inventory_refresh(
                 .running
                 .try_lock()
                 .map_err(|_| "A COMC inventory refresh is already running.")?;
+            let job = app.state::<crate::hockey_sync_job::HockeySyncJob>();
+            let _guard = job.reserve_sales_probe()?;
             let browser = state.windows.open_comc_watch(&app)?;
             let capture = browser.read_inventory(false).map_err(|error| {
                 error.into_message("Use Connect COMC to sign in, then refresh inventory again.")
@@ -221,6 +223,8 @@ pub async fn hockey_read_recent_sales(
             let store = app
                 .try_state::<SalesHistory>()
                 .ok_or("Saved COMC sales are unavailable.")?;
+            let job = app.state::<crate::hockey_sync_job::HockeySyncJob>();
+            let _guard = job.reserve_sales_probe()?;
             let browser = state.windows.open_comc_watch(&app)?;
             let capture = browser
                 .read_recent_sales(&source_url)

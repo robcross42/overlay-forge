@@ -201,6 +201,8 @@ impl Watch {
     ) -> Result<hockey_comc_inventory::watch::WatchScan, crate::windows::ComcPageError> {
         use crate::windows::ComcPageError;
         use hockey_comc_inventory::watch::WatchScan;
+        let job = app.state::<crate::hockey_sync_job::HockeySyncJob>();
+        let _guard = job.reserve_sales_probe().map_err(ComcPageError::Unavailable)?;
         let browser = app
             .state::<AppState>()
             .windows

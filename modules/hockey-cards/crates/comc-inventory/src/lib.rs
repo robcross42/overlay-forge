@@ -8,6 +8,8 @@ pub mod market;
 pub mod research;
 pub mod sales;
 pub mod watch;
+pub mod watchlist;
+pub mod watch_store;
 pub mod remote_sync;
 pub mod physical;
 use rusqlite::{

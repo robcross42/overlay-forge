@@ -2,14 +2,10 @@ import type { HockeyTransport } from "./hockeyTransport";
 import { useEffect, useState } from "react";
 import { ListingPriceComparison, PriceHistoryGraph, RecentSalePrices } from "./ScanCardPriceHistory";
 import {
-  comcDollars as dollars, describeCriteria, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
+  comcDollars as dollars, describeCriteria, observedTime, hockeyYears, newSearchCriteria, searchError, setLabel, useIndexedSets,
   type BrowseCardPage, type BrowseSet, type SalesActivity, type SearchResultTarget,
 } from "./comcSearch";
 
-
-function observedTime(value: string) {
-  return new Date(value.replace(" ", "T") + (/Z$|[+-]\d{2}:\d{2}$/.test(value) ? "" : "Z"));
-}
 
 function observedDate(value: string) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;

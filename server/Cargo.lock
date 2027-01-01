@@ -477,8 +477,10 @@ name = "hockey-comc-inventory"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "icu_normalizer",
  "image",
  "libc",
+ "percent-encoding",
  "rusqlite",
  "serde",
  "serde_json",
@@ -953,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-google-identity"
-version = "1.22.2"
+version = "1.23.0"
 dependencies = [
  "jsonwebtoken",
  "reqwest",
@@ -989,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-server"
-version = "1.22.2"
+version = "1.23.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
