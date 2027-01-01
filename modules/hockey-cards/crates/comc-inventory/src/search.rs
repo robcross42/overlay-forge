@@ -887,7 +887,10 @@ fn add_saved_search_cards(
     } else {
         BTreeMap::new()
     };
-    let mut included = cards.values().map(|card| card.catalog_id.clone()).collect::<HashSet<_>>();
+    // An auction is not evidence that the fixed-price copy is already present.
+    let mut included = cards.values()
+        .filter(|card| card.listing_format.as_deref() != Some("auction"))
+        .map(|card| card.catalog_id.clone()).collect::<HashSet<_>>();
     for year in years {
         for (id, mut record) in saved_catalogue(db, year, true)? {
             if let Some(known) = attributes.get(&id) {

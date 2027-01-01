@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.22.2 - 2027-01-01
+
+### 2027-01-01
+
+#### Fixed
+
+- 03:39:58 EST - Give timed-out COMC discoveries one bounded follow-up on a later broad scan and retain fixed-price copies alongside auctions in saved results (#157).
+
 ## 1.22.1 - 2026-12-28
 
 ### 2026-12-28

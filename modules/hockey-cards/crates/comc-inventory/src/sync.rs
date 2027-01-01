@@ -465,6 +465,11 @@ impl ComcSync<'_> {
                 deferred_price INTEGER NOT NULL DEFAULT 0 CHECK(deferred_price IN (0, 1)),
                 activity_reason TEXT CHECK(activity_reason IN ('inactive','noRecordedSales','lowVolume'))
              );
+             CREATE TABLE IF NOT EXISTS comc_sync_timeout_revisit (
+                catalog_id TEXT PRIMARY KEY,
+                source_url TEXT NOT NULL,
+                generation INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS comc_sync_sales_skips (
                 generation INTEGER NOT NULL,
                 catalog_id TEXT NOT NULL,
@@ -1405,6 +1410,10 @@ impl ComcSync<'_> {
                       AND a.deferral_reason IS NOT NULL)
              )))
              ORDER BY length(resolved.source_url), p.id, seen.listing_url;
+             INSERT OR IGNORE INTO comc_sync_sales_queue(catalog_id, source_url)
+             SELECT t.catalog_id, t.source_url FROM comc_sync_timeout_revisit t
+             WHERE EXISTS (SELECT 1 FROM comc_sync_search_plan WHERE broad = 1)
+             ORDER BY t.generation, t.catalog_id LIMIT 20;
              UPDATE comc_sync_search_plan SET sales_checked = 0, sales_below_minimum = 0,
                 sales_above_maximum = 0, sales_deferred_price = 0, sales_inactive = 0,
                 sales_no_recorded = 0, sales_low_volume = 0, sales_deferred_activity = 0, sales_pending = (
@@ -2130,6 +2139,7 @@ impl ComcSync<'_> {
             [id],
         )?;
         tx.execute("DELETE FROM comc_sync_deferred_sales WHERE catalog_id = ?1", [id])?;
+        tx.execute("DELETE FROM comc_sync_timeout_revisit WHERE catalog_id = ?1", [id])?;
         Self::advance_search_sales(&tx, id, true, reason, activity_outcome)?;
         tx.execute(
             "UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1",
@@ -2154,6 +2164,22 @@ impl ComcSync<'_> {
                  SELECT generation, ?1, ?2 FROM comc_sync_run WHERE id = 1",
                 params![id, reason.as_str()],
             )?;
+            // Allow one later broad run to revisit a first discovery, even if
+            // it has scrolled off Recently Added. A second exhaustion consumes it.
+            let revisited = tx.execute("DELETE FROM comc_sync_timeout_revisit WHERE catalog_id = ?1", [id])?;
+            if revisited == 0 && matches!(reason, SalesSkipReason::FetchTimedOut) {
+                tx.execute(
+                    "INSERT INTO comc_sync_timeout_revisit(catalog_id, source_url, generation)
+                     SELECT q.catalog_id, q.source_url, r.generation
+                     FROM comc_sync_sales_queue q JOIN comc_sync_run r ON r.id = 1
+                     JOIN comc_sync_market m ON m.catalog_id = q.catalog_id AND m.first_seen_generation = r.generation
+                     WHERE q.catalog_id = ?1 AND EXISTS (
+                        SELECT 1 FROM comc_sync_search_seen s JOIN comc_sync_search_plan p ON p.id = s.branch_id
+                        WHERE p.broad = 1 AND p.generation = r.generation AND s.catalog_id = q.catalog_id
+                     ) LIMIT 1",
+                    [id],
+                )?;
+            }
             Self::advance_search_sales(&tx, id, false, None, None)?;
             tx.execute("UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
         }
@@ -2183,3 +2209,6 @@ impl ComcSync<'_> {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod recovery_tests;
