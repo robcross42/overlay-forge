@@ -29,13 +29,13 @@ fn exhausted_discovery_gets_only_one_later_broad_check() {
     sync.initialize().unwrap();
     discover(&sync, Some(page()));
     assert!(matches!(sync.next().unwrap(), SyncStep::Sales { .. }));
-    sync.skip_unavailable_sales("123", SalesSkipReason::FetchTimedOut)
+    sync.skip_unavailable_sales("123", URL, SalesSkipReason::FetchTimedOut)
         .unwrap();
     assert!(matches!(sync.next().unwrap(), SyncStep::Finished));
     sync.initialize().unwrap();
     discover(&sync, None);
     assert!(matches!(sync.next().unwrap(), SyncStep::Sales { id, .. } if id == "123"));
-    sync.skip_unavailable_sales("123", SalesSkipReason::FetchTimedOut)
+    sync.skip_unavailable_sales("123", URL, SalesSkipReason::FetchTimedOut)
         .unwrap();
     assert!(matches!(sync.next().unwrap(), SyncStep::Finished));
     discover(&sync, None);

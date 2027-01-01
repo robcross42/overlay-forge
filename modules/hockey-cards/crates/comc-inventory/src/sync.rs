@@ -1,5 +1,9 @@
 //! Durable checkpoints and job intent for COMC synchronization.
+mod supervision;
+pub use supervision::{JobCategory, JobSummary};
+
 use crate::{
+    watch_store::WatchStore,
     activity::{ActivityCount, ActivityReason, ActivitySettings, SalesActivity},
     catalog_index::CatalogIndex, import::OwnedCardReference,
     market::{valid_auction_url, AuctionListing, ListingFormat, MarketCard, MarketView},
@@ -36,6 +40,14 @@ pub enum SalesScope {
     Regular,
     MarketOnly,
     FullCatalogue,
+    Watchlist,
+    Discovery,
+}
+
+impl SalesScope {
+    pub fn is_watch(self) -> bool {
+        matches!(self, Self::Watchlist | Self::Discovery)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -191,6 +203,8 @@ pub struct SearchProgress {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncJobState {
+    #[serde(skip)]
+    pub rate_strikes: u32,
     pub active: bool,
     pub retry_attempt: u8,
     pub retry_at_ms: Option<u64>,
@@ -252,8 +266,8 @@ impl SalesSkipReason {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalesSkip {
-    catalog_id: String,
-    reason: String,
+    pub(crate) catalog_id: String,
+    pub(crate) reason: String,
 }
 
 pub struct SalesCheck {
@@ -292,6 +306,7 @@ struct DiscoveryDeferral {
 impl ComcSync<'_> {
     pub fn initialize(&self) -> Result<(), InventoryError> {
         self.0.initialize()?;
+        WatchStore(self.0).initialize()?;
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
@@ -598,6 +613,7 @@ impl ComcSync<'_> {
             tx.execute_batch("CREATE INDEX IF NOT EXISTS comc_sales_captures_by_source ON comc_sales_captures(source_file, captured_at);")?;
         }
         if migrate_activity { Self::backfill_no_recorded_sales(&tx)?; }
+        supervision::initialize(&tx)?;
         Self::retain_fixed_price_run(&tx)?;
         tx.commit()?;
         Ok(())
@@ -747,6 +763,7 @@ impl ComcSync<'_> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if Self::start_next_run(&tx, scope, None, ScanOptions::default())? {
+            supervision::start(&tx, true)?;
             tx.execute(
                 "UPDATE comc_sync_job SET active = 0, retry_attempt = 0,
                     retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1",
@@ -779,8 +796,8 @@ impl ComcSync<'_> {
              WHERE id = 1 AND phase = 4",
             params![
                 scope == SalesScope::FullCatalogue,
-                scope == SalesScope::MarketOnly,
-                options.page_limit,
+                scope == SalesScope::MarketOnly || scope.is_watch(),
+                if scope == SalesScope::Discovery { 1 } else { options.page_limit },
                 activity,
             ],
         )? != 0;
@@ -793,7 +810,14 @@ impl ComcSync<'_> {
                  DELETE FROM comc_sync_search_plan;
                  DELETE FROM comc_sync_search_auction_match;",
             )?;
-            Self::save_search_plan(tx, scope, searches, options.page_limit)?;
+            if scope.is_watch() {
+                if searches.is_some() {
+                    return Err(InventoryError::Invalid("Run saved searches separately from player scans."));
+                }
+                WatchStore::begin(tx, scope)?;
+            } else {
+                Self::save_search_plan(tx, scope, searches, options.page_limit)?;
+            }
         }
         Ok(started)
     }
@@ -860,11 +884,12 @@ impl ComcSync<'_> {
 
     pub fn job_state(&self) -> Result<SyncJobState, InventoryError> {
         Ok(self.0.connection()?.query_row(
-            "SELECT active, retry_attempt, retry_at_ms, retry_step, message
-             FROM comc_sync_job WHERE id = 1",
+            "SELECT active, retry_attempt, retry_at_ms, retry_step, message, rate_strikes
+             FROM comc_sync_job JOIN comc_sync_summary USING(id) WHERE id = 1",
             [],
             |row| {
                 Ok(SyncJobState {
+                    rate_strikes: row.get(5)?,
                     active: row.get(0)?,
                     retry_attempt: row.get(1)?,
                     retry_at_ms: row.get(2)?,
@@ -898,7 +923,8 @@ impl ComcSync<'_> {
     ) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::start_next_run(&tx, scope, searches, options)?;
+        let new_run = Self::start_next_run(&tx, scope, searches, options)?;
+        supervision::start(&tx, new_run)?;
         tx.execute(
             "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
                 retry_step = NULL, message = NULL
@@ -907,7 +933,7 @@ impl ComcSync<'_> {
         )?;
         // A manual resume or new run grants a fresh retry budget, while an
         // unexpired provider deadline still applies before the next request.
-        tx.execute("UPDATE comc_sync_job SET active = 1, retry_attempt = 0, retry_step = NULL WHERE id = 1", [])?;
+        tx.execute("UPDATE comc_sync_job SET active = 1, retry_attempt = 0, retry_step = NULL, message = NULL WHERE id = 1", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -919,53 +945,62 @@ impl ComcSync<'_> {
         step: &str,
         message: &str,
     ) -> Result<(), InventoryError> {
-        self.0.connection()?.execute(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE comc_sync_summary SET retries = retries + 1 WHERE id = 1 AND EXISTS (
+                SELECT 1 FROM comc_sync_job WHERE active = 1 AND retry_attempt < ?1)",
+            [attempt],
+        )? != 0 {
+            supervision::event(&tx, "retry")?;
+        }
+        tx.execute(
             "UPDATE comc_sync_job SET retry_attempt = ?1, retry_at_ms = ?2,
-                retry_step = ?3, message = ?4 WHERE id = 1",
+                retry_step = ?3, message = CASE WHEN active THEN ?4 ELSE message END WHERE id = 1",
             params![attempt, retry_at_ms, step, message],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn clear_job_retry(&self) -> Result<(), InventoryError> {
         self.0.connection()?.execute(
             "UPDATE comc_sync_job SET retry_attempt = 0, retry_at_ms = NULL,
-                retry_step = NULL, message = NULL WHERE id = 1",
+                retry_step = NULL, message = NULL WHERE id = 1 AND active = 1",
             [],
-        )?;
-        Ok(())
-    }
-
-    pub fn stop_job(&self, message: Option<&str>) -> Result<(), InventoryError> {
-        self.0.connection()?.execute(
-            "UPDATE comc_sync_job SET active = 0, message = coalesce(?1, message) WHERE id = 1",
-            [message],
         )?;
         Ok(())
     }
 
     pub fn finish_job(&self) -> Result<(), InventoryError> {
-        self.0.connection()?.execute(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
             "UPDATE comc_sync_job SET active = 0, retry_attempt = 0,
-                retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1",
+                retry_at_ms = NULL, retry_step = NULL, message = NULL WHERE id = 1 AND active = 1",
             [],
-        )?;
+        )? != 0 {
+            tx.execute(
+                "UPDATE comc_sync_summary SET category = NULL, stopped_at = CURRENT_TIMESTAMP,
+                    last_success_at = CURRENT_TIMESTAMP WHERE id = 1", [],
+            )?;
+            supervision::event(&tx, "completed")?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Close a paused sales phase while retaining its unchecked catalogue
-    /// references. A later targeted scan can check them without forcing the
-    /// entire unfinished queue into the next regular scan.
+    /// Cancel paused work in any phase. Keep unchecked sales for later targeted scans.
     pub fn end_sales_run(&self) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let can_end: bool = tx.query_row(
-            "SELECT r.phase = 3 AND j.active = 0 FROM comc_sync_run r
+            "SELECT r.phase <> 4 AND j.active = 0 FROM comc_sync_run r
              JOIN comc_sync_job j USING(id) WHERE r.id = 1",
             [], |row| row.get(0),
         )?;
         if !can_end {
-            return Err(InventoryError::Invalid("Pause the active COMC sales checks before ending the sync."));
+            return Err(InventoryError::Invalid("Pause COMC before cancelling an unfinished scan."));
         }
         tx.execute(
             "INSERT INTO comc_sync_deferred_sales(catalog_id, source_url, deferred_generation, deferred_at)
@@ -984,6 +1019,8 @@ impl ComcSync<'_> {
             "UPDATE comc_sync_job SET active = 0, retry_attempt = 0, retry_step = NULL, message = NULL WHERE id = 1",
             [],
         )?;
+        tx.execute("UPDATE comc_sync_summary SET category = NULL, stopped_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
+        supervision::event(&tx, "cancelled")?;
         tx.commit()?;
         Ok(())
     }
@@ -1057,6 +1094,15 @@ impl ComcSync<'_> {
                 })
             },
         )?;
+        if let Some(scope) = WatchStore::current_scope(&db)? {
+            status.sales_scope = scope;
+            WatchStore::progress(&db, &mut status)?;
+            if status.ended_early {
+                status.sales_remaining_at_end = status.sales_pending;
+                status.sales_pending = 0;
+            }
+            return Ok(status);
+        }
         status.activity = Self::activity_settings(&db)?;
         {
             let mut statement = db.prepare(
@@ -1212,16 +1258,30 @@ impl ComcSync<'_> {
     }
 
     pub fn save_rate_limit(&self, backoff: RateLimitBackoff) -> Result<(), InventoryError> {
-        self.0.connection()?.execute(
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO comc_sync_rate_limit(id, attempt, retry_at_ms) VALUES (1, ?1, ?2)
              ON CONFLICT(id) DO UPDATE SET attempt = excluded.attempt, retry_at_ms = excluded.retry_at_ms",
             params![backoff.attempt, backoff.retry_at_ms],
         )?;
+        if tx.execute(
+            "UPDATE comc_sync_summary SET blocked = blocked + 1, rate_strikes = rate_strikes + 1,
+                retries = retries + (rate_strikes < 3)
+             WHERE id = 1 AND EXISTS (SELECT 1 FROM comc_sync_job WHERE active = 1)", [],
+        )? != 0 {
+            supervision::event(&tx, JobCategory::RateLimit.name())?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn clear_rate_limit(&self) -> Result<(), InventoryError> {
-        self.0.connection()?.execute("DELETE FROM comc_sync_rate_limit WHERE id = 1", [])?;
+        let mut db = self.0.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM comc_sync_rate_limit WHERE id = 1", [])?;
+        tx.execute("UPDATE comc_sync_summary SET rate_strikes = 0 WHERE id = 1", [])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1252,6 +1312,11 @@ impl ComcSync<'_> {
                 }
                 Ok(SyncStep::Search { branch_id, page, path: branch.path, broad })
             }
+            Phase::MatchOwned if progress.sales_scope.is_watch() => {
+                WatchStore::prepare(&db, progress.sales_scope)?;
+                self.next()
+            }
+            Phase::Sales if progress.sales_scope.is_watch() => WatchStore::next(&db),
             Phase::MatchOwned if progress.refresh_owned_links => Ok(SyncStep::Inventory),
             Phase::MatchOwned => {
                 let tx = db.unchecked_transaction()?;
@@ -1317,6 +1382,7 @@ impl ComcSync<'_> {
                              );",
                     )?,
                     SalesScope::Regular | SalesScope::MarketOnly => Self::queue_search_sales(&tx)?,
+                    SalesScope::Watchlist | SalesScope::Discovery => return Err(InventoryError::Unavailable),
                 }
                 if progress.sales_scope != SalesScope::FullCatalogue {
                     Self::prune_discovery_deferrals(&tx, progress.activity)?;
@@ -1626,6 +1692,7 @@ impl ComcSync<'_> {
                  updated_at = CURRENT_TIMESTAMP WHERE id = 1",
             params![LEGACY_MATCH_PHASE, MATCH_PHASE, items.len()],
         )?;
+        supervision::event(&tx, "inventorySaved")?;
         tx.commit()?;
         Ok(())
     }
@@ -1647,6 +1714,7 @@ impl ComcSync<'_> {
             [number],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?.ok_or(InventoryError::Invalid("Stale COMC market page."))?;
+        let player_scan = WatchStore::current_scope(&tx)?.is_some();
         let baseline: usize = tx.query_row(
             "SELECT count(*) FROM comc_sync_market_filter_checkpoint WHERE buy_now = ?1",
             [buy_now],
@@ -1656,7 +1724,11 @@ impl ComcSync<'_> {
         if let Some(market) = market {
             market.validate()?;
             for card in market.cards {
-                Self::persist_market_card(&tx, &card, &market.captured_at)?;
+                if player_scan {
+                    WatchStore::observe(&tx, &card, &market.captured_at)?;
+                } else {
+                    Self::persist_market_card(&tx, &card, &market.captured_at)?;
+                }
                 new_on_page |= tx.execute(
                     "INSERT OR IGNORE INTO comc_sync_market_seen(source_url, page) VALUES (?1, ?2)",
                     params![card.source_url, number],
@@ -1671,10 +1743,10 @@ impl ComcSync<'_> {
         )?;
         let required_overlap = (baseline * CHECKPOINT_OVERLAP_PERCENT).div_ceil(100);
         let checkpoint_reached = baseline != 0 && overlap >= required_overlap;
-        let baseline_created = baseline == 0 && has_cards;
+        let baseline_created = !player_scan && baseline == 0 && has_cards;
         let reason = if baseline_created {
             Some(MarketStopReason::BaselineCreated)
-        } else if checkpoint_reached {
+        } else if !player_scan && checkpoint_reached {
             Some(MarketStopReason::CheckpointReached)
         } else if !next {
             Some(MarketStopReason::EndOfResults)
@@ -1686,8 +1758,8 @@ impl ComcSync<'_> {
             None
         };
         let done = reason.is_some();
-        let gap = done && !baseline_created && !checkpoint_reached;
-        if done && (!gap || buy_now) {
+        let gap = !player_scan && done && !baseline_created && !checkpoint_reached;
+        if !player_scan && done && (!gap || buy_now) {
             tx.execute(
                 "DELETE FROM comc_sync_market_filter_checkpoint
                  WHERE buy_now = ?1 AND EXISTS (SELECT 1 FROM comc_sync_market_seen)",
@@ -2036,11 +2108,16 @@ impl ComcSync<'_> {
         Ok(())
     }
 
-    pub fn save_sales(&self, id: &str, check: SalesCheck) -> Result<(), InventoryError> {
+    pub fn save_sales(&self, id: &str, url: &str, check: SalesCheck) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         // Save observations and their checkpoint together so a retry cannot lose
         // the added-row count after importing sales but before recording progress.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if WatchStore::current_scope(&tx)?.is_some() {
+            WatchStore::complete(&tx, id, url, Ok(check))?;
+            tx.commit()?;
+            return Ok(());
+        }
         let pending: Option<(bool, String)> = tx
             .query_row(
                 "SELECT checked_at IS NULL, source_url FROM comc_sync_sales_queue WHERE catalog_id = ?1",
@@ -2049,7 +2126,8 @@ impl ComcSync<'_> {
             )
             .optional()?;
         let source = match pending {
-            Some((true, source)) => Self::price_source(id, &source)?,
+            Some((true, source)) if source == url => Self::price_source(id, &source)?,
+            Some((true, _)) => return Err(InventoryError::Invalid("Stale COMC sales URL.")),
             Some((false, _)) => return Ok(()),
             None => {
                 return Err(InventoryError::Invalid("The COMC sales check is no longer queued."));
@@ -2149,14 +2227,21 @@ impl ComcSync<'_> {
         Ok(())
     }
 
-    pub fn skip_unavailable_sales(&self, id: &str, reason: SalesSkipReason) -> Result<(), InventoryError> {
+    pub fn skip_unavailable_sales(&self, id: &str, url: &str, reason: SalesSkipReason) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if WatchStore::current_scope(&tx)?.is_some() {
+            if WatchStore::complete(&tx, id, url, Err(reason))? {
+                supervision::event(&tx, reason.as_str())?;
+            }
+            tx.commit()?;
+            return Ok(());
+        }
         let changed = tx.execute(
             "UPDATE comc_sync_sales_queue SET checked_at = CURRENT_TIMESTAMP
-             WHERE catalog_id = ?1 AND checked_at IS NULL
+             WHERE catalog_id = ?1 AND source_url = ?2 AND checked_at IS NULL
                AND EXISTS (SELECT 1 FROM comc_sync_run WHERE id = 1 AND phase = 3)",
-            [id],
+            [id, url],
         )?;
         if changed != 0 {
             tx.execute(
@@ -2180,6 +2265,7 @@ impl ComcSync<'_> {
                     [id],
                 )?;
             }
+            supervision::event(&tx, reason.as_str())?;
             Self::advance_search_sales(&tx, id, false, None, None)?;
             tx.execute("UPDATE comc_sync_run SET updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
         }

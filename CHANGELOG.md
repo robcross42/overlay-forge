@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.23.0 - 2027-01-01
+
+### 2027-01-01
+
+#### Added
+
+- 03:48:21 EST - Add owner-managed Hockey Cards player tiers, scheduled read-only watchlist and discovery scans, local sale comparisons and bounded scanner recovery with copyable diagnostics (#160).
+
 ## 1.22.2 - 2027-01-01
 
 ### 2027-01-01

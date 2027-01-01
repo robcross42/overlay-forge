@@ -91,6 +91,7 @@ pub async fn native_local_llm_chat(
     session_id: String,
     input: local_llm::ChatInput,
 ) -> Result<local_llm::ChatReply, String> {
+    crate::hockey_sync_job::allow_model_request()?;
     require_owner(&window, &session_id)?;
     let provider = window
         .try_state::<local_llm::LocalLlm>()

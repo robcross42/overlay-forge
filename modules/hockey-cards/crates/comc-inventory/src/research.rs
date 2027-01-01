@@ -294,7 +294,7 @@ fn text_filter(filter: &str, value: Option<&str>) -> Option<bool> {
     )
 }
 
-fn listing_metadata(card: &MarketCard) -> ResearchMetadata {
+pub(crate) fn listing_metadata(card: &MarketCard) -> ResearchMetadata {
     let mut metadata = card.research.clone().unwrap_or_default();
     let (title, description) = card.title.split_once(" · ").unwrap_or((&card.title, ""));
     if let Ok(url) = url::Url::parse(&card.source_url) {
