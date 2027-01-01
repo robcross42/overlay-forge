@@ -7,13 +7,15 @@ import { ComcInventory, type InventoryRefresh, type InventoryTransport } from ".
 import { ComcMarket, type MarketTransport } from "../../modules/hockey-cards/src/ComcMarket";
 import { ComcSalesHistory, type RecentSalesTransport, type SalesTransport } from "../../modules/hockey-cards/src/ComcSalesHistory";
 import { ComcCatalogIndex, type CatalogIndexTransport } from "../../modules/hockey-cards/src/ComcCatalogIndex";
+import { PhysicalInventory, type PhysicalInventoryTransport } from "../../modules/hockey-cards/src/PhysicalInventory";
 import type { ComcWorkspacePanels } from "./NativeComcWatch";
 import "./hockey-workspace.css";
 
-type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean; sync?: boolean };
+type HockeyAvailability = { market: boolean; sales: boolean; inventoryRefresh: boolean; recentSales: boolean; sync?: boolean; physicalPricing?: boolean };
 
 const sections = [
   { id: "inventory", label: "Inventory" },
+  { id: "physical", label: "Physical Inventory" },
   { id: "history", label: "My COMC History" },
   { id: "sales", label: "Sales Index" },
   { id: "browse", label: "Browse" },
@@ -64,6 +66,11 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
     (card, allConditions) => transport.command("hockey_saved_sales", { query: { card, allConditions } }),
     [transport],
   );
+  const physical = useMemo<PhysicalInventoryTransport>(() => ({
+    request: request => transport.command("hockey_physical", { request }),
+    startPrices: available?.physicalPricing ? () => transport.command("hockey_physical_prices_start") : undefined,
+    priceStatus: () => transport.command("hockey_physical_prices_status"),
+  }), [transport, available?.physicalPricing]);
   const refresh = useCallback<InventoryRefresh>(
     () => transport.command("hockey_inventory_refresh"),
     [transport],
@@ -104,7 +111,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
 
   return <div className="hockey-workspace" onClickCapture={event => {
     // Explicit session controls own their actions, including reset and forget.
-    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings")) {
+    if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("#hockey-settings, [data-hockey-physical]")) {
       panels.ensureConnected();
     }
   }}>
@@ -116,6 +123,7 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
       {sections.map(({ id, label }) => <button key={id} type="button"
         aria-current={section === id ? "page" : undefined}
         aria-controls={`hockey-${id}`}
+        data-hockey-physical={id === "physical" ? "" : undefined}
         onClick={() => setSection(id)}>{label}</button>)}
     </nav>
     <div className="hockey-pane comc-inventory" ref={pane}>
@@ -125,6 +133,10 @@ export function EmbeddedHockeyInventory({ sessionId, panels, transport: browserT
       <div id="hockey-inventory" hidden={section !== "inventory"}>
         <ComcInventory key={revision} load={load} refresh={available?.inventoryRefresh ? refresh : undefined} />
       </div>
+      <section id="hockey-physical" hidden={section !== "physical"} data-hockey-physical aria-label="Physical Inventory">
+        {section === "physical" && (available?.sales ? <PhysicalInventory transport={physical} />
+          : available && <p>The saved hockey catalogue is unavailable.</p>)}
+      </section>
       <section id="hockey-history" hidden={section !== "history"} aria-labelledby="hockey-history-title">
         <h2 id="hockey-history-title">My COMC History</h2>
         <p>Overlay Forge doesn’t yet import your COMC purchases, sales, or account balance.</p>

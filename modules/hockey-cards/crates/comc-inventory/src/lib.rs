@@ -9,6 +9,7 @@ pub mod research;
 pub mod sales;
 pub mod watch;
 pub mod remote_sync;
+pub mod physical;
 use rusqlite::{
     functions::FunctionFlags, params_from_iter, types::Value, Connection, OpenFlags,
     OptionalExtension,
