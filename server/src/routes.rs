@@ -28,6 +28,7 @@ pub fn router(state: Shared) -> Router {
         .route("/auth/callback", get(crate::oauth::callback))
         .route("/auth/logout", post(logout))
         .route("/api/session", get(session))
+        .route("/api/session/family-preview", post(set_family_preview))
         .route("/api/navigation", post(save_navigation))
         .route("/api/local-llm/chat", post(local_llm_chat))
         .route("/api/github", post(github_query))
@@ -150,8 +151,12 @@ pub fn authorize_admin(state: &Shared, headers: &HeaderMap) -> Result<String, Ap
     Ok(hash)
 }
 
+pub(crate) fn session_is_admin(state: &Shared, session: &BrowserSession) -> bool {
+    !session.family_preview && state.config.is_browser_admin(&session.email)
+}
+
 fn require_admin(state: &Shared, session: &BrowserSession) -> Result<(), ApiError> {
-    if state.config.is_browser_admin(&session.email) { Ok(()) } else { Err(ApiError::forbidden()) }
+    if session_is_admin(state, session) { Ok(()) } else { Err(ApiError::forbidden()) }
 }
 
 async fn github_query(
@@ -172,18 +177,18 @@ async fn github_query(
 }
 
 fn is_local_llm_owner(state: &Shared, session: &BrowserSession) -> bool {
-    state.config.is_browser_admin(&session.email)
+    session_is_admin(state, session)
         && state.config.local_llm_owner_email.as_deref() == Some(session.email.as_str())
 }
 
 pub(crate) fn hockey_inventory_allowed(state: &Shared, session: &BrowserSession) -> bool {
-    state.config.is_browser_admin(&session.email)
+    session_is_admin(state, session)
         && state.hockey_inventory.is_some()
         && state.config.hockey_inventory_owner_email.as_deref() == Some(session.email.as_str())
 }
 
 fn projects_allowed(state: &Shared, session: &BrowserSession) -> bool {
-    state.config.is_browser_admin(&session.email)
+    session_is_admin(state, session)
         && state.projects.is_some()
         && state.config.projects_owner_email.as_deref() == Some(session.email.as_str())
 }
@@ -206,6 +211,8 @@ struct SessionResponse {
     #[serde(flatten)]
     session: BrowserSession,
     administrator: bool,
+    can_preview_family: bool,
+    family_preview: bool,
     chatgpt_enabled: bool,
     local_llm_enabled: bool,
     projects_enabled: bool,
@@ -221,20 +228,51 @@ async fn session(
     headers: HeaderMap,
 ) -> Result<Json<SessionResponse>, ApiError> {
     let (_, session) = authenticate(&state, &headers)?;
-    Ok(Json(SessionResponse {
-        administrator: state.config.is_browser_admin(&session.email),
-        chatgpt_enabled: state.chatgpt.is_some() && state.config.is_browser_admin(&session.email),
-        local_llm_enabled: is_local_llm_owner(&state, &session),
-        projects_enabled: projects_allowed(&state, &session),
-        hockey_inventory_enabled: hockey_inventory_allowed(&state, &session),
-        hockey_inventory_can_import: hockey_inventory_allowed(&state, &session)
+    Ok(Json(session_response(&state, session)))
+}
+
+fn session_response(state: &Shared, session: BrowserSession) -> SessionResponse {
+    let administrator = session_is_admin(state, &session);
+    let hockey_inventory_enabled = hockey_inventory_allowed(state, &session);
+    SessionResponse {
+        administrator,
+        can_preview_family: state.config.is_browser_admin(&session.email),
+        family_preview: session.family_preview,
+        chatgpt_enabled: state.chatgpt.is_some() && administrator,
+        local_llm_enabled: is_local_llm_owner(state, &session),
+        projects_enabled: projects_allowed(state, &session),
+        hockey_inventory_enabled,
+        hockey_inventory_can_import: hockey_inventory_enabled
             && state.config.hockey_inventory_database.is_none(),
-        hockey_sales_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.sales.is_some(),
-        hockey_market_enabled: hockey_inventory_allowed(&state, &session) && state.hockey_market.snapshot.is_some(),
-        hockey_watch_enabled: hockey_inventory_allowed(&state, &session)
-            && state.hockey_market.watch.is_some(),
+        hockey_sales_enabled: hockey_inventory_enabled && state.hockey_market.sales.is_some(),
+        hockey_market_enabled: hockey_inventory_enabled && state.hockey_market.snapshot.is_some(),
+        hockey_watch_enabled: hockey_inventory_enabled && state.hockey_market.watch.is_some(),
         session,
-    }))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FamilyPreviewInput {
+    enabled: bool,
+}
+
+async fn set_family_preview(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<FamilyPreviewInput>,
+) -> Result<Json<SessionResponse>, ApiError> {
+    let (hash, mut session) = authorize_write(&state, &headers)?;
+    // The underlying owner identity is required to enter and to leave preview.
+    if !state.config.is_browser_admin(&session.email) {
+        return Err(ApiError::forbidden());
+    }
+    state
+        .repository
+        .set_family_preview(&hash, input.enabled)
+        .map_err(|_| ApiError::unavailable())?;
+    session.family_preview = input.enabled;
+    Ok(Json(session_response(&state, session)))
 }
 
 async fn hockey_inventory_query(

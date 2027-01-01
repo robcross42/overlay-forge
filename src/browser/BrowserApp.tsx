@@ -22,11 +22,11 @@ export function BrowserApp() {
   const [session, setSession] = useState<BrowserSession | null>();
   const [selectedPage, setPage] = useState<keyof typeof pageLabels>(() =>
     new URLSearchParams(window.location.search).has("chatgpt") ? "chatgpt" : "home");
-  const [endUserView, setEndUserView] = useState(false);
-  const adminView = !!session?.administrator && !endUserView;
+  const adminView = !!session?.administrator;
   const localLlmVisible = adminView && !!session?.localLlmEnabled;
   const chatgptVisible = adminView && !!session?.chatgptEnabled;
-  const page = !adminView || (selectedPage === "localChat" && !localLlmVisible) ||
+  const page = !adminView ? (selectedPage === "account" ? "account" : "media")
+    : (selectedPage === "localChat" && !localLlmVisible) ||
     (selectedPage === "chatgpt" && !chatgptVisible) ||
     (selectedPage === "projects" && !session?.projectsEnabled) ||
     (selectedPage === "hockey" && !session?.hockeyInventoryEnabled) ? "media" : selectedPage;
@@ -99,12 +99,19 @@ export function BrowserApp() {
     if (parameters.has("auth") || parameters.has("chatgpt")) window.history.replaceState(null, "", window.location.pathname);
     return () => { active = false; window.removeEventListener("focus", refresh); };
   }, [client]);
-  useEffect(() => {
-    setEndUserView(false);
-  }, [session?.csrfToken]);
-  function switchView() {
-    setEndUserView(!endUserView);
-    setPage(endUserView ? "home" : "media");
+  async function switchView() {
+    if (!session?.canPreviewFamily || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await client.setFamilyPreview(session.csrfToken, !session.familyPreview);
+      setSession(next);
+      setPage(next.familyPreview ? "media" : "home");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not switch family preview.");
+    } finally {
+      setBusy(false);
+    }
   }
   async function signIn() {
     setBusy(true);
@@ -162,7 +169,8 @@ export function BrowserApp() {
     ...(projects ? ["projects" as const] : []),
     ...(hockey ? ["hockey" as const] : []),
     ...(chatgptVisible ? ["chatgpt" as const] : []),
-    ...(adminView ? ["github", "monitoring", "account"] as const : []),
+    ...(adminView ? ["github", "monitoring"] as const : []),
+    "account",
   ];
   return <main className={`hub-shell${adminView ? " desktop-shell" : collapsed ? " navigation-collapsed" : ""}`}>
     <aside id="browser-navigation" className={adminView ? "desktop-rail" : undefined} hidden={collapsed}>
@@ -172,10 +180,9 @@ export function BrowserApp() {
           onClick={() => setPage(item)}>{adminView ? compactNavigationLabels[pageLabels[item]] : pageLabels[item]}</button>)}
       </nav>
       {adminView ? <div className="desktop-rail-actions">
-        {session.administrator && <OwnerViewToggle compact userView={endUserView} onToggle={switchView} />}
+        {session.canPreviewFamily && <OwnerViewToggle compact familyPreview userView={false} disabled={busy} onToggle={() => void switchView()} />}
         <button disabled={busy} aria-label="Sign out" title="Sign out" onClick={() => void signOut()}>OUT</button>
       </div> : <>
-        {session.administrator && <OwnerViewToggle userView={endUserView} onToggle={switchView} />}
         <button disabled={busy} onClick={() => void signOut()}>Sign out</button>
       </>}
     </aside>
@@ -183,6 +190,10 @@ export function BrowserApp() {
       controls="browser-navigation" onToggle={() => void toggleNavigation()} />}
     <div className="workspace-scroll"><section className={`workspace${page === "media" ? " workspace-media" : page === "hockey" ? " workspace-hockey" : ""}`} aria-label={pageLabels[page]}>
       {error && <p className="error" role="alert">{error}</p>}
+      {session.canPreviewFamily && session.familyPreview && <div className="panel">
+        <p role="status">Previewing family access</p>
+        <OwnerViewToggle familyPreview userView disabled={busy} onToggle={() => void switchView()} />
+      </div>}
       {watch && page !== "hockey" && <ComcWatchNotice key={`watch:${session.csrfToken}`} transport={watch} linkListings />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {localLlmVisible && <div hidden={page !== "localChat"}>

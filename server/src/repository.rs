@@ -15,6 +15,8 @@ pub struct BrowserSession {
     pub name: Option<String>,
     pub csrf_token: String,
     pub navigation_collapsed: bool,
+    #[serde(skip)]
+    pub family_preview: bool,
 }
 
 pub fn normalize_email(email: &str) -> Result<String, &'static str> {
@@ -49,6 +51,9 @@ impl AccessRepository {
                 expires_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS browser_session_email ON browser_session(email);
+            CREATE TABLE IF NOT EXISTS browser_family_preview (
+                token_hash TEXT PRIMARY KEY NOT NULL REFERENCES browser_session(token_hash) ON DELETE CASCADE
+            );
         ")?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -138,7 +143,8 @@ impl AccessRepository {
         )?;
         let session = connection
             .query_row(
-                "SELECT s.email,s.display_name,s.csrf_token,a.navigation_collapsed
+                "SELECT s.email,s.display_name,s.csrf_token,a.navigation_collapsed,
+                    EXISTS(SELECT 1 FROM browser_family_preview p WHERE p.token_hash=s.token_hash)
             FROM browser_session s JOIN browser_access a ON a.email=s.email
             WHERE s.token_hash=?1 AND a.approved=1 AND a.google_subject=s.google_subject
             AND s.expires_at>?2 AND s.last_seen_at>?3",
@@ -149,6 +155,7 @@ impl AccessRepository {
                         name: row.get(1)?,
                         csrf_token: row.get(2)?,
                         navigation_collapsed: row.get(3)?,
+                        family_preview: row.get(4)?,
                     })
                 },
             )
@@ -160,6 +167,15 @@ impl AccessRepository {
             )?;
         }
         Ok(session)
+    }
+    pub fn set_family_preview(&self, hash: &str, enabled: bool) -> rusqlite::Result<()> {
+        let connection = self.connection()?;
+        if enabled {
+            connection.execute("INSERT OR IGNORE INTO browser_family_preview(token_hash) VALUES(?1)", [hash])?;
+        } else {
+            connection.execute("DELETE FROM browser_family_preview WHERE token_hash=?1", [hash])?;
+        }
+        Ok(())
     }
     pub fn logout(&self, hash: &str) -> rusqlite::Result<()> {
         self.connection()?.execute(

@@ -14,6 +14,14 @@ Copy [server.example.json](../deploy/server.example.json) to `/etc/overlay-forge
 
 The server binds only to loopback (`127.0.0.1:4280` by default). Terminate public TLS with your existing reverse proxy and preserve the original Host header. Configure the app's exact public HTTPS origin; the app ignores forwarded-host/protocol headers and rejects another Host or cross-origin API writes. Do not expose the loopback port as a public plaintext service. [nginx.example.conf](../deploy/nginx.example.conf) shows TLS proxying and per-client login request limiting; supply your own domain/certificates before enabling it. The bounded OAuth-attempt pool is not a substitute for edge rate limiting. If another proxy sits in front of Nginx, configure its trusted real-IP handling there so rate limiting uses client addresses. See [Nginx rate limiting](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).
 
+### Host the family site at your public IP
+
+Use a name such as `crosstalk.example.com` on a domain you control. Point its DNS record to your public IP. If your ISP rotates the address, keep the record current with dynamic DNS. Confirm that your router has a publicly reachable address and can forward TCP 443 to the Ubuntu server before using direct hosting. Google requires a hostname for public OAuth callbacks, including when the hostname points to your home IP. See [Google's redirect URI rules](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation).
+
+Configure a TLS reverse proxy and an automatically renewed certificate for the hostname. Forward HTTPS to the proxy and have it pass the original Host header to the loopback Overlay Forge server. Use port 80 for HTTP-to-HTTPS redirection and HTTP-01 certificate validation if applicable. DNS-01 validation can issue the certificate without opening port 80. See [Let's Encrypt challenge types](https://letsencrypt.org/docs/challenge-types/).
+
+Set `public_origin` to the exact HTTPS origin and register that origin's `/auth/callback` in your Google Web OAuth client. A separate HTTPS service and private configuration let the local development listener continue using its own origin. Browser ChatGPT requires the HTTP loopback origin. Configure the family site's Media database and the owner modules you want to serve. Approve only the owner and intended family email addresses using the HTTPS service's configuration. Test the hostname off your home network with the owner, an approved family account and an unapproved account before sharing the link.
+
 ## Run on Ubuntu
 
 From the host repository root, with a Rust toolchain, C build tools and Node/npm installed:
@@ -62,7 +70,7 @@ HTTP cookies without Secure are supported only in this explicit localhost mode; 
 
 ## Admin Home and User view
 
-The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Switch to User view** control. User view opens the shared Media workspace and hides administrator features. **Switch to Admin view** returns the owner to Home. The view switch is a preview. Native commands and browser endpoints still check the verified account.
+The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Preview family access** button in the browser. The preview uses the signed-in owner’s session with the same Media and Account permissions an approved family member has. The server blocks administrator endpoints for that session while preview is active, including after a reload. **Return to Admin view** restores normal permissions for the owner. The browser stores the choice with the session and clears it on sign-out or expiry.
 
 The native app uses its own verified Google identity and ChatGPT connection. On Ubuntu it can use the GitHub token from the same private `~/.config/overlay-forge/providers.env` used by the browser service, or the existing `OVERLAY_FORGE_GITHUB_TOKEN` environment setting. Local LLM Chat uses the same loopback Ollama endpoint and model.
 
