@@ -70,9 +70,19 @@ HTTP cookies without Secure are supported only in this explicit localhost mode; 
 
 ## Admin Home and User view
 
-The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Preview family access** button in the browser. The preview uses the signed-in owner’s session with the same Media and Account permissions an approved family member has. The server blocks administrator endpoints for that session while preview is active, including after a reload. **Return to Admin view** restores normal permissions for the owner. The browser stores the choice with the session and clears it on sign-out or expiry.
+The configured, verified administrator opens Admin Home by default in either the desktop app or the browser app. Both entry points use the same integration tiles and **Preview family access** button in the browser. The preview uses the signed-in owner’s session with family permissions for Media and Account plus a read-only preview of Endeavours as seen by a board member. The server blocks administrator endpoints for that session while preview is active, including after a reload. **Return to Admin view** restores normal permissions for the owner. The browser stores the choice with the session and clears it on sign-out or expiry.
 
 The native app uses its own verified Google identity and ChatGPT connection. On Ubuntu it can use the GitHub token from the same private `~/.config/overlay-forge/providers.env` used by the browser service, or the existing `OVERLAY_FORGE_GITHUB_TOKEN` environment setting. Local LLM Chat uses the same loopback Ollama endpoint and model.
+
+## Endeavours
+
+Open **Endeavours** (the **END** button in the administrator rail) in the browser. Create an endeavour, then pick it to capture tasks by title. **Add with details** also supports milestones, planned dates, optional deadlines, next steps and private notes. Dates and times use Toronto local time. The calendar shows planned dates and deadlines. The upcoming list stays relative to today as you browse months. **History** includes completed and canceled entries. Use **Manage** to rename or archive a workspace. Archiving hides its records until restored.
+
+The browser owner controls **Family access**. First approve each Google account for the server, then grant it board access here. A grant applies to **all** shared endeavours. New endeavours and owner entries start private. Enable sharing on the endeavour and check sharing on each item you want members to see. Members can read those items, add shared events and notices, and participate in the shared discussion. Everyone with access to that endeavour sees the entire discussion. Re-enabling sharing restores access to previous shared records. Contact links must use HTTPS. **Preview family access** is read-only. Removing a board grant leaves the server account intact. Revoking the server account removes its board grant.
+
+The owner sees one in-app reminder panel across browser modules for scheduled items that have come up and deadlines due today or earlier. Wording rotates hourly. Recent input in a focused, visible Overlay Forge tab enables the panel. Losing focus or 15 minutes without interaction pauses it. Returning shows current items once, with no missed-message queue. **Snooze 1h** affects one reminder and leaves the task visible. Edit to reschedule, cancel, or change status. **Done** records completion. An expired browser session requires sign-in again.
+
+This first version uses no system-wide input tracking, background push, Dot or ChatGPT integration. No reminders are delivered when the site is closed. The native desktop and the private Projects catalog do not provide board access. Each browser service uses its own configured data directory.
 
 ## Hockey Cards
 

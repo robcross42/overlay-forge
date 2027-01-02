@@ -113,13 +113,15 @@ impl Config {
         }
         Ok(config)
     }
-    pub fn is_browser_admin(&self, email: &str) -> bool {
+    pub fn browser_owner(&self) -> Option<&str> {
         self.browser_admin_email
             .as_deref()
             .or(self.local_llm_owner_email.as_deref())
             .or(self.hockey_inventory_owner_email.as_deref())
             .or(self.projects_owner_email.as_deref())
-            == Some(email)
+    }
+    pub fn is_browser_admin(&self, email: &str) -> bool {
+        self.browser_owner() == Some(email)
     }
     pub fn google_client(&self) -> Result<GoogleClient, String> {
         #[cfg(unix)]

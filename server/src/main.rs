@@ -1,5 +1,6 @@
 mod browser_chatgpt;
 mod config;
+mod endeavours;
 mod error;
 mod hockey_inventory;
 mod hockey_desktop;

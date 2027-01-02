@@ -1,5 +1,11 @@
 # Overlay Forge Host Data Model
 
+## Browser Endeavours
+
+Four additive tables in the private server database `browser-access.sqlite3` store the board. `endeavour_access` grants an approved member access under the configured browser owner. `endeavour` scopes names, sharing and archive state by owner. `endeavour_item` holds tasks, milestones, calendar entries and contacts with independent sharing, status, a revision for stale edits, Toronto wall dates, owner notes and Unix completion and snooze times. `endeavour_message` stores shared discussion history by endeavour. No entries are seeded.
+
+The browser API checks the Google-bound session, Origin and CSRF, then rechecks the session, preview state and board grant inside the SQLite transaction. The server filters workspaces and rows before returning family data and excludes notes, snoozes and access lists. All calendar and progress counts derive from those returned rows. These records are ordinary SQLite data. Protect this directory and backups accordingly.
+
 ## Projects
 
 `obj_host_project` stores an opaque ID, the canonical serialized `ProjectDraft` body (title,

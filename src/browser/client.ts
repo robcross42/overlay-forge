@@ -1,3 +1,4 @@
+import type { Command as BoardCommand, Snapshot } from "../endeavours/model";
 import { browserHockeyCommands, type HockeyCommand, type HockeyTransport } from "../app/hockeyTransport";
 import type { GitHubDetails, GitHubRepositoriesPage, GitHubStatus } from "../app/GitHubRepositories";
 import type { Project, ProjectsTransport } from "../projects/client";
@@ -18,6 +19,7 @@ export interface BrowserSession {
   familyPreview: boolean;
   chatgptEnabled: boolean;
   projectsEnabled: boolean;
+  endeavoursEnabled: boolean;
   localLlmEnabled: boolean;
   hockeyInventoryEnabled: boolean;
   hockeyInventoryCanImport: boolean;
@@ -106,6 +108,10 @@ export class BrowserClient {
   }
   localChat(csrf: string, messages: LocalChatMessage[]): Promise<{ content: string }> {
     return this.post("/api/local-llm/chat", csrf, { messages });
+  }
+
+  endeavours(csrf: string, command: BoardCommand): Promise<Snapshot> {
+    return this.post<Snapshot>("/api/endeavours", csrf, command);
   }
 
   projectsTransport(csrf: string): ProjectsTransport {
