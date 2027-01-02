@@ -311,11 +311,12 @@ pub(crate) fn run_step(
                     trace.log(format_args!("storage_started matched={}", source.is_some()));
                     sync.save_match(&item, source.as_deref())?;
                 }
-                SyncStep::Sales { id, url, head, price_deferral_eligible, activity } => {
+                SyncStep::Sales { id, url, head, watch_listings, price_deferral_eligible, activity } => {
                     trace.log(format_args!("sales_checkpoint_started"));
-                    let checkpoint = sales.sync_checkpoint(&url, head)?
+                    let mut checkpoint = sales.sync_checkpoint(&url, head)?
                         .with_market_price_range(price_deferral_eligible)
                         .with_market_activity(activity);
+                    checkpoint.watch_listings = watch_listings;
                     trace.log(format_args!(
                         "sales_checkpoint_ready previous_page={} saved_overlap_rows={}",
                         checkpoint.has_previous_page(),
@@ -366,7 +367,7 @@ pub(crate) fn run_step(
                             sales: data.sales,
                         })
                     };
-                    sync.save_sales(
+                    sync.save_card_read(
                         &id,
                         &url,
                         SalesCheck {
@@ -381,6 +382,7 @@ pub(crate) fn run_step(
                             sales_activity: data.sales_activity,
                             activity_deferral_reason: data.activity_deferral_reason,
                         },
+                        data.listings,
                     )?;
                 }
                 SyncStep::Finished | SyncStep::DeferredSales { .. } => {}

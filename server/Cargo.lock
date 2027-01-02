@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-google-identity"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "jsonwebtoken",
  "reqwest",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-forge-server"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

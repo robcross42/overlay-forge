@@ -6,7 +6,7 @@ use crate::{
     market::MarketCard,
     sales::{CardReference, SalesHistory},
     sync::{ComcSync, SalesCheck, SalesScope, SalesSkip, SalesSkipReason, SyncProgress, SyncStep},
-    watchlist::{WatchConfig, WatchRow},
+    watchlist::{Listings, WatchConfig, WatchRow},
     InventoryError,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -33,6 +33,7 @@ struct Summary {
     eligible: usize,
     rejected: BTreeMap<String, usize>,
     checked: usize,
+    verified_asks: usize,
     reused: usize,
     skipped: usize,
 }
@@ -122,6 +123,11 @@ impl WatchStore<'_> {
                 checked_at TEXT, skipped_reason TEXT, sales_added INTEGER DEFAULT 0,
                 unchanged INTEGER DEFAULT 0, no_sales INTEGER DEFAULT 0,
                 PRIMARY KEY(generation,source_url)
+             );
+             CREATE TABLE IF NOT EXISTS comc_player_listings(
+                generation INTEGER NOT NULL, source_url TEXT NOT NULL, observed_at TEXT NOT NULL,
+                book TEXT NOT NULL, PRIMARY KEY(generation,source_url),
+                FOREIGN KEY(generation,source_url) REFERENCES comc_player_results(generation,source_url) ON DELETE CASCADE
              );
              CREATE INDEX IF NOT EXISTS comc_player_pending ON comc_player_results(generation,outcome,source_url);"
         )?;
@@ -274,6 +280,30 @@ impl WatchStore<'_> {
                 ])?;
             }
         }
+        // A saved sales check alone cannot verify today's ask. The desktop worker
+        // collects both from one card page. Reuse the last book only when the
+        // same condition, ask and visible supply still agree within the TTL.
+        tx.execute(
+            "INSERT INTO comc_player_listings(generation,source_url,observed_at,book)
+             SELECT r.generation,r.source_url,l.observed_at,l.book
+             FROM comc_player_results r JOIN comc_player_listings l USING(source_url)
+             JOIN comc_player_results old ON old.generation=l.generation AND old.source_url=l.source_url
+             JOIN comc_player_runs previous ON previous.generation=l.generation
+             WHERE r.generation=?1 AND r.outcome='reused' AND previous.discovery=?2
+               AND json_extract(l.book,'$.state')='verified'
+               AND unixepoch()-unixepoch(l.observed_at) BETWEEN 0 AND ?3*3600
+               AND json_extract(old.card,'$.askingCents')=json_extract(r.card,'$.askingCents')
+               AND json_extract(old.card,'$.copiesForSale') IS json_extract(r.card,'$.copiesForSale')",
+            params![generation,discovery,config.ttl_hours],
+        )?;
+        tx.execute(
+            "UPDATE comc_player_results AS r SET outcome='pending',checked_at=NULL
+             WHERE generation=?1 AND outcome='reused'
+               AND (SELECT active OR category IS NOT NULL FROM comc_sync_job JOIN comc_sync_summary USING(id) WHERE id=1)
+               AND NOT EXISTS(SELECT 1 FROM comc_player_listings l
+                 WHERE l.generation=r.generation AND l.source_url=r.source_url)",
+            [generation],
+        )?;
         tx.execute(
             "UPDATE comc_player_runs SET rejected=?1 WHERE generation=?2",
             params![encode(&rejected)?, generation],
@@ -384,6 +414,7 @@ impl WatchStore<'_> {
                 id,
                 url,
                 head: None,
+                watch_listings: true,
                 price_deferral_eligible: false,
                 activity: None,
             });
@@ -395,11 +426,47 @@ impl WatchStore<'_> {
         Ok(SyncStep::Finished)
     }
 
+    fn save_listings(tx: &Transaction, url: &str, listings: Listings) -> Result<()> {
+        let levels = listings.levels()?;
+        let (generation, data, observed): (i64, String, String) = tx.query_row(
+            "SELECT generation,card,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             FROM comc_player_results JOIN comc_sync_run USING(generation) WHERE id=1 AND source_url=?1",
+            [url],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        )?;
+        tx.execute(
+            "INSERT INTO comc_player_listings(generation,source_url,observed_at,book)
+                    VALUES(?1,?2,?3,?4)",
+            params![generation, url, observed, encode(&listings)?],
+        )?;
+        // Never stamp an indexed price as current when verification failed.
+        if let Some(low) = levels.first() {
+            let mut card: MarketCard = decode(&data)?;
+            let previous = card.asking_cents;
+            card.asking_cents = Some(low.cents);
+            card.copies_for_sale = Some(levels.iter().map(|level| level.copies).sum());
+            tx.execute(
+                "UPDATE comc_player_results SET card=?3,observed_at=?4,
+                    previous_ask=CASE WHEN ?5<>?6 THEN ?5 ELSE previous_ask END
+                 WHERE generation=?1 AND source_url=?2",
+                params![
+                    generation,
+                    url,
+                    encode(&card)?,
+                    observed,
+                    previous,
+                    low.cents
+                ],
+            )?;
+            Self::observe(tx, &card, &observed)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn complete(
         tx: &Transaction,
         id: &str,
         url: &str,
-        result: std::result::Result<SalesCheck, SalesSkipReason>,
+        result: std::result::Result<(SalesCheck, Option<Listings>), SalesSkipReason>,
     ) -> Result<bool> {
         // Replaying an empty read or skip must never consume the next condition.
         let pending: bool = tx.query_row(
@@ -412,7 +479,10 @@ impl WatchStore<'_> {
             return Ok(false);
         }
         match result {
-            Ok(check) => {
+            Ok((check, listings)) => {
+                if let Some(listings) = listings {
+                    Self::save_listings(tx, url, listings)?;
+                }
                 let added = if let Some(observation) = check.observation {
                     if observation.source_url != url {
                         return Err(InventoryError::Invalid(
@@ -466,14 +536,18 @@ impl WatchStore<'_> {
             return Ok(report);
         };
         let config: WatchConfig = decode(&config)?;
+        let policy = config.policy()?;
         let summary = &mut report.summary;
         summary.started_at = Some(started);
         summary.rejected = decode(&rejected)?;
         let mut statement = tx.prepare(
-            "SELECT card,matches,observed_at,previous_ask,outcome,
-                coalesce(unixepoch()-unixepoch(checked_at) BETWEEN 0 AND ?2*3600 AND
-                         unixepoch()-unixepoch(observed_at) BETWEEN 0 AND ?2*3600,0)
-             FROM comc_player_results WHERE generation=?1 ORDER BY source_url",
+            "SELECT r.card,r.matches,r.observed_at,r.previous_ask,r.outcome,
+                coalesce(unixepoch()-unixepoch(r.checked_at) BETWEEN 0 AND ?2*3600 AND
+                         unixepoch()-unixepoch(r.observed_at) BETWEEN 0 AND ?2*3600 AND
+                         (l.observed_at IS NULL OR unixepoch()-unixepoch(l.observed_at) BETWEEN 0 AND ?2*3600),0),
+                l.book,l.observed_at
+             FROM comc_player_results r LEFT JOIN comc_player_listings l USING(generation,source_url)
+             WHERE r.generation=?1 ORDER BY r.source_url",
         )?;
         let mut rows = statement.query(params![generation, config.ttl_hours])?;
         while let Some(row) = rows.next()? {
@@ -493,15 +567,47 @@ impl WatchStore<'_> {
                 }
                 _ => false,
             };
-            let mut result = config.row(
-                &tx,
-                decode(&row.get::<_, String>(0)?)?,
-                decode(&row.get::<_, String>(1)?)?,
-                &today,
-                verified && row.get(5)?,
-                row.get(3)?,
-            )?;
+            let card: MarketCard = decode(&row.get::<_, String>(0)?)?;
+            let listings: Option<Listings> = row
+                .get::<_, Option<String>>(6)?
+                .as_deref()
+                .map(decode)
+                .transpose()?;
+            if matches!(listings, Some(Listings::SoldOut)) {
+                *summary
+                    .rejected
+                    .entry("No longer available".into())
+                    .or_default() += 1;
+                continue;
+            }
+            let levels = listings
+                .as_ref()
+                .map(Listings::levels)
+                .transpose()?
+                .unwrap_or_default();
+            let matches = if !levels.is_empty() {
+                match policy.qualify(&card, discovery) {
+                    Ok(matches) => matches,
+                    Err(reason) => {
+                        *summary
+                            .rejected
+                            .entry(format!("After refresh · {reason}"))
+                            .or_default() += 1;
+                        continue;
+                    }
+                }
+            } else {
+                decode(&row.get::<_, String>(1)?)?
+            };
+            let fresh =
+                verified && !matches!(listings, Some(Listings::Unverified)) && row.get(5)?;
+            let mut result = config.row(&tx, card, matches, &today, fresh, row.get(3)?)?;
             result.observed_at = row.get(2)?;
+            if !levels.is_empty() {
+                summary.verified_asks += 1;
+                result.price_levels = levels;
+                result.listings_at = row.get(7)?;
+            }
             report.rows.push(result);
         }
         summary.eligible = report.rows.len();

@@ -223,6 +223,7 @@ pub enum SyncStep {
         id: String,
         url: String,
         head: Option<String>,
+        watch_listings: bool,
         price_deferral_eligible: bool,
         activity: Option<ActivitySettings>,
     },
@@ -1412,7 +1413,7 @@ impl ComcSync<'_> {
                         }
                     }
                     tx.commit()?;
-                    return Ok(SyncStep::Sales { id, url, head, price_deferral_eligible, activity });
+                    return Ok(SyncStep::Sales { id, url, head, watch_listings: false, price_deferral_eligible, activity });
                 }
                 tx.execute("UPDATE comc_sync_run SET phase = 4, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;
                 tx.commit()?;
@@ -2109,12 +2110,18 @@ impl ComcSync<'_> {
     }
 
     pub fn save_sales(&self, id: &str, url: &str, check: SalesCheck) -> Result<(), InventoryError> {
+        self.save_card_read(id, url, check, None)
+    }
+
+    pub fn save_card_read(
+        &self, id: &str, url: &str, check: SalesCheck, listings: Option<crate::watchlist::Listings>,
+    ) -> Result<(), InventoryError> {
         let mut db = self.0.connection()?;
         // Save observations and their checkpoint together so a retry cannot lose
         // the added-row count after importing sales but before recording progress.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if WatchStore::current_scope(&tx)?.is_some() {
-            WatchStore::complete(&tx, id, url, Ok(check))?;
+            WatchStore::complete(&tx, id, url, Ok((check, listings)))?;
             tx.commit()?;
             return Ok(());
         }
