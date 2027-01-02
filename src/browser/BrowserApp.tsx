@@ -1,3 +1,4 @@
+import { Endeavours } from "../endeavours/Endeavours";
 import { AdminHome, type AdminTiles } from "../app/AdminHome";
 import { GitHubRepositories, githubTileStatus, type GitHubStatus, type GitHubTransport } from "../app/GitHubRepositories";
 import { OwnerViewToggle } from "../app/OwnerViewToggle";
@@ -15,7 +16,7 @@ import { LocalLlmChat } from "./LocalLlmChat";
 import { BrowserMonitoring, browserChatgptTile } from "./BrowserAdminPages";
 import { ChatgptBrowser } from "./ChatgptBrowser";
 
-const pageLabels = { home: "Home", media: "Media", projects: "Projects", hockey: "Hockey Cards", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" } as const;
+const pageLabels = { home: "Home", media: "Media", endeavours: "Endeavours", projects: "Projects", hockey: "Hockey Cards", chatgpt: "ChatGPT Chat", monitoring: "Monitoring", github: "GitHub", account: "Account", localChat: "Local LLM Chat" } as const;
 
 export function BrowserApp() {
   const observedComcCard = useObservedComcCard();
@@ -25,7 +26,8 @@ export function BrowserApp() {
   const adminView = !!session?.administrator;
   const localLlmVisible = adminView && !!session?.localLlmEnabled;
   const chatgptVisible = adminView && !!session?.chatgptEnabled;
-  const page = !adminView ? (selectedPage === "account" ? "account" : "media")
+  const page = selectedPage === "endeavours" && session?.endeavoursEnabled ? selectedPage
+    : selectedPage === "endeavours" ? "media" : !adminView ? (selectedPage === "account" ? "account" : "media")
     : (selectedPage === "localChat" && !localLlmVisible) ||
     (selectedPage === "chatgpt" && !chatgptVisible) ||
     (selectedPage === "projects" && !session?.projectsEnabled) ||
@@ -165,6 +167,7 @@ export function BrowserApp() {
   const navigation: (keyof typeof pageLabels)[] = [
     ...(adminView ? ["home" as const] : []),
     "media",
+    ...(session.endeavoursEnabled ? ["endeavours" as const] : []),
     ...(localLlmVisible ? ["localChat" as const] : []),
     ...(projects ? ["projects" as const] : []),
     ...(hockey ? ["hockey" as const] : []),
@@ -194,6 +197,9 @@ export function BrowserApp() {
         <p role="status">Previewing family access</p>
         <OwnerViewToggle familyPreview userView disabled={busy} onToggle={() => void switchView()} />
       </div>}
+      {session.endeavoursEnabled && (page === "endeavours" || adminView) &&
+        <Endeavours key={session.csrfToken + String(adminView)} client={client} session={session}
+          visible={page === "endeavours"} navigate={() => setPage("endeavours")} />}
       {watch && page !== "hockey" && <ComcWatchNotice key={`watch:${session.csrfToken}`} transport={watch} linkListings />}
       {page === "media" && transport && <EmbeddedMedia sessionId="browser" administrator={false} transport={transport} />}
       {localLlmVisible && <div hidden={page !== "localChat"}>

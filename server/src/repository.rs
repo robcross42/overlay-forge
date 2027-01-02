@@ -55,11 +55,12 @@ impl AccessRepository {
                 token_hash TEXT PRIMARY KEY NOT NULL REFERENCES browser_session(token_hash) ON DELETE CASCADE
             );
         ")?;
+        connection.execute_batch(include_str!("endeavours/schema.sql"))?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
     }
-    fn connection(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn connection(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
         self.connection
             .lock()
             .map_err(|_| rusqlite::Error::InvalidQuery)
@@ -79,6 +80,7 @@ impl AccessRepository {
             "UPDATE browser_access SET approved=0 WHERE email=?1",
             params![email],
         )?;
+        transaction.execute("DELETE FROM endeavour_access WHERE member=?1", [email])?;
         transaction.execute("DELETE FROM browser_session WHERE email=?1", params![email])?;
         transaction.commit()
     }

@@ -1,0 +1,128 @@
+.ev {
+  --line: #334258;
+  --mint: #82e0c2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.ev h2, .ev p.eyebrow { margin: 0 }
+.ev h1 { font-size: clamp(1.45rem, 3cqw, 2rem); margin-top: 4px }
+.ev :is(button, select, input, textarea) { font: inherit; font-size: .88rem; min-width: 0; max-width: 100% }
+.ev button { padding: 8px 12px }
+.ev :is(select, input:not([type=checkbox])) {
+  color: inherit;
+  background: #101722;
+  border: 1px solid #465873;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.ev input[type=checkbox] { accent-color: var(--mint); width: 18px; height: 18px; flex: none }
+.ev button.ev-primary { color: #092c29; background: var(--mint); border-color: var(--mint); font-weight: 700 }
+.ev button.ev-primary:hover { color: white }
+.ev-head > *, .ev-actions, .ev-actions > * { min-width: 0; max-width: 100% }
+.ev-actions, .ev-capture, .ev-progress, .ev-spaces { display: flex; gap: 8px; flex-wrap: wrap; align-items: center }
+.ev-progress { color: #cad8eb; font-size: .85rem; gap: 12px }
+.ev-progress progress { height: 9px; width: min(160px, 38%); accent-color: var(--mint) }
+.ev-progress small:last-child { margin-left: auto }
+.ev-card, .ev-spaces button, .ev-dialog {
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: #171f2e;
+  padding: 18px;
+}
+.ev-start { padding: 36px; text-align: center }
+.ev-spaces button { display: grid; gap: 5px; text-align: left; padding: 12px 16px }
+.ev article { margin-top: 12px; padding: 14px 0 2px; border-top: 1px solid var(--line) }
+.ev a { color: #99d5ff }
+.ev-tabs { border-bottom: 1px solid var(--line); padding-bottom: 12px }
+.ev-tabs button:not([aria-pressed=true]) { background: transparent; border-color: transparent; color: #b5c5dd }
+.ev-capture input { flex: 1 1 240px }
+.ev-columns { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr); gap: 18px; align-items: start }
+.ev-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 16px 0; gap: 3px }
+.ev-grid > small { text-align: center; padding-bottom: 5px }
+.ev-day { background: #101824; border-radius: 7px; border: 1px solid transparent; min-height: 106px; padding: 3px; min-width: 0 }
+.ev-day[data-outside=true] { background: #161d29; color: #93a4bc }
+.ev-day[data-selected=true] { border-color: #8fc6ff; background: #20334b }
+.ev-day button, .ev-summary, .ev-appointment, .ev-digest button {
+  display: block;
+  width: 100%;
+  background: transparent;
+  border-color: transparent;
+  text-align: left;
+  padding: 0;
+  color: inherit;
+}
+.ev-day button.ev-date { display: flex; align-items: center; justify-content: space-between; padding: 1px; margin-bottom: 2px }
+.ev-date span { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50% }
+.ev-date[aria-current=date] span { background: var(--mint); color: #102023; font-weight: bold }
+.ev-date small { display: none }
+.ev-day button.ev-chip, .ev-day button.ev-more {
+  border-radius: 4px;
+  padding: 2px 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .73rem;
+  margin-bottom: 2px;
+}
+.ev-day button.ev-chip { background: #233e5c; color: #c7e5ff }
+.ev-day button[data-tone=milestone] { background: #3d315b; color: #e6cdff }
+.ev-day button[data-tone=event], .ev-day button[data-tone=notice] { color: var(--mint); background: #1d3b3c }
+.ev-day button[data-tone=resolved] { background: #212d3f; color: #aebdd2 }
+.ev-day button[data-tone=late], .ev h3[data-tone=late] { color: #ffbaab; background: #472f35 }
+.ev-day-header { margin: 18px 0 10px }
+.ev button.ev-appointment { padding: 7px 0 }
+.ev-appointment small { display: inline-block; min-width: 86px }
+.ev-upcoming { max-height: max(740px, 82dvh); overflow: auto }
+.ev-upcoming input { width: 100%; margin: 12px 0 }
+.ev-upcoming h3 { background: #263347; padding: 7px 10px; border-radius: 6px; color: #c2d9f4; font-size: .84rem }
+.ev-upcoming article { padding: 10px 0; margin: 0 }
+.ev button.ev-summary { display: grid; gap: 4px; padding: 5px; margin-bottom: 4px; line-height: 1.4 }
+.ev-summary strong { font-size: 1rem }
+.ev-summary span { color: #c5d3e7 }
+.ev-upcoming .ev-actions button { font-size: .8rem; padding: 6px 9px }
+.ev-upcoming .ev-actions button:first-child { color: var(--mint) }
+.ev-digest, .ev-reminder { background: #153438; border: 1px solid #376260; border-radius: 10px; color: #ccf7ec }
+.ev-digest { padding: 10px 14px }
+.ev-digest div { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow: auto; margin-top: 6px }
+.ev-digest div button { width: auto; font-size: .8rem; padding: 5px 8px; background: #204448 }
+.ev-reminder {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-bottom: 12px;
+  font-size: .85rem;
+}
+.ev-reminder span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left }
+.ev-dialog { width: min(530px, 94vw); max-height: 92dvh; padding: 24px; color: inherit }
+.ev-dialog::backdrop { background: #070d18bc }
+.ev-dialog form, .ev-dialog fieldset, .ev-dialog label { display: grid; min-width: 0; gap: 12px }
+.ev-dialog form { margin-top: 16px }
+.ev-dialog fieldset { border: none; margin: 0; padding: 0 }
+.ev-dialog label { gap: 5px; color: #c8d7ec; font-size: .84rem }
+.ev-dialog label.ev-check { display: flex; align-items: center; margin: 8px 0 }
+.ev-dialog textarea { height: 75px; margin: 0 }
+.ev-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px }
+@container (max-width: 905px) {
+  .ev-columns { grid-template-columns: minmax(0, 1fr) }
+  .ev-upcoming { max-height: none }
+  .ev-day { min-height: 86px }
+}
+@container (max-width: 560px) {
+  .ev-card { padding: 10px }
+  .ev-day { padding: 0; min-height: 40px }
+  .ev-day button.ev-date { flex-direction: column; min-height: 42px }
+  .ev-date small { display: block; color: var(--mint); line-height: 1 }
+  .ev-day button.ev-chip, .ev-day button.ev-more { display: none }
+  .ev-pair { grid-template-columns: minmax(0, 1fr) }
+  .ev-actions { gap: 4px }
+  .ev button { padding: 7px }
+}

@@ -2,6 +2,7 @@ export const compactNavigationLabels = {
   Home: "⌂",
   Media: "▶",
   "Local LLM Chat": "LLM",
+  Endeavours: "END",
   Projects: "PRJ",
   "Hockey Cards": "HC",
   "ChatGPT Chat": "GPT",

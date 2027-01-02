@@ -59,6 +59,7 @@ pub fn router(state: Shared) -> Router {
             "/api/hockey/sales/observe",
             post(crate::hockey_inventory::observe_sales).layer(DefaultBodyLimit::max(256 * 1024)),
         )
+        .route("/api/endeavours", post(crate::endeavours::command))
         .route("/api/projects", post(crate::projects::command))
         .route(
             "/api/hockey/watch/observe",
@@ -216,6 +217,7 @@ struct SessionResponse {
     chatgpt_enabled: bool,
     local_llm_enabled: bool,
     projects_enabled: bool,
+    endeavours_enabled: bool,
     hockey_inventory_enabled: bool,
     hockey_inventory_can_import: bool,
     hockey_sales_enabled: bool,
@@ -241,6 +243,7 @@ fn session_response(state: &Shared, session: BrowserSession) -> SessionResponse 
         chatgpt_enabled: state.chatgpt.is_some() && administrator,
         local_llm_enabled: is_local_llm_owner(state, &session),
         projects_enabled: projects_allowed(state, &session),
+        endeavours_enabled: crate::endeavours::enabled(state, &session),
         hockey_inventory_enabled,
         hockey_inventory_can_import: hockey_inventory_enabled
             && state.config.hockey_inventory_database.is_none(),

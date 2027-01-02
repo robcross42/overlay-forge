@@ -20,6 +20,14 @@ Use local Toronto time for timestamped entries unless otherwise requested.
 
 ## Unreleased
 
+## 1.24.0 - 2027-01-02
+
+### 2027-01-02
+
+#### Added
+
+- 00:38:58 EST - Add Endeavours to the browser with private workspaces, selective family sharing, a calendar, quick tasks, progress history, contacts, discussions and a single activity-aware reminder panel (#164).
+
 ## 1.23.1 - 2027-01-01
 
 ### 2027-01-01
